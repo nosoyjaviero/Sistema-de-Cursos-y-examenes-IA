@@ -14334,6 +14334,12 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
         throw new Error("El servidor no respondió correctamente.");
       }
 
+      if (!response.ok) {
+        throw new Error(
+          data.detail || "El servidor no pudo generar una respuesta.",
+        );
+      }
+
       if (!data.respuesta) {
         throw new Error(
           "El modelo no generó una respuesta. Verifica la configuración.",
@@ -73057,7 +73063,11 @@ Devuelve SOLO este JSON:
                   <div className="selector-modelo-chat">
                     <label className="label-selector">🤖</label>
                     <select
-                      value={configuracion?.modelo_ollama || ""}
+                      value={
+                        configuracion?.modelo_ollama_activo ||
+                        configuracion?.modelo_path ||
+                        ""
+                      }
                       onChange={async (e) => {
                         const nuevoModelo = e.target.value;
                         try {
@@ -73069,18 +73079,31 @@ Devuelve SOLO este JSON:
                               body: JSON.stringify({ modelo: nuevoModelo }),
                             },
                           );
-                          if (response.ok) {
-                            setMensaje({
-                              tipo: "success",
-                              texto: `✅ Modelo cambiado a ${nuevoModelo}`,
-                            });
-                            cargarConfiguracion();
+                          const resultado = await response.json();
+                          if (!response.ok) {
+                            throw new Error(
+                              resultado.detail || "No se pudo cambiar el modelo.",
+                            );
                           }
+
+                          setConfiguracion((actual) => ({
+                            ...actual,
+                            modelo_ollama_activo: nuevoModelo,
+                            modelo_path: nuevoModelo,
+                            modelo_cargado: nuevoModelo,
+                            usar_ollama: true,
+                          }));
+                          setModeloSeleccionado(nuevoModelo);
+                          setMensaje({
+                            tipo: "success",
+                            texto: `✅ Modelo cambiado a ${nuevoModelo}`,
+                          });
                         } catch (error) {
                           setMensaje({
                             tipo: "error",
-                            texto: "❌ Error cambiando modelo",
+                            texto: `❌ ${error.message || "Error cambiando modelo"}`,
                           });
+                          cargarConfiguracion();
                         }
                       }}
                       className="select-modelo-chat"

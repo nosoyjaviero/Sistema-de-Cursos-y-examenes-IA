@@ -1145,6 +1145,17 @@ async def chat_con_modelo(data: dict):
                 max_tokens=max_tokens,
                 temperature=temperature
             )
+            if not respuesta_texto:
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        "Ollama no pudo generar una respuesta incluso después de "
+                        "reducir el contexto y el uso de GPU. Revisa la consola del "
+                        "servidor; si muestra falta de memoria, instala un modelo más "
+                        "pequeño con `ollama pull llama3.2:3b` y selecciónalo en el "
+                        "menú del chatbot."
+                    ),
+                )
         else:
             # Usar GGUF/llama-cpp (GPU o CPU)
             respuesta = generador_actual.llm.create_chat_completion(
@@ -1169,6 +1180,8 @@ async def chat_con_modelo(data: dict):
         
         return {"respuesta": respuesta_texto}
         
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"❌ Error en chat: {e}")
         import traceback
@@ -8003,6 +8016,62 @@ async def set_sesion_activa(request: Request):
 
 
 # ===== ENDPOINTS PARA GESTIÓN DE MODELOS OLLAMA =====
+
+@app.post("/api/ollama/cambiar-modelo")
+async def cambiar_modelo_ollama(data: dict):
+    """Selecciona un modelo ya instalado en Ollama para el chatbot."""
+    global generador_actual, MODELOS_OLLAMA_DISPONIBLES
+
+    nombre_modelo = data.get("modelo")
+    if not isinstance(nombre_modelo, str) or not nombre_modelo.strip():
+        raise HTTPException(status_code=400, detail="Debes indicar un modelo.")
+
+    nombre_modelo = nombre_modelo.strip()
+    try:
+        response = requests.get("http://localhost:11434/api/tags", timeout=5)
+        response.raise_for_status()
+        modelos_instalados = [
+            modelo.get("name", "")
+            for modelo in response.json().get("models", [])
+            if modelo.get("name")
+        ]
+    except requests.RequestException as error:
+        raise HTTPException(
+            status_code=503,
+            detail=f"No se pudo conectar con Ollama: {error}",
+        ) from error
+
+    if nombre_modelo not in modelos_instalados:
+        raise HTTPException(
+            status_code=404,
+            detail=f"El modelo '{nombre_modelo}' no está instalado en Ollama.",
+        )
+
+    config = cargar_config()
+    ajustes = config.get("ajustes_avanzados", {})
+    n_gpu_layers = ajustes.get(
+        "n_gpu_layers",
+        config.get("n_gpu_layers", 35 if GPU_DISPONIBLE else 0),
+    )
+    config["modelo_ollama_activo"] = nombre_modelo
+    config["modelo_path"] = nombre_modelo
+    config["usar_ollama"] = True
+    guardar_config(config)
+
+    generador_actual = GeneradorUnificado(
+        usar_ollama=True,
+        modelo_ollama=nombre_modelo,
+        modelo_path_gguf=config.get("modelo_path"),
+        n_gpu_layers=n_gpu_layers,
+    )
+    MODELOS_OLLAMA_DISPONIBLES = modelos_instalados
+
+    return {
+        "success": True,
+        "mensaje": f"Modelo cambiado a {nombre_modelo}",
+        "modelo": nombre_modelo,
+    }
+
 
 @app.get("/api/ollama/modelos")
 async def listar_modelos_ollama():

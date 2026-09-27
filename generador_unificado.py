@@ -396,16 +396,21 @@ Puedes razonar primero, pero al final SIEMPRE incluye el JSON completo."""
             print(f"⏱️  Timeout configurado: {timeout_segundos} segundos")
             print(f"🚀 Enviando request a Ollama API de chat...\n")
             
-            # Configurar opciones según modo GPU/CPU
+            # Mantener un contexto moderado y evitar reservar toda la VRAM en GPU pequeñas.
             opciones = {
                 "temperature": temperature,
                 "num_predict": max_tokens,
-                "num_ctx": 8192,  # Contexto amplio para mantener conversaciones largas
+                "num_ctx": 2048,
                 "stop": ["<|eot_id|>", "<|end_of_text|>"]
             }
             
-            # Si n_gpu_layers es 0, forzar uso de CPU
-            if not usar_gpu:
+            if usar_gpu:
+                opciones["num_gpu"] = min(self.n_gpu_layers, 20)
+                print(
+                    f"🔷 GPU parcial: hasta {opciones['num_gpu']} capas; "
+                    "contexto de 2048 tokens\n"
+                )
+            else:
                 opciones["num_gpu"] = 0
                 print(f"🔷 Modo CPU forzado (num_gpu=0)\n")
             
@@ -416,9 +421,17 @@ Puedes razonar primero, pero al final SIEMPRE incluye el JSON completo."""
                     messages_a_enviar = messages
                     if intento == 1:
                         print(f"🔄 Reintentando con historial reducido...")
-                        # Mantener solo system + últimos 6 mensajes (3 intercambios)
-                        messages_a_enviar = [messages[0]] + messages[-6:]
-                        opciones["num_ctx"] = 4096  # Mantener contexto razonable en reintento
+                        # Retener el mensaje de sistema y los intercambios recientes.
+                        mensajes_sistema = [
+                            mensaje for mensaje in messages
+                            if mensaje.get("role") == "system"
+                        ][:1]
+                        mensajes_recientes = [
+                            mensaje for mensaje in messages
+                            if mensaje.get("role") != "system"
+                        ][-4:]
+                        messages_a_enviar = mensajes_sistema + mensajes_recientes
+                        opciones["num_ctx"] = 1024
                     
                     response = requests.post(
                         "http://localhost:11434/api/chat",
@@ -458,10 +471,26 @@ Puedes razonar primero, pero al final SIEMPRE incluye el JSON completo."""
                         print(f"❌ Error Ollama {response.status_code}")
                         print(f"   Detalles: {error_detail[:500]}")
                         
-                        # Si es error 500 y es el primer intento, reintentar
+                        error_en_minusculas = error_detail.lower()
+                        error_memoria = any(
+                            indicador in error_en_minusculas
+                            for indicador in (
+                                "out of memory",
+                                "failed to allocate",
+                                "unable to allocate",
+                                "cuda_host",
+                                "cudamalloc",
+                            )
+                        )
+                        # Reintentar con menos contexto solo para fallos de carga/memoria.
                         if response.status_code == 500 and intento == 0:
-                            print(f"🔄 Ollama crasheó, reintentando con configuración reducida...")
-                            continue
+                            if error_memoria:
+                                print(
+                                    "🔄 Ollama no tuvo memoria suficiente; "
+                                    "reintentando con menos historial y contexto..."
+                                )
+                                continue
+                            print("❌ Error interno de Ollama; no se reintentará.")
                         return None
                         
                 except requests.exceptions.RequestException as e:
