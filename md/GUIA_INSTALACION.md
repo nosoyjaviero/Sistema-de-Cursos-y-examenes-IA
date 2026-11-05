@@ -114,9 +114,7 @@ python crear_indice_inicial.py
 
 ### Opción 1: Script Automático (Recomendada)
 
-```powershell
-.\INICIAR_BUSCADOR_TODO.ps1
-```
+Haz doble clic en `Iniciar_Examinator.vbs` para iniciar el sistema sin ventanas de terminal. El registro de inicio se guarda en `logs/inicio_examinator.log`.
 
 ### Opción 2: Manual (2 terminales)
 
@@ -136,6 +134,12 @@ npm run dev
 - **Frontend:** http://localhost:5174
 - **API Búsqueda:** http://localhost:5001
 - **API Principal:** http://localhost:8000 (si usas Ollama)
+
+### Inicio automático y avisos diarios
+
+En **Configuración** puedes habilitar que Examinator se inicie al iniciar
+sesión en Windows, macOS o Linux. También puedes programar una notificación
+diaria del navegador; para recibirla, Examinator debe permanecer abierto.
 
 ---
 

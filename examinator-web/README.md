@@ -1,16 +1,33 @@
-# React + Vite
+# Examinator
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+La app Android empaqueta la misma interfaz React que Examinator para PC. Exámenes, prácticas, notas, flashcards, carpetas y archivos compatibles se guardan localmente en el teléfono y se pueden usar sin conexión. Si el servidor de la PC no responde, puedes seguir trabajando y la app volverá a intentar sincronizar cuando haya conexión.
 
-Currently, two official plugins are available:
+## Preparar el APK
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
+Requisitos: Node.js/npm, Android Studio y Android SDK instalados.
 
-## React Compiler
+```powershell
+npm install
+npm run android:sync
+npm run android:open
+```
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+En Android Studio, usa **Build > Build Bundle(s) / APK(s) > Build APK(s)**. El APK de depuración se genera en `android/app/build/outputs/apk/debug/app-debug.apk`.
 
-## Expanding the ESLint configuration
+## Conectar el teléfono con la PC (opcional)
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+El modo local no requiere backend. Los archivos TXT y otros documentos guardados localmente se pueden abrir y editar; los PDF se conservan en el teléfono, pero su extracción de texto requiere el servidor. Para explorar archivos/carpetas guardados en la PC o usar funciones que dependen del servidor, mantén ambos dispositivos en la misma red Wi-Fi privada:
+
+1. En la PC, inicia `..\iniciar_android.ps1` desde PowerShell. El script muestra las direcciones IPv4 detectadas. Acepta el permiso de red de Windows solo para redes privadas de confianza.
+2. En Android, abre **Configuración**, escribe `http://<IP-DE-LA-PC>:8000`, prueba la conexión y guarda.
+3. Pulsa **Sincronizar ahora** para la primera descarga. Después, la app sincroniza al abrirse, al recuperar la conexión y cada minuto mientras está visible. También puedes iniciar una sincronización manual desde Configuración.
+
+La sincronización incluye las cuatro categorías (exámenes, prácticas, flashcards y notas), carpetas vacías y documentos compatibles. Los cambios hechos en un solo dispositivo se aplican al otro; si ambos modificaron o eliminaron la misma carpeta o elemento, se conservan los datos locales y la app permite elegir la versión del teléfono o de la PC. La PC debe permanecer encendida, con el backend activo y accesible por la misma red para sincronizar; fuera de ella, los cambios se quedan en el teléfono hasta reconectar.
+
+Cada archivo puede medir hasta 50 MB y una sincronización inspecciona hasta 250 MB en total. Los archivos binarios se transfieren completos cuando cambian.
+
+El servidor existente no incorpora autenticación. No lo inicies para conexiones móviles en redes públicas o compartidas; `iniciar_android.ps1` lo expone en la red local. En PC, el servidor conserva su dirección local por defecto. El backend corre en la PC, no dentro del APK.
+
+## Sincronizar cambios web con Android
+
+Después de modificar la interfaz, ejecuta `npm run android:sync` para compilarla y copiarla al proyecto nativo.

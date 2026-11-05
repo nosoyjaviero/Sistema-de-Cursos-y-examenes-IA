@@ -1,0 +1,338 @@
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+import "fake-indexeddb/auto";
+import {
+  guardarDatoOffline,
+  leerDatoOffline,
+} from "./offlineStore.js";
+import {
+  resolverConflictoSincronizacion,
+  sincronizarDatosMoviles,
+} from "./sincronizacionMovil.js";
+
+globalThis.window = {
+  dispatchEvent() {},
+};
+globalThis.CustomEvent ??= class extends Event {
+  constructor(name, options) {
+    super(name);
+    this.detail = options?.detail;
+  }
+};
+
+function respuesta(data, status = 200) {
+  return {
+    ok: status < 400,
+    status,
+    async json() {
+      return structuredClone(data);
+    },
+  };
+}
+
+async function hashBase64(value) {
+  const bytes = Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function crearServidorFake() {
+  const categories = {
+    examenes: {
+      e1: { id: "e1", value: { id: "e1", titulo: "PC inicial" }, version: "e1-v1" },
+    },
+    practicas: {},
+    flashcards: {},
+    notas: {},
+  };
+  const files = new Map();
+  const folders = ["Curso"];
+  let version = 1;
+
+  function folderVersions() {
+    return Object.fromEntries(
+      folders.map((folder) => {
+        const prefix = `${folder}/`;
+        const folderFiles = [...files.values()]
+          .filter(
+            (file) =>
+              file.path === folder || file.path.startsWith(prefix),
+          )
+          .map(({ path, version: fileVersion }) => [path, fileVersion])
+          .sort(([left], [right]) => left.localeCompare(right));
+        const folderCategories = Object.entries(categories).flatMap(
+          ([category, items]) =>
+            Object.entries(items)
+              .filter(([, entity]) => {
+                const itemFolder = String(
+                  entity.value.carpeta_ruta ||
+                    entity.value.carpeta ||
+                    entity.value.ruta ||
+                    "",
+                ).replace(/\\/g, "/");
+                return (
+                  itemFolder === folder || itemFolder.startsWith(prefix)
+                );
+              })
+              .map(([id, entity]) => [category, id, entity.version]),
+        );
+        return [
+          folder,
+          JSON.stringify({
+            folders: folders
+              .filter(
+                (child) => child === folder || child.startsWith(prefix),
+              )
+              .sort(),
+            files: folderFiles,
+            categories: folderCategories.sort(),
+          }),
+        ];
+      }),
+    );
+  }
+
+  globalThis.fetch = async (url, options = {}) => {
+    if (url.endsWith("/snapshot")) {
+      const { knownFileVersions = {} } = JSON.parse(options.body || "{}");
+      const responseFiles = [];
+      for (const [path, file] of files) {
+        const record = { ...file };
+        if (knownFileVersions[path] === record.version) {
+          delete record.contentBase64;
+        }
+        responseFiles.push(record);
+      }
+      return respuesta({
+        version: 1,
+        categories,
+        files: responseFiles,
+        folders,
+        folderVersions: folderVersions(),
+      });
+    }
+
+    if (url.endsWith("/apply")) {
+      const { changes } = JSON.parse(options.body);
+      const conflicts = [];
+      for (const change of changes.categories) {
+        const current = categories[change.category][change.id];
+        if ((current?.version ?? null) !== change.baseVersion) {
+          conflicts.push({
+            kind: "category",
+            category: change.category,
+            id: change.id,
+            remote: current,
+            remoteVersion: current?.version ?? null,
+          });
+          continue;
+        }
+        if (change.operation === "delete") {
+          delete categories[change.category][change.id];
+        } else {
+          categories[change.category][change.id] = {
+            id: change.id,
+            value: change.value,
+            version: `v${version++}`,
+          };
+        }
+      }
+      for (const change of changes.files) {
+        const current = files.get(change.path);
+        if ((current?.version ?? null) !== change.baseVersion) {
+          conflicts.push({
+            kind: "file",
+            path: change.path,
+            remoteVersion: current?.version ?? null,
+          });
+          continue;
+        }
+        if (change.operation === "delete") {
+          files.delete(change.path);
+        } else {
+          files.set(change.path, {
+            path: change.path,
+            name: change.path.split("/").at(-1),
+            folder: change.path.split("/").slice(0, -1).join("/"),
+            contentType: "text/plain",
+            contentBase64: change.contentBase64,
+            version: await hashBase64(change.contentBase64),
+          });
+        }
+      }
+      for (const change of changes.folders) {
+        const currentVersion = folderVersions()[change.path] ?? null;
+        if (currentVersion !== change.baseVersion) {
+          conflicts.push({
+            kind: "folder",
+            path: change.path,
+            remote: folders.includes(change.path),
+            remoteVersion: currentVersion,
+          });
+        } else if (change.operation === "create") {
+          if (!folders.includes(change.path)) folders.push(change.path);
+        } else {
+          for (const folder of [...folders]) {
+            if (
+              folder === change.path ||
+              folder.startsWith(`${change.path}/`)
+            ) {
+              folders.splice(folders.indexOf(folder), 1);
+            }
+          }
+          for (const path of files.keys()) {
+            if (path === change.path || path.startsWith(`${change.path}/`)) {
+              files.delete(path);
+            }
+          }
+        }
+      }
+      return respuesta({ ok: true, conflicts });
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  };
+
+  return { categories, files, folders };
+}
+
+async function borrarBase() {
+  await new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase("examinator-mobile");
+    request.onsuccess = resolve;
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => reject(new Error("La base de prueba sigue abierta."));
+  });
+}
+
+beforeEach(borrarBase);
+
+test("downloads PC data, uploads offline edits, and keeps both conflict versions", async () => {
+  const server = crearServidorFake();
+  const originalFetch = globalThis.fetch;
+  const contentBase64 = btoa("texto original");
+  server.files.set("Curso/guia.txt", {
+    path: "Curso/guia.txt",
+    name: "guia.txt",
+    folder: "Curso",
+    contentType: "text/plain",
+    contentBase64,
+    version: await hashBase64(contentBase64),
+  });
+
+  try {
+    await sincronizarDatosMoviles("http://pc:8000");
+    assert.equal(
+      (await leerDatoOffline("datos:examenes", []))[0].titulo,
+      "PC inicial",
+    );
+    assert.equal(
+      (await leerDatoOffline("archivos:locales", []))[0].contenido,
+      "texto original",
+    );
+
+    const examenes = await leerDatoOffline("datos:examenes", []);
+    examenes[0].titulo = "Cambio del teléfono";
+    await guardarDatoOffline("datos:examenes", examenes);
+    const files = await leerDatoOffline("archivos:locales", []);
+    files[0].contenido = "texto editado";
+    await guardarDatoOffline("archivos:locales", files);
+    const upload = await sincronizarDatosMoviles("http://pc:8000");
+    assert.equal(upload.conflicts.length, 0);
+    assert.equal(
+      server.categories.examenes.e1.value.titulo,
+      "Cambio del teléfono",
+    );
+    assert.equal(
+      atob(server.files.get("Curso/guia.txt").contentBase64),
+      "texto editado",
+    );
+
+    const localAfterUpload = await leerDatoOffline("datos:examenes", []);
+    localAfterUpload[0].titulo = "Edición móvil";
+    await guardarDatoOffline("datos:examenes", localAfterUpload);
+    server.categories.examenes.e1 = {
+      id: "e1",
+      value: { id: "e1", titulo: "Edición PC" },
+      version: "edicion-pc",
+    };
+    const conflictResult = await sincronizarDatosMoviles("http://pc:8000");
+    assert.equal(conflictResult.conflicts.length, 1);
+    assert.equal(
+      (await leerDatoOffline("datos:examenes", []))[0].titulo,
+      "Edición móvil",
+    );
+    assert.equal(server.categories.examenes.e1.value.titulo, "Edición PC");
+
+    await resolverConflictoSincronizacion("examenes:e1", {
+      choice: "pc",
+      remoteVersion: "edicion-pc",
+    });
+    const resolution = await sincronizarDatosMoviles("http://pc:8000");
+    assert.equal(resolution.conflicts.length, 0);
+    assert.equal(
+      (await leerDatoOffline("datos:examenes", []))[0].titulo,
+      "Edición PC",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("syncs an offline-created empty folder", async () => {
+  const server = crearServidorFake();
+
+  await sincronizarDatosMoviles("http://pc:8000");
+  await guardarDatoOffline("carpetas:locales", [
+    { ruta: "Curso" },
+    { ruta: "Curso/Viaje", nombre: "Viaje" },
+  ]);
+
+  const result = await sincronizarDatosMoviles("http://pc:8000");
+  assert.equal(result.conflicts.length, 0);
+  assert.ok(server.folders.includes("Curso/Viaje"));
+});
+
+test("resolves a folder deletion conflict by restoring the PC version", async () => {
+  const server = crearServidorFake();
+  const contentBase64 = btoa("version original");
+  server.files.set("Curso/guia.txt", {
+    path: "Curso/guia.txt",
+    name: "guia.txt",
+    folder: "Curso",
+    contentType: "text/plain",
+    contentBase64,
+    version: await hashBase64(contentBase64),
+  });
+  await sincronizarDatosMoviles("http://pc:8000");
+
+  await guardarDatoOffline("carpetas:locales", []);
+  await guardarDatoOffline("archivos:locales", []);
+  const pcContent = btoa("version actualizada en PC");
+  server.files.set("Curso/guia.txt", {
+    ...server.files.get("Curso/guia.txt"),
+    contentBase64: pcContent,
+    version: await hashBase64(pcContent),
+  });
+
+  const conflictResult = await sincronizarDatosMoviles("http://pc:8000");
+  assert.equal(conflictResult.conflicts.length, 1);
+  const [conflict] = conflictResult.conflicts;
+  assert.equal(conflict.kind, "folder");
+  assert.equal(conflict.local, false);
+  assert.equal(conflict.remote, true);
+  assert.equal((await leerDatoOffline("archivos:locales", [])).length, 0);
+
+  await resolverConflictoSincronizacion(conflict.key, {
+    choice: "pc",
+    remoteVersion: conflict.remoteVersion,
+  });
+  const resolution = await sincronizarDatosMoviles("http://pc:8000");
+  assert.equal(resolution.conflicts.length, 0);
+  assert.ok(server.folders.includes("Curso"));
+  assert.equal(
+    (await leerDatoOffline("archivos:locales", []))[0].contenido,
+    "version actualizada en PC",
+  );
+});

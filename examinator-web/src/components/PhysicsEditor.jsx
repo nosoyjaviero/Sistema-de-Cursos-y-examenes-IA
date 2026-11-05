@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { BlockMath } from 'react-katex';
 import 'katex/dist/katex.min.css';
+import { normalizarSaltosLineaLatex } from '../utils/normalizarLatex';
 
 const PhysicsEditor = ({ value, onChange, placeholder }) => {
   const [latex, setLatex] = useState(value || '');
@@ -132,7 +133,7 @@ const PhysicsEditor = ({ value, onChange, placeholder }) => {
                   color: '#f1f5f9',
                   fontSize: '1.1rem'
                 }}>
-                  <BlockMath math={line.trim()} />
+                  <BlockMath math={normalizarSaltosLineaLatex(line.trim())} />
                 </div>
               )
             ))}

@@ -17,10 +17,9 @@ Usa el nuevo sistema automatizado:
 
 # 2. Verificar instalación
 .\VERIFICAR_ENTORNO.ps1
-
-# 3. Iniciar sistema completo
-.\INICIAR_BUSCADOR_TODO.ps1
 ```
+
+3. Inicia el sistema sin ventanas de terminal: haz doble clic en `Iniciar_Examinator.vbs`.
 
 **📚 Documentación completa:** Ver [INDICE_DOCUMENTACION.md](INDICE_DOCUMENTACION.md)
 
@@ -42,6 +41,13 @@ Usa el nuevo sistema automatizado:
 - Flashcards con repetición espaciada
 - Generación de exámenes con IA
 - Estadísticas de progreso
+
+### ⚙️ Preferencias
+
+En **Configuración** puedes activar el inicio automático al iniciar sesión en
+Windows, macOS o Linux, y configurar avisos diarios de repaso. Los avisos del
+navegador solo funcionan mientras Examinator está abierto; puedes elegir si
+incluyen carpetas excluidas de las sesiones de repaso.
 
 ---
 
@@ -65,6 +71,7 @@ Usa el nuevo sistema automatizado:
 | `INSTALACION_COMPLETA.ps1` | Instala todas las dependencias automáticamente |
 | `VERIFICAR_ENTORNO.ps1` | Verifica que todo está instalado correctamente |
 | `INICIAR_BUSCADOR_TODO.ps1` | Inicia el sistema completo (servidor + frontend) |
+| `Iniciar_Examinator.vbs` | Inicia el sistema sin mostrar ventanas de terminal (registro en `logs/inicio_examinator.log`) |
 | `DETENER_BUSCADOR.ps1` | Detiene todos los servicios |
 
 ---

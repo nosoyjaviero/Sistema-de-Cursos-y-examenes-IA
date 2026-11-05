@@ -1,5 +1,12 @@
 import { InlineMath, BlockMath } from "react-katex";
 import "katex/dist/katex.min.css";
+import "katex/contrib/mhchem";
+import {
+  esDesarrolloLatexMultilinea,
+  normalizarSaltosLineaLatex,
+} from "./normalizarLatex";
+
+export { normalizarSaltosLineaLatex } from "./normalizarLatex";
 
 /**
  * Funciones auxiliares para conversión de colores
@@ -322,6 +329,18 @@ export const renderMixedContent = (text) => {
     return renderLatexDocument(text);
   }
 
+  text = text
+    .replace(/\\\[([\s\S]*?)\\\]/g, (_, formula) => `$$${formula}$$`)
+    .replace(/\\\(([\s\S]*?)\\\)/g, (_, formula) => `$${formula}$`);
+
+  if (esDesarrolloLatexMultilinea(text)) {
+    return (
+      <div style={{ overflowX: "auto", width: "100%" }}>
+        <BlockMath math={normalizarSaltosLineaLatex(text)} />
+      </div>
+    );
+  }
+
   // 🔥 DETECTAR CONTENIDO LaTeX PURO SIN DELIMITADORES
   // Si el texto tiene muchos comandos LaTeX pero no tiene delimitadores $$ o $
   const tieneComandosLatex =
@@ -330,6 +349,9 @@ export const renderMixedContent = (text) => {
     text.includes("\\left") ||
     text.includes("\\right") ||
     text.includes("\\text{") ||
+    text.includes("\\textcolor{") ||
+    text.includes("\\colorbox{") ||
+    text.includes("\\ce{") ||
     text.includes("\\quad") ||
     text.includes("\\leftarrow") ||
     text.includes("\\rightarrow");
@@ -339,8 +361,7 @@ export const renderMixedContent = (text) => {
 
   // Si tiene comandos LaTeX pero NO tiene delimitadores, es LaTeX puro
   if (tieneComandosLatex && !tieneDelimitadores) {
-    // Limpiar LaTeX para evitar errores comunes
-    let latexLimpio = text;
+    let latexLimpio = normalizarSaltosLineaLatex(text);
 
     // Si tiene \begin{gathered}, extraer solo ese contenido
     const gatheredMatch = latexLimpio.match(
@@ -349,13 +370,6 @@ export const renderMixedContent = (text) => {
     if (gatheredMatch) {
       latexLimpio = `\\begin{gathered}${gatheredMatch[1]}\\end{gathered}`;
     }
-
-    // Quitar \\ sueltos al inicio y final
-    latexLimpio = latexLimpio
-      .replace(/^\s*\\\\+\s*/gm, "") // Quitar \\ al inicio de líneas
-      .replace(/\s*\\\\+\s*$/gm, "") // Quitar \\ al final de líneas (pero no dentro del contenido)
-      .replace(/\\\\{3,}/g, "\\\\") // Reducir 3+ \\ a uno
-      .trim();
 
     // Si empieza con \right o termina con \left, hay un problema de balance
     if (latexLimpio.startsWith("\\right")) {
@@ -401,64 +415,6 @@ export const renderMixedContent = (text) => {
     // Si tiene ambientes internos pero NO está envuelto, usar gathered
     if (tieneAmbientesInternos && !yaEnvuelto) {
       latexLimpio = `\\begin{gathered}\n${latexLimpio}\n\\end{gathered}`;
-    }
-
-    // Si NO tiene ambientes multilínea y tiene múltiples expresiones con \\,
-    // dividir y renderizar cada parte verticalmente
-    const noTieneAmbienteMultilinea =
-      !latexLimpio.includes("\\begin{gathered}") &&
-      !latexLimpio.includes("\\begin{aligned}") &&
-      !latexLimpio.includes("\\begin{array}") &&
-      !latexLimpio.includes("\\begin{cases}") &&
-      !latexLimpio.includes("\\begin{matrix}") &&
-      !latexLimpio.includes("\\begin{pmatrix}") &&
-      !latexLimpio.includes("\\begin{bmatrix}");
-
-    if (noTieneAmbienteMultilinea && latexLimpio.includes("\\\\")) {
-      // Dividir por \\ y renderizar cada expresión como bloque separado
-      const expresiones = latexLimpio
-        .split(/\\\\/)
-        .map((e) => e.trim())
-        .filter((e) => e.length > 0);
-
-      if (expresiones.length > 1) {
-        return (
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: "0.75rem",
-              padding: "1rem",
-              background: "rgba(147, 51, 234, 0.05)",
-              borderRadius: "8px",
-              overflowX: "auto",
-            }}
-          >
-            {expresiones.map((expr, idx) => {
-              try {
-                return (
-                  <div key={idx} style={{ textAlign: "center" }}>
-                    <BlockMath math={expr} />
-                  </div>
-                );
-              } catch (e) {
-                return (
-                  <div
-                    key={idx}
-                    style={{
-                      color: "#fca5a5",
-                      fontFamily: "monospace",
-                      fontSize: "0.85rem",
-                    }}
-                  >
-                    {expr}
-                  </div>
-                );
-              }
-            })}
-          </div>
-        );
-      }
     }
 
     try {
@@ -572,14 +528,19 @@ export const renderMixedContent = (text) => {
 
   // Si no hay elementos especiales, devuelve el texto original
   if (parts.length === 0) {
-    return text;
+    return <span style={{ whiteSpace: "pre-wrap" }}>{text}</span>;
   }
 
   // Renderiza las partes
   return parts.map((part, idx) => {
     if (part.type === "block") {
       try {
-        return <BlockMath key={idx} math={part.content} />;
+        return (
+          <BlockMath
+            key={idx}
+            math={normalizarSaltosLineaLatex(part.content)}
+          />
+        );
       } catch (e) {
         return (
           <span
@@ -613,7 +574,11 @@ export const renderMixedContent = (text) => {
     } else if (part.type === "geometry") {
       return <GeometryShape key={idx} content={part.content} />;
     } else {
-      return <span key={idx}>{part.content}</span>;
+      return (
+        <span key={idx} style={{ whiteSpace: "pre-wrap" }}>
+          {part.content}
+        </span>
+      );
     }
   });
 };
@@ -778,7 +743,9 @@ const renderLatexDocument = (text) => {
               overflow: "auto",
             }}
           >
-            <BlockMath math={segment.content.trim()} />
+            <BlockMath
+              math={normalizarSaltosLineaLatex(segment.content.trim())}
+            />
           </div>,
         );
       } catch (e) {
@@ -1028,7 +995,12 @@ const renderMixedContentSimple = (text) => {
   return parts.map((part, idx) => {
     if (part.type === "block") {
       try {
-        return <BlockMath key={idx} math={part.content} />;
+        return (
+          <BlockMath
+            key={idx}
+            math={normalizarSaltosLineaLatex(part.content)}
+          />
+        );
       } catch (e) {
         return (
           <code key={idx} style={{ color: "#fca5a5" }}>
@@ -1439,14 +1411,14 @@ export const renderMixedContentPreview = (text, options = {}) => {
         // COLOR - un solo color mini
         parts.push({ type: "color", content: match[4] });
       } else if (match[5]) {
-        // Display math $$...$$ - mostrar inline
-        parts.push({ type: "math", content: match[5] });
+        // Display math $$...$$
+        parts.push({ type: "block", content: match[5] });
       } else if (match[6]) {
         // Inline math $...$
         parts.push({ type: "math", content: match[6] });
       } else if (match[7]) {
         // LaTeX puro (como \begin{pmatrix})
-        parts.push({ type: "math", content: match[7] });
+        parts.push({ type: "block", content: match[7] });
       } else if (match[8]) {
         // Geometría
         parts.push({ type: "geometry", content: match[8] });
@@ -1465,15 +1437,15 @@ export const renderMixedContentPreview = (text, options = {}) => {
       parts.push({ type: "text", content: text.slice(currentIndex) });
     }
 
-    if (parts.length === 0) return <span>{text}</span>;
+    if (parts.length === 0) {
+      return <span style={{ whiteSpace: "pre-wrap" }}>{text}</span>;
+    }
 
     return (
-      <span
+      <div
         style={{
-          display: "inline-flex",
-          flexWrap: "wrap",
-          alignItems: "center",
-          gap: "0.25rem",
+          display: "block",
+          width: "100%",
         }}
       >
         {parts.map((part, idx) => {
@@ -1488,6 +1460,32 @@ export const renderMixedContentPreview = (text, options = {}) => {
                 >
                   LaTeX
                 </code>
+              );
+            }
+          } else if (part.type === "block") {
+            try {
+              return (
+                <div
+                  key={idx}
+                  style={{ overflowX: "auto", width: "100%" }}
+                >
+                  <BlockMath
+                    math={normalizarSaltosLineaLatex(part.content)}
+                  />
+                </div>
+              );
+            } catch (error) {
+              return (
+                <pre
+                  key={idx}
+                  style={{
+                    whiteSpace: "pre-wrap",
+                    overflowWrap: "anywhere",
+                    color: "#fca5a5",
+                  }}
+                >
+                  {part.content}
+                </pre>
               );
             }
           } else if (part.type === "color") {
@@ -1570,10 +1568,14 @@ export const renderMixedContentPreview = (text, options = {}) => {
           } else if (part.type === "chemical") {
             return <ChemicalFormulaMini key={idx} formula={part.content} />;
           } else {
-            return <span key={idx}>{part.content}</span>;
+            return (
+              <span key={idx} style={{ whiteSpace: "pre-wrap" }}>
+                {part.content}
+              </span>
+            );
           }
         })}
-      </span>
+      </div>
     );
   } catch (error) {
     // Si hay cualquier error, mostrar texto plano

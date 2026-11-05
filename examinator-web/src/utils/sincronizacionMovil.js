@@ -1,0 +1,716 @@
+import { guardarDatoOffline, leerDatoOffline } from "./offlineStore.js";
+
+const CATEGORIAS = ["examenes", "practicas", "flashcards", "notas"];
+const CLAVE_BASELINE = "sincronizacion:baseline";
+const CLAVE_CONFLICTOS = "sincronizacion:conflictos";
+const CLAVE_DECISIONES = "sincronizacion:decisiones";
+
+function estable(value) {
+  if (Array.isArray(value)) return `[${value.map(estable).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${estable(value[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function itemId(item, index) {
+  return String(item?.id ?? `sin-id-${index}`);
+}
+
+function mapaItems(items = []) {
+  return new Map(
+    items.map((item, index) => [itemId(item, index), item]),
+  );
+}
+
+function mapaEntidades(entities = {}) {
+  return new Map(
+    Object.entries(entities).map(([id, entity]) => [String(id), entity]),
+  );
+}
+
+function base64DesdeBytes(bytes) {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function bytesDesdeBase64(base64) {
+  const binary = atob(base64 || "");
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
+async function versionArchivo(base64) {
+  if (!globalThis.crypto?.subtle) {
+    throw new Error(
+      "Este dispositivo no permite verificar cambios de archivos de forma segura.",
+    );
+  }
+  const digest = await crypto.subtle.digest("SHA-256", bytesDesdeBase64(base64));
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function archivoParaSync(file) {
+  const ruta = String(file.ruta || file.path || "").replace(/\\/g, "/");
+  let contentBase64 = file.contentBase64;
+  if (typeof contentBase64 !== "string") {
+    if (file.blob instanceof Blob) {
+      contentBase64 = base64DesdeBytes(
+        new Uint8Array(await file.blob.arrayBuffer()),
+      );
+    } else {
+      const contenido = String(file.contenido ?? "");
+      contentBase64 = base64DesdeBytes(new TextEncoder().encode(contenido));
+    }
+  }
+  return {
+    path: ruta,
+    name: file.nombre || file.name || ruta.split("/").pop() || "",
+    folder: String(file.carpeta || ruta.split("/").slice(0, -1).join("/")).replace(
+      /\\/g,
+      "/",
+    ),
+    contentType: file.contentType || "text/plain",
+    contentBase64,
+    version: await versionArchivo(contentBase64),
+  };
+}
+
+function archivoDesdeSync(file) {
+  const bytes = bytesDesdeBase64(file.contentBase64);
+  const blob = new Blob([bytes], {
+    type: file.contentType || "application/octet-stream",
+  });
+  const esTexto =
+    (file.contentType || "").startsWith("text/") ||
+    /\.(txt|md|json|html|htm|csv|svg)$/i.test(file.path);
+  return {
+    nombre: file.name,
+    ruta: file.path,
+    carpeta: file.folder || "",
+    contentType: file.contentType,
+    blob: esTexto ? null : blob,
+    contenido: esTexto ? new TextDecoder().decode(bytes) : "",
+    fecha: new Date().toISOString(),
+  };
+}
+
+function valorLocalIgualBase(local, base) {
+  return estable(local ?? null) === estable(base ?? null);
+}
+
+function conflictoId(kind, category, key) {
+  return kind === "file" ? `archivo:${key}` : `${category}:${key}`;
+}
+
+export async function leerConflictosSincronizacion() {
+  return leerDatoOffline(CLAVE_CONFLICTOS, []);
+}
+
+export async function resolverConflictoSincronizacion(
+  conflictKey,
+  decision,
+) {
+  const decisions = await leerDatoOffline(CLAVE_DECISIONES, {});
+  await guardarDatoOffline(CLAVE_DECISIONES, {
+    ...decisions,
+    [conflictKey]: decision,
+  });
+}
+
+async function solicitarSnapshot(baseUrl, baseline) {
+  const knownFileVersions = Object.fromEntries(
+    (baseline?.files || []).map((file) => [file.path, file.version]),
+  );
+  const response = await fetch(`${baseUrl}/api/mobile-sync/snapshot`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+    body: JSON.stringify({ knownFileVersions }),
+  });
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(
+      data.detail || `El servidor respondió HTTP ${response.status}.`,
+    );
+  }
+  return response.json();
+}
+
+export async function sincronizarDatosMoviles(apiBaseUrl) {
+  const baseUrl = String(apiBaseUrl || "").replace(/\/+$/, "");
+  const baseline = await leerDatoOffline(CLAVE_BASELINE, null);
+  const decisions = await leerDatoOffline(CLAVE_DECISIONES, {});
+  const [remote, ...localData] = await Promise.all([
+    solicitarSnapshot(baseUrl, baseline),
+    ...CATEGORIAS.map((category) =>
+      leerDatoOffline(`datos:${category}`, []),
+    ),
+    leerDatoOffline("archivos:locales", []),
+    leerDatoOffline("carpetas:locales", []),
+  ]);
+  const localCategories = Object.fromEntries(
+    CATEGORIAS.map((category, index) => [
+      category,
+      Array.isArray(localData[index]) ? localData[index] : [],
+    ]),
+  );
+  const localFiles = Array.isArray(localData[CATEGORIAS.length])
+    ? localData[CATEGORIAS.length]
+    : [];
+  const localFolders = Array.isArray(localData[CATEGORIAS.length + 1])
+    ? localData[CATEGORIAS.length + 1]
+    : [];
+  const baseCategories = baseline?.categories || {};
+  const baseFiles = new Map(
+    (baseline?.files || []).map((file) => [file.path, file]),
+  );
+  const remoteFiles = new Map(remote.files.map((file) => [file.path, file]));
+  const localFileRecords = await Promise.all(localFiles.map(archivoParaSync));
+  const localFilesByPath = new Map(
+    localFileRecords.map((file) => [file.path, file]),
+  );
+  const changes = { categories: [], files: [], folders: [] };
+  const conflicts = [];
+  const baselineConflicts = [];
+  const localChanges = Object.fromEntries(
+    CATEGORIAS.map((category) => [
+      category,
+      new Map(mapaItems(localCategories[category])),
+    ]),
+  );
+  const pendingDecisions = { ...decisions };
+  const baseFolderVersions = baseline?.folderVersions || {};
+  const remoteFolderVersions = remote.folderVersions || {};
+  const baseFolders = new Set(baseline?.folders || []);
+  const remoteFolderPaths = new Set(remote.folders);
+  const localFolderPaths = new Set(
+    localFolders
+      .map((folder) =>
+        String(typeof folder === "string" ? folder : folder.ruta || "").replace(
+          /\\/g,
+          "/",
+        ),
+      )
+      .filter(Boolean),
+  );
+  const folderConflicts = new Set();
+  const folderPhoneChoices = new Map();
+  const folderPcChoices = new Set();
+  const folderContentsRemoved = new Set();
+  const containsPath = (path, folder) =>
+    path === folder || path.startsWith(`${folder}/`);
+  const itemFolder = (item) =>
+    String(
+      item?.carpeta_ruta || item?.carpeta || item?.ruta || "",
+    ).replace(/\\/g, "/");
+  const removeLocalFolderContents = (folder) => {
+    for (const category of CATEGORIAS) {
+      for (const [id, item] of localChanges[category]) {
+        if (containsPath(itemFolder(item), folder)) {
+          localChanges[category].delete(id);
+        }
+      }
+    }
+    for (const path of localFilesByPath.keys()) {
+      if (containsPath(path, folder)) localFilesByPath.delete(path);
+    }
+  };
+  const folderHasLocalEdits = (folder) => {
+    for (const category of CATEGORIAS) {
+      const local = mapaItems(localCategories[category]);
+      const base = mapaEntidades(baseCategories[category]);
+      for (const id of new Set([...local.keys(), ...base.keys()])) {
+        const localValue = local.get(id) ?? null;
+        const baseValue = base.get(id)?.value ?? null;
+        const path = itemFolder(localValue || baseValue);
+        if (
+          containsPath(path, folder) &&
+          !valorLocalIgualBase(localValue, baseValue)
+        ) {
+          return true;
+        }
+      }
+    }
+    for (const path of new Set([...localFilesByPath.keys(), ...baseFiles.keys()])) {
+      if (
+        containsPath(path, folder) &&
+        (localFilesByPath.get(path)?.version ?? null) !==
+          (baseFiles.get(path)?.version ?? null)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  for (const path of new Set([
+    ...baseFolders,
+    ...localFolderPaths,
+    ...remoteFolderPaths,
+  ])) {
+    const baseExists = baseFolders.has(path);
+    const localExists = localFolderPaths.has(path);
+    const remoteExists = remoteFolderPaths.has(path);
+    const localChanged =
+      localExists !== baseExists ||
+      (baseExists &&
+        localExists &&
+        !remoteExists &&
+        folderHasLocalEdits(path));
+    const remoteChanged =
+      remoteExists !== baseExists ||
+      (baseExists &&
+        !localExists &&
+        remoteExists &&
+        remoteFolderVersions[path] !== baseFolderVersions[path]);
+    const remoteVersion = remoteFolderVersions[path] ?? null;
+    const key = `carpeta:${path}`;
+    const decision = pendingDecisions[key];
+
+    if (localChanged && remoteChanged && localExists !== remoteExists) {
+      if (decision && decision.remoteVersion === remoteVersion) {
+        if (decision.choice === "telefono") {
+          changes.folders.push({
+            path,
+            operation: localExists ? "create" : "delete",
+            baseVersion: remoteVersion,
+          });
+          folderPhoneChoices.set(path, localExists);
+          if (!localExists) {
+            folderContentsRemoved.add(path);
+            removeLocalFolderContents(path);
+          }
+        } else if (decision.choice === "pc") {
+          if (remoteExists) {
+            localFolderPaths.add(path);
+            folderPcChoices.add(path);
+          } else {
+            localFolderPaths.delete(path);
+            folderContentsRemoved.add(path);
+            removeLocalFolderContents(path);
+          }
+        }
+        delete pendingDecisions[key];
+        continue;
+      }
+      folderConflicts.add(path);
+      conflicts.push({
+        key,
+        kind: "folder",
+        path,
+        local: localExists,
+        remote: remoteExists,
+        remoteVersion,
+      });
+      baselineConflicts.push({ kind: "folder", path });
+      delete pendingDecisions[key];
+      continue;
+    }
+
+    if (localChanged && !remoteChanged) {
+      changes.folders.push({
+        path,
+        operation: localExists ? "create" : "delete",
+        baseVersion: baseFolderVersions[path] ?? null,
+      });
+    } else if (remoteChanged && !localChanged) {
+      if (remoteExists) localFolderPaths.add(path);
+      else {
+        localFolderPaths.delete(path);
+        folderContentsRemoved.add(path);
+        removeLocalFolderContents(path);
+      }
+    }
+  }
+
+  for (const category of CATEGORIAS) {
+    const local = mapaItems(localCategories[category]);
+    const base = mapaEntidades(baseCategories[category]);
+    const server = mapaEntidades(remote.categories[category]);
+    for (const id of new Set([...local.keys(), ...base.keys(), ...server.keys()])) {
+      const localValue = local.has(id) ? local.get(id) : null;
+      const baseValue = base.get(id)?.value ?? null;
+      const remoteEntity = server.get(id);
+      const remoteValue = remoteEntity?.value ?? null;
+      const pathForItem = itemFolder(localValue || baseValue || remoteValue);
+      const heldByFolderConflict = [...folderConflicts].some((folder) =>
+        containsPath(pathForItem, folder),
+      );
+      const selectedPhoneFolder = [...folderPhoneChoices].find(([folder]) =>
+        containsPath(pathForItem, folder),
+      );
+      const selectedPcFolder = [...folderPcChoices].some((folder) =>
+        containsPath(pathForItem, folder),
+      );
+      if (selectedPcFolder) {
+        if (remoteValue === null) localChanges[category].delete(id);
+        else localChanges[category].set(id, remoteValue);
+        continue;
+      }
+      if (
+        heldByFolderConflict ||
+        [...folderContentsRemoved].some((folder) =>
+          containsPath(pathForItem, folder),
+        )
+      ) {
+        baselineConflicts.push({ kind: "category", category, id });
+        continue;
+      }
+      if (selectedPhoneFolder) {
+        if (selectedPhoneFolder[1]) {
+          if (!valorLocalIgualBase(localValue, remoteValue)) {
+            changes.categories.push({
+              category,
+              id,
+              operation: localValue === null ? "delete" : "upsert",
+              value: localValue,
+              baseVersion: remoteEntity?.version ?? null,
+            });
+          }
+        }
+        continue;
+      }
+      const localChanged = !valorLocalIgualBase(localValue, baseValue);
+      const remoteChanged = !valorLocalIgualBase(remoteValue, baseValue);
+      const sameValue = valorLocalIgualBase(localValue, remoteValue);
+      const key = conflictoId("category", category, id);
+      const decision = pendingDecisions[key];
+
+      if (localChanged && remoteChanged && !sameValue) {
+        if (decision && decision.remoteVersion === (remoteEntity?.version ?? null)) {
+          if (decision.choice === "telefono") {
+            changes.categories.push({
+              category,
+              id,
+              operation: localValue === null ? "delete" : "upsert",
+              value: localValue,
+              baseVersion: remoteEntity?.version ?? null,
+            });
+          } else if (decision.choice === "pc") {
+            if (remoteValue === null) localChanges[category].delete(id);
+            else localChanges[category].set(id, remoteValue);
+          }
+          delete pendingDecisions[key];
+          continue;
+        }
+        conflicts.push({
+          key,
+          kind: "category",
+          category,
+          id,
+          local: localValue,
+          remote: remoteValue,
+          remoteVersion: remoteEntity?.version ?? null,
+        });
+        baselineConflicts.push({ kind: "category", category, id });
+        delete pendingDecisions[key];
+        continue;
+      }
+
+      if (localChanged && !remoteChanged && !sameValue) {
+        changes.categories.push({
+          category,
+          id,
+          operation: localValue === null ? "delete" : "upsert",
+          value: localValue,
+          baseVersion: base.get(id)?.version ?? null,
+        });
+      } else if (remoteChanged && !localChanged && !sameValue) {
+        if (remoteValue === null) localChanges[category].delete(id);
+        else localChanges[category].set(id, remoteValue);
+      }
+    }
+  }
+
+  const filePaths = new Set([
+    ...localFilesByPath.keys(),
+    ...baseFiles.keys(),
+    ...remoteFiles.keys(),
+  ]);
+  const archivosConflicto = new Set();
+  for (const path of filePaths) {
+    const local = localFilesByPath.get(path);
+    const base = baseFiles.get(path);
+    const server = remoteFiles.get(path);
+    const heldByFolderConflict = [...folderConflicts].some((folder) =>
+      containsPath(path, folder),
+    );
+    const selectedPhoneFolder = [...folderPhoneChoices].find(([folder]) =>
+      containsPath(path, folder),
+    );
+    const selectedPcFolder = [...folderPcChoices].some((folder) =>
+      containsPath(path, folder),
+    );
+    if (selectedPcFolder) {
+      if (server) localFilesByPath.set(path, server);
+      else localFilesByPath.delete(path);
+      continue;
+    }
+    if (
+      heldByFolderConflict ||
+      [...folderContentsRemoved].some((folder) => containsPath(path, folder))
+    ) {
+      baselineConflicts.push({ kind: "file", path });
+      archivosConflicto.add(path);
+      continue;
+    }
+    const localVersion = local?.version ?? null;
+    const baseVersion = base?.version ?? null;
+    const remoteVersion = server?.version ?? null;
+    const localChanged = localVersion !== baseVersion;
+    const remoteChanged = remoteVersion !== baseVersion;
+    const sameValue = localVersion === remoteVersion;
+    const key = conflictoId("file", "", path);
+    const decision = pendingDecisions[key];
+
+    if (selectedPhoneFolder) {
+      if (
+        selectedPhoneFolder[1] &&
+        local &&
+        localVersion !== remoteVersion
+      ) {
+        changes.files.push({
+          path,
+          operation: "upsert",
+          contentBase64: local.contentBase64,
+          baseVersion: remoteVersion,
+        });
+      } else if (selectedPhoneFolder[1] && !local && server) {
+        changes.files.push({
+          path,
+          operation: "delete",
+          baseVersion: remoteVersion,
+        });
+      }
+      continue;
+    }
+
+    if (localChanged && remoteChanged && !sameValue) {
+      if (decision && decision.remoteVersion === remoteVersion) {
+        if (decision.choice === "telefono") {
+          changes.files.push({
+            path,
+            operation: local ? "upsert" : "delete",
+            contentBase64: local?.contentBase64,
+            baseVersion: remoteVersion,
+          });
+        } else if (decision.choice === "pc") {
+          if (server) localFilesByPath.set(path, server);
+          else localFilesByPath.delete(path);
+        }
+        delete pendingDecisions[key];
+        continue;
+      }
+      conflicts.push({
+        key,
+        kind: "file",
+        path,
+        local,
+        remote: server,
+        remoteVersion,
+      });
+      archivosConflicto.add(path);
+      baselineConflicts.push({ kind: "file", path });
+      delete pendingDecisions[key];
+      continue;
+    }
+
+    if (localChanged && !remoteChanged && !sameValue) {
+      changes.files.push({
+        path,
+        operation: local ? "upsert" : "delete",
+        contentBase64: local?.contentBase64,
+        baseVersion,
+      });
+    } else if (remoteChanged && !localChanged && !sameValue) {
+      if (server) localFilesByPath.set(path, server);
+      else localFilesByPath.delete(path);
+    }
+  }
+
+  let raceConflicts = [];
+  if (
+    changes.categories.length ||
+    changes.files.length ||
+    changes.folders.length
+  ) {
+    const applyResponse = await fetch(`${baseUrl}/api/mobile-sync/apply`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ changes }),
+    });
+    const applyResult = await applyResponse.json().catch(() => ({}));
+    if (!applyResponse.ok) {
+      throw new Error(
+        applyResult.detail || `No se pudieron subir cambios (HTTP ${applyResponse.status}).`,
+      );
+    }
+    raceConflicts = applyResult.conflicts || [];
+  }
+
+  const latestResponse = await fetch(`${baseUrl}/api/mobile-sync/snapshot`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    cache: "no-store",
+    body: JSON.stringify({
+      knownFileVersions: Object.fromEntries(
+        (baseline?.files || []).map((file) => [file.path, file.version]),
+      ),
+    }),
+  });
+  if (!latestResponse.ok) {
+    throw new Error(`No se pudo confirmar la sincronización (HTTP ${latestResponse.status}).`);
+  }
+  const latest = await latestResponse.json();
+  for (const conflict of raceConflicts) {
+    const key =
+      conflict.kind === "file"
+        ? conflictoId("file", "", conflict.path)
+        : conflict.kind === "folder"
+          ? `carpeta:${conflict.path}`
+          : conflictoId("category", conflict.category, conflict.id);
+    const local =
+      conflict.kind === "file"
+        ? localFilesByPath.get(conflict.path) || null
+        : conflict.kind === "folder"
+          ? localFolderPaths.has(conflict.path)
+          : localChanges[conflict.category].get(conflict.id) || null;
+    conflicts.push({
+      key,
+      kind: conflict.kind,
+      category: conflict.category,
+      id: conflict.id,
+      path: conflict.path,
+      local,
+      remote:
+        conflict.kind === "file"
+          ? latest.files.find((file) => file.path === conflict.path) || null
+          : conflict.kind === "folder"
+            ? latest.folders.includes(conflict.path)
+            : latest.categories[conflict.category]?.[conflict.id]?.value || null,
+      remoteVersion: conflict.remoteVersion,
+    });
+    if (conflict.kind === "file") archivosConflicto.add(conflict.path);
+    baselineConflicts.push(
+      conflict.kind === "file"
+        ? { kind: "file", path: conflict.path }
+        : conflict.kind === "folder"
+          ? { kind: "folder", path: conflict.path }
+        : { kind: "category", category: conflict.category, id: conflict.id },
+    );
+  }
+
+  const nextCategories = Object.fromEntries(
+    CATEGORIAS.map((category) => [
+      category,
+      Object.fromEntries(localChanges[category]),
+    ]),
+  );
+  const nextFiles = new Map(localFilesByPath);
+  for (const file of latest.files) {
+    const current = nextFiles.get(file.path);
+    const base = baseFiles.get(file.path);
+    if (
+      !archivosConflicto.has(file.path) &&
+      file.contentBase64 &&
+      (!current || current.version === base?.version)
+    ) {
+      nextFiles.set(file.path, file);
+    } else if (!current && !archivosConflicto.has(file.path)) {
+      nextFiles.set(file.path, file);
+    }
+  }
+  const mergedFiles = [...nextFiles.values()].map((file) =>
+    file.contentBase64
+      ? archivoDesdeSync(file)
+      : localFiles.find((item) => item.ruta === file.path || item.path === file.path),
+  ).filter(Boolean);
+
+  const baselineNext = {
+    version: latest.version,
+    categories: latest.categories,
+    files: latest.files.map((file) => ({
+      path: file.path,
+      name: file.name,
+      folder: file.folder,
+      contentType: file.contentType,
+      version: file.version,
+    })),
+    folders: latest.folders,
+    folderVersions: latest.folderVersions,
+  };
+  const oldBaseline = baseline || { categories: {}, files: [], folders: [] };
+  for (const conflict of baselineConflicts) {
+    if (conflict.kind === "file") {
+      const previous = oldBaseline.files.find(
+        (file) => file.path === conflict.path,
+      );
+      baselineNext.files = baselineNext.files.filter(
+        (file) => file.path !== conflict.path,
+      );
+      if (previous) baselineNext.files.push(previous);
+    } else if (conflict.kind === "folder") {
+      const wasPresent = oldBaseline.folders?.includes(conflict.path);
+      baselineNext.folders = baselineNext.folders.filter(
+        (folder) => folder !== conflict.path,
+      );
+      if (wasPresent) baselineNext.folders.push(conflict.path);
+      if (oldBaseline.folderVersions?.[conflict.path]) {
+        baselineNext.folderVersions[conflict.path] =
+          oldBaseline.folderVersions[conflict.path];
+      } else {
+        delete baselineNext.folderVersions[conflict.path];
+      }
+    } else {
+      const previous =
+        oldBaseline.categories?.[conflict.category]?.[conflict.id];
+      if (previous) {
+        baselineNext.categories[conflict.category][conflict.id] = previous;
+      } else {
+        delete baselineNext.categories[conflict.category][conflict.id];
+      }
+    }
+  }
+
+  await Promise.all([
+    ...CATEGORIAS.map((category) =>
+      guardarDatoOffline(`datos:${category}`, Object.values(nextCategories[category])),
+    ),
+    guardarDatoOffline("archivos:locales", mergedFiles),
+    guardarDatoOffline(
+      "carpetas:locales",
+      [...localFolderPaths].map((ruta) => ({
+        ruta,
+        nombre: ruta.split("/").at(-1),
+      })),
+    ),
+    guardarDatoOffline(CLAVE_BASELINE, baselineNext),
+    guardarDatoOffline(CLAVE_CONFLICTOS, conflicts),
+    guardarDatoOffline(CLAVE_DECISIONES, pendingDecisions),
+  ]);
+
+  window.dispatchEvent(
+    new CustomEvent("examinator:sync-complete", {
+      detail: { conflicts: conflicts.length },
+    }),
+  );
+  return {
+    conflicts,
+    applied: changes.categories.length + changes.files.length,
+    folders: localFolderPaths.size,
+    downloaded: latest.files.length,
+  };
+}

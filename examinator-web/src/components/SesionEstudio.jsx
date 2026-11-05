@@ -1,5 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import './SesionEstudio.css';
+import { getApiBaseUrl } from '../utils/apiBaseUrl';
+
+const API_BASE_URL = getApiBaseUrl();
 
 function SesionEstudio() {
   const [sesion, setSesion] = useState(null);
@@ -16,12 +19,12 @@ function SesionEstudio() {
     setLoading(true);
     try {
       // Cargar sesión de estudio
-      const resSesion = await fetch(`http://localhost:8000/api/errores/sesion-estudio?max_errores=${maxErrores}`);
+      const resSesion = await fetch(`${API_BASE_URL}/api/errores/sesion-estudio?max_errores=${maxErrores}`);
       const dataSesion = await resSesion.json();
       setSesion(dataSesion);
 
       // Cargar estadísticas
-      const resStats = await fetch('http://localhost:8000/api/errores/estadisticas');
+      const resStats = await fetch(`${API_BASE_URL}/api/errores/estadisticas`);
       const dataStats = await resStats.json();
       setEstadisticas(dataStats);
 
@@ -36,7 +39,7 @@ function SesionEstudio() {
 
   const marcarResuelto = async (errorId) => {
     try {
-      await fetch(`http://localhost:8000/api/errores/marcar-resuelto/${errorId}`, {
+      await fetch(`${API_BASE_URL}/api/errores/marcar-resuelto/${errorId}`, {
         method: 'POST'
       });
       

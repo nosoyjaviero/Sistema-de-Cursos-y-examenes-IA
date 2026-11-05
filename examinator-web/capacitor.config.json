@@ -1,0 +1,8 @@
+{
+  "appId": "com.examinator.mobile",
+  "appName": "Examinator",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "http"
+  }
+}

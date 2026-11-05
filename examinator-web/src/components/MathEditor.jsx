@@ -7,6 +7,9 @@ import {
 } from "react";
 import { BlockMath } from "react-katex";
 import "katex/dist/katex.min.css";
+import {
+  normalizarSaltosLineaLatex,
+} from "../utils/renderMixedContent";
 
 // Importar MathLive directamente
 import "mathlive";
@@ -22,7 +25,15 @@ import "mathlive";
  */
 
 const MathEditor = forwardRef(
-  ({ value, onChange, placeholder = "Escribe matemáticas..." }, ref) => {
+  (
+    {
+      value,
+      onChange,
+      placeholder = "Escribe matemáticas...",
+      initialMode = "visual",
+    },
+    ref,
+  ) => {
     const mathFieldRef = useRef(null);
     const textareaRef = useRef(null);
     const [error, setError] = useState(null);
@@ -30,7 +41,7 @@ const MathEditor = forwardRef(
     const [mathLiveAvailable, setMathLiveAvailable] = useState(false);
 
     // Modo de edición: 'visual' | 'codigo' | 'documento'
-    const [modoEdicion, setModoEdicion] = useState("visual");
+    const [modoEdicion, setModoEdicion] = useState(initialMode);
 
     // Estado para mostrar/ocultar vista previa
     const [mostrarPreview, setMostrarPreview] = useState(true);
@@ -372,7 +383,9 @@ const MathEditor = forwardRef(
             try {
               return (
                 <div key={idx} style={{ margin: "0.75rem 0" }}>
-                  <BlockMath math={parte.contenido} />
+                  <BlockMath
+                    math={normalizarSaltosLineaLatex(parte.contenido)}
+                  />
                 </div>
               );
             } catch (e) {
@@ -431,7 +444,12 @@ const MathEditor = forwardRef(
         const usarRenderizadoMixto =
           esDocumentoLatexCompleto(value) ||
           value.includes("\\[") ||
-          value.includes("\\textbf");
+          value.includes("\\textbf") ||
+          value.includes("\\ce{") ||
+          value.includes("\\textcolor{") ||
+          value.includes("\\colorbox{") ||
+          value.includes("\n") ||
+          value.includes("\\\\");
 
         return (
           <div
@@ -484,7 +502,7 @@ const MathEditor = forwardRef(
               {usarRenderizadoMixto ? (
                 renderContenidoMixto(value)
               ) : (
-                <BlockMath math={value} />
+                <BlockMath math={normalizarSaltosLineaLatex(value)} />
               )}
             </div>
           </div>
@@ -751,7 +769,7 @@ const MathEditor = forwardRef(
           ref={textareaRef}
           value={value || ""}
           onChange={(e) => onChange?.(e.target.value)}
-          placeholder={`Escribe o pega código LaTeX aquí...
+          placeholder={`${placeholder}
 
 Ejemplos:
 \\frac{a}{b}     → fracción
@@ -860,6 +878,9 @@ Puedes pegar LaTeX largo de ChatGPT:`}
               display: "grid",
               gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
               gap: "1rem",
+              minWidth: 0,
+              overflowWrap: "anywhere",
+              whiteSpace: "pre-wrap",
             }}
           >
             <div>
@@ -1184,7 +1205,9 @@ Puedes pegar LaTeX largo de ChatGPT:`}
                           overflowX: "auto",
                         }}
                       >
-                        <BlockMath math={el.content} />
+                        <BlockMath
+                          math={normalizarSaltosLineaLatex(el.content)}
+                        />
                       </div>
                     );
                   } catch (e) {
@@ -1231,7 +1254,12 @@ Puedes pegar LaTeX largo de ChatGPT:`}
                         if (part.startsWith("$") && part.endsWith("$")) {
                           try {
                             return (
-                              <BlockMath key={i} math={part.slice(1, -1)} />
+                              <BlockMath
+                                key={i}
+                                math={normalizarSaltosLineaLatex(
+                                  part.slice(1, -1),
+                                )}
+                              />
                             );
                           } catch {
                             return <code key={i}>{part}</code>;
@@ -1276,6 +1304,20 @@ Puedes pegar LaTeX largo de ChatGPT:`}
         }}
       >
         {renderModeButtons()}
+
+        {error && (
+          <p
+            role="alert"
+            style={{
+              padding: "0.75rem",
+              borderRadius: "8px",
+              color: "#fca5a5",
+              background: "rgba(239, 68, 68, 0.1)",
+            }}
+          >
+            {error}
+          </p>
+        )}
 
         {/* 🔥 Advertencia y conversión cuando es documento LaTeX completo */}
         {esDocumentoLatexCompleto(value) && (

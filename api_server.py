@@ -3,11 +3,15 @@ API Backend para Examinator Web
 """
 from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
-from pathlib import Path
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pathlib import Path, PurePosixPath
 from typing import List, Optional
+import base64
+import hashlib
 import json
+import mimetypes
 import shutil
+import threading
 from datetime import datetime, timedelta
 import asyncio
 import uuid
@@ -15,6 +19,17 @@ import requests
 import subprocess
 import sys
 import os
+
+from autostart import get_autostart_status, set_autostart_enabled
+from mobile_sync import (
+    SYNC_CATEGORIES,
+    SYNC_DOCUMENT_EXTENSIONS,
+    is_internal_path,
+    is_sync_category_file,
+    safe_relative_path,
+    sync_entity_key,
+    sync_version,
+)
 
 from examinator import obtener_texto
 from generador_dos_pasos import GeneradorDosPasos, PreguntaExamen
@@ -46,7 +61,13 @@ except Exception as e:
 # Configurar CORS para permitir peticiones desde React
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],  # Solo localhost
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost",
+        "https://localhost",
+        "capacitor://localhost",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -119,7 +140,9 @@ def normalizar_pregunta_spaced_repetition(pregunta_dict: dict) -> dict:
         "corta": "short_answer",
         "short-answer": "short_answer",
         "desarrollo": "open_question",
-        "abierta": "open_question"
+        "abierta": "open_question",
+        "caso_estudio": "case_study",
+        "case-study": "case_study",
     }
     
     if 'tipo' in pregunta_dict:
@@ -140,69 +163,44 @@ def normalizar_pregunta_spaced_repetition(pregunta_dict: dict) -> dict:
             pregunta_dict['respuesta_correcta'] = resp
     
     # 🔥 CORRECCIÓN 3: Limpiar opciones de MCQ (quitar A), B), etc.)
-    if tipo == 'mcq' and 'opciones' in pregunta_dict:
+    if tipo == 'mcq' and isinstance(pregunta_dict.get('opciones'), list):
         import re
-        # Normalizar tipo
-        if "tipo" in pregunta_dict:
-            tipo_original = pregunta_dict["tipo"]
-            tipo_map = {
-                "verdadero-falso": "verdadero_falso",
-                "verdadero_falso": "verdadero_falso",
-                "multiple": "mcq",
-                "mcq": "mcq",
-                "corta": "short_answer",
-                "short_answer": "short_answer",
-                "desarrollo": "open_question",
-                "open_question": "open_question",
-                "true_false": "verdadero_falso",
-                "cloze": "cloze",
-                "reading_comprehension": "reading_comprehension",
-                "reading_written": "reading_written",
-                "reading_true_false": "reading_true_false",
-                "reading_cloze": "reading_cloze",
-                "reading_skill": "reading_skill",
-                "reading_matching": "reading_matching",
-                "reading_sequence": "reading_sequence",
-                "writing_short": "writing_short",
-                "writing_paraphrase": "writing_paraphrase",
-                "writing_correction": "writing_correction",
-                "writing_transformation": "writing_transformation",
-                "writing_essay": "writing_essay",
-                "sentence_builder": "sentence_builder",
-                "formal_email": "formal_email",
-                "picture_description": "picture_description",
-                "code_mcq": "code_mcq",
-                "code_como_ejemplo": "code_como_ejemplo",
-                "code_encontrar_error": "code_encontrar_error",
-                "code_que_pasa_si": "code_que_pasa_si",
-                "code_industria": "code_industria",
-                "code_error_industria": "code_error_industria",
-                "caso_estudio": "caso_estudio"
-            }
-            pregunta_dict["tipo"] = tipo_map.get(tipo_original, tipo_original)
-        # Normalizar campos SM-2 en español
-        pregunta_dict["facilidad"] = pregunta_dict.get("facilidad", pregunta_dict.get("ease_factor", 2.5))
-        pregunta_dict["intervalo"] = pregunta_dict.get("intervalo", pregunta_dict.get("interval", 1))
-        pregunta_dict["repeticiones"] = pregunta_dict.get("repeticiones", pregunta_dict.get("repetitions", 0))
-        pregunta_dict["ultimaRevision"] = pregunta_dict.get("ultimaRevision", pregunta_dict.get("last_review"))
-        pregunta_dict["proximaRevision"] = pregunta_dict.get("proximaRevision", pregunta_dict.get("next_review"))
-        pregunta_dict["estadoRevision"] = pregunta_dict.get("estadoRevision", pregunta_dict.get("review_state", "nueva"))
-        # Remover campos en inglés si existen
-        for campo_ingles in ["ease_factor", "interval", "repetitions", "last_review", "next_review", "review_state"]:
-            pregunta_dict.pop(campo_ingles, None)
-        # Asegurar que todos los ejercicios tengan los campos SM-2
-        # Si falta algún campo, lo agrega
-        for campo, valor_defecto in [
-            ("facilidad", 2.5),
-            ("intervalo", 1),
-            ("repeticiones", 0),
-            ("ultimaRevision", None),
-            ("proximaRevision", None),
-            ("estadoRevision", "nueva")
-        ]:
-            if campo not in pregunta_dict:
-                pregunta_dict[campo] = valor_defecto
-        return pregunta_dict
+        pregunta_dict["opciones"] = [
+            re.sub(r"^\s*[A-Z0-9]+[).]\s*", "", opcion)
+            if isinstance(opcion, str)
+            else opcion
+            for opcion in pregunta_dict["opciones"]
+        ]
+
+    pregunta_dict["facilidad"] = pregunta_dict.get(
+        "facilidad", pregunta_dict.get("ease_factor", 2.5)
+    )
+    pregunta_dict["intervalo"] = pregunta_dict.get(
+        "intervalo", pregunta_dict.get("interval", 1)
+    )
+    pregunta_dict["repeticiones"] = pregunta_dict.get(
+        "repeticiones", pregunta_dict.get("repetitions", 0)
+    )
+    pregunta_dict["ultimaRevision"] = pregunta_dict.get(
+        "ultimaRevision", pregunta_dict.get("last_review")
+    )
+    pregunta_dict["proximaRevision"] = pregunta_dict.get(
+        "proximaRevision", pregunta_dict.get("next_review")
+    )
+    pregunta_dict["estadoRevision"] = pregunta_dict.get(
+        "estadoRevision", pregunta_dict.get("review_state", "nueva")
+    )
+    for campo_ingles in (
+        "ease_factor",
+        "interval",
+        "repetitions",
+        "last_review",
+        "next_review",
+        "review_state",
+    ):
+        pregunta_dict.pop(campo_ingles, None)
+
+    return pregunta_dict
 
 
 def cargar_config():
@@ -835,6 +833,33 @@ async def actualizar_config(config: dict):
             return {"message": f"Error al cargar modelo: {str(e)}", "success": False}
     
     return {"message": "Configuración actualizada", "success": True}
+
+
+@app.get("/api/auto-inicio")
+async def obtener_estado_auto_inicio():
+    try:
+        return get_autostart_status()
+    except (OSError, RuntimeError) as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.get("/api/health")
+async def health_check():
+    return {"status": "ok"}
+
+
+@app.post("/api/auto-inicio")
+async def actualizar_auto_inicio(config: dict):
+    enabled = config.get("enabled")
+    if not isinstance(enabled, bool):
+        raise HTTPException(
+            status_code=400,
+            detail="El campo 'enabled' debe ser verdadero o falso.",
+        )
+    try:
+        return set_autostart_enabled(enabled)
+    except (OSError, RuntimeError) as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
 
 
 @app.get("/api/diagnostico/ollama")
@@ -3140,6 +3165,19 @@ async def obtener_contenido_documento(ruta: str):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/documentos/descargar")
+async def descargar_documento(ruta: str):
+    try:
+        _, target = _mobile_sync_path(ruta)
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="Documento no encontrado.")
+        return FileResponse(target, filename=target.name)
+    except HTTPException:
+        raise
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
 @app.put("/api/documentos/contenido")
 async def actualizar_contenido_documento(data: dict):
     """Actualiza el contenido de un documento"""
@@ -5094,12 +5132,32 @@ Respond ONLY with valid JSON:
 async def pausar_examen(datos: dict):
     """Guarda el progreso de un examen o práctica para continuarlo después"""
     try:
-        carpeta_ruta = datos.get("carpeta_ruta") or "Examenes_Generales"
+        es_practica = datos.get("es_practica", False)
+        carpeta_ruta = datos.get("carpeta_ruta")
+        if es_practica and (
+            not carpeta_ruta
+            or carpeta_ruta in ["Examenes_Generales", "Practicas_Generales"]
+        ):
+            return JSONResponse(
+                content={
+                    "success": False,
+                    "error": "No se puede pausar una práctica sin la carpeta del curso.",
+                },
+                status_code=400,
+            )
+        carpeta_ruta = carpeta_ruta or "Examenes_Generales"
+        if es_practica and str(carpeta_ruta).replace("\\", "/").strip("/") == "practicas":
+            return JSONResponse(
+                content={
+                    "success": False,
+                    "error": "Las prácticas no se pueden guardar en la carpeta central 'extracciones/practicas'.",
+                },
+                status_code=400,
+            )
         carpeta_nombre = datos.get("carpeta_nombre") or "Exámenes Generales"
         preguntas = datos.get("preguntas", [])
         respuestas = datos.get("respuestas", {})
         fecha_inicio = datos.get("fecha_inicio")
-        es_practica = datos.get("es_practica", False)  # Nuevo parámetro
         archivo_original = datos.get("archivo_original")  # 🔥 NOMBRE DEL ARCHIVO ORIGINAL
         
         # 🔥 LIMPIAR CARPETA_RUTA: Eliminar prefijos no deseados
@@ -5112,6 +5170,17 @@ async def pausar_examen(datos: dict):
                     carpeta_ruta_limpia = carpeta_ruta_limpia[len(prefijo):]
                     print(f"   🧹 Eliminado prefijo '{prefijo}'")
             carpeta_ruta = carpeta_ruta_limpia.replace("/", "\\")
+            if es_practica and (
+                not carpeta_ruta.strip("\\")
+                or carpeta_ruta.replace("\\", "/").strip("/") == "practicas"
+            ):
+                return JSONResponse(
+                    content={
+                        "success": False,
+                        "error": "No se encontró una carpeta de curso válida para guardar esta práctica.",
+                    },
+                    status_code=400,
+                )
             print(f"   ✅ carpeta_ruta limpia: '{carpeta_ruta}'\n")
         
         print(f"⏸️ Pausando {'práctica' if es_practica else 'examen'} para carpeta: {carpeta_ruta}")
@@ -5621,7 +5690,6 @@ EXTRACCIONES_PATH = Path("extracciones")
 EXAMENES_PATH = Path("examenes")  # 🔥 NUEVA RUTA PARA EXÁMENES (paralela a extracciones/)
 PRACTICAS_PATH = Path("practicas")  # 🔥 NUEVA RUTA PARA PRÁCTICAS (paralela a extracciones/)
 
-@app.get("/datos/{tipo}")
 def get_datos(tipo: str):
     """Lee notas, flashcards o prácticas desde archivos JSON"""
     try:
@@ -5890,6 +5958,14 @@ async def set_datos(tipo: str, request: Request):
     """Guarda notas, flashcards o prácticas en archivos JSON"""
     try:
         data = await request.json()
+        if tipo == "practicas":
+            return JSONResponse(
+                content={
+                    "error": "Las prácticas deben guardarse en la carpeta de su curso.",
+                    "detail": "Use /datos/practicas/carpeta con una ruta de carpeta válida.",
+                },
+                status_code=400,
+            )
         carpeta = EXTRACCIONES_PATH / tipo
         carpeta.mkdir(parents=True, exist_ok=True)
         archivo = carpeta / f"{tipo}.json"
@@ -6186,25 +6262,19 @@ def get_examenes():
             # El endpoint /datos/examenes/carpeta fue deshabilitado
             # Solo se guardan archivos examen_TIMESTAMP.json en /api/evaluar_examen
             
-            # Buscar examen_*.json Y practica_*.json
-            for patron in ["examen_*.json", "practica_*.json"]:
-                for archivo in EXTRACCIONES_PATH.rglob(patron):
-                    try:
-                        # 🔥 FILTRO: Excluir carpeta Practicas (legacy)
-                        ruta_str = str(archivo).replace("\\", "/")
-                        
-                        if "/Practicas/" in ruta_str or ruta_str.startswith("Practicas/"):
-                            print(f"⏭️  Saltando (carpeta Practicas legacy): {archivo}")
-                            continue
-                        
-                        with open(archivo, "r", encoding="utf-8") as f:
-                            examen = json.load(f)
-                            
-                            # 🔥 INCLUIR TANTO EXÁMENES COMO PRÁCTICAS
-                            # (Las prácticas tienen es_practica=True, los exámenes no)
-                            todos_examenes.append(examen)
-                    except Exception as e:
-                        print(f"Error leyendo {archivo}: {e}")
+            # Las prácticas se cargan desde /datos/practicas para aplicar sus
+            # propias reglas de carpeta en la sesión de repaso.
+            for archivo in EXTRACCIONES_PATH.rglob("examen_*.json"):
+                try:
+                    ruta_str = str(archivo).replace("\\", "/")
+                    if "/Practicas/" in ruta_str or ruta_str.startswith("Practicas/"):
+                        print(f"⏭️  Saltando (carpeta Practicas legacy): {archivo}")
+                        continue
+
+                    with open(archivo, "r", encoding="utf-8") as f:
+                        todos_examenes.append(json.load(f))
+                except Exception as e:
+                    print(f"Error leyendo {archivo}: {e}")
         
         # 1. LEGACY: Buscar recursivamente todos los examenes.json en extracciones/
         for archivo in EXTRACCIONES_PATH.rglob("examenes.json"):
@@ -6430,6 +6500,13 @@ async def guardar_practica_individual(request: Request):
         
         # Convertir de vuelta a backslashes para Windows
         carpeta_ruta_limpia = carpeta_ruta_limpia.replace("/", "\\")
+        if not carpeta_ruta_limpia.strip("\\"):
+            return JSONResponse(
+                content={
+                    "error": "La carpeta indicada no corresponde a un curso válido."
+                },
+                status_code=400,
+            )
         
         print(f"🔧 Carpeta limpia: '{carpeta_ruta_limpia}' (original: '{carpeta_ruta}')")
         
@@ -6491,6 +6568,24 @@ async def guardar_practica_carpeta(request: Request):
         
         if not practica:
             return JSONResponse(content={"error": "No se proporcionó práctica"}, status_code=400)
+
+        if not isinstance(carpeta, str) or not carpeta.strip():
+            return JSONResponse(
+                content={
+                    "error": "No se especificó la carpeta del curso para guardar la práctica."
+                },
+                status_code=400,
+            )
+        carpeta = carpeta.replace("\\", "/").strip("/")
+        if carpeta.startswith("extracciones/"):
+            carpeta = carpeta[len("extracciones/"):]
+        if carpeta == "practicas":
+            return JSONResponse(
+                content={
+                    "error": "No se pueden guardar prácticas en la carpeta central 'extracciones/practicas'."
+                },
+                status_code=400,
+            )
         
         # 🔥 NORMALIZAR PREGUNTAS DE LA PRÁCTICA ANTES DE GUARDAR
         if 'preguntas' in practica and isinstance(practica['preguntas'], list):
@@ -6501,11 +6596,8 @@ async def guardar_practica_carpeta(request: Request):
             ]
             print(f"✅ Preguntas normalizadas para Spaced Repetition")
         
-        # Determinar carpeta destino en extracciones/
-        if carpeta:
-            carpeta_destino = EXTRACCIONES_PATH / carpeta
-        else:
-            carpeta_destino = EXTRACCIONES_PATH / "practicas"
+        # Guardar siempre en la carpeta de origen; nunca en una carpeta central.
+        carpeta_destino = EXTRACCIONES_PATH / carpeta
         
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         archivo = carpeta_destino / "practicasArchivos.json"
@@ -6707,14 +6799,33 @@ def get_practicas():
         print(f"   🎯 Total: {len(todas_practicas)}")
         
         # 🔥 NORMALIZAR PREGUNTAS DE TODAS LAS PRÁCTICAS AL CARGAR
-        print(f"🔄 Normalizando preguntas en {len(todas_practicas)} prácticas...")
-        for practica in todas_practicas:
-            if 'preguntas' in practica and isinstance(practica['preguntas'], list):
-                practica['preguntas'] = [
-                    normalizar_pregunta_spaced_repetition(p)
-                    for p in practica['preguntas']
+        practicas_validas = [
+            practica for practica in todas_practicas
+            if isinstance(practica, dict)
+        ]
+        practicas_invalidas = len(todas_practicas) - len(practicas_validas)
+        if practicas_invalidas:
+            print(f"⚠️ Omitiendo {practicas_invalidas} registros de práctica inválidos")
+
+        preguntas_invalidas = 0
+        print(f"🔄 Normalizando preguntas en {len(practicas_validas)} prácticas...")
+        for practica in practicas_validas:
+            preguntas = practica.get('preguntas')
+            if isinstance(preguntas, list):
+                preguntas_validas = [
+                    pregunta for pregunta in preguntas
+                    if isinstance(pregunta, dict)
                 ]
+                preguntas_invalidas += len(preguntas) - len(preguntas_validas)
+                practica['preguntas'] = [
+                    normalizar_pregunta_spaced_repetition(pregunta)
+                    for pregunta in preguntas_validas
+                ]
+        if preguntas_invalidas:
+            print(f"⚠️ Omitiendo {preguntas_invalidas} preguntas inválidas en prácticas")
         print(f"✅ Todas las prácticas normalizadas para Spaced Repetition")
+
+        todas_practicas = practicas_validas
         
         # 🔥 DEDUPLICAR PRÁCTICAS POR ID (evitar duplicados)
         practicas_unicas = {}
@@ -8898,6 +9009,458 @@ async def guardar_imagen_practica(request: Request):
         )
 
 
+# Keep this catch-all after the specific /datos endpoints so their
+# normalization and legacy-file handling are reachable.
+app.add_api_route("/datos/{tipo}", get_datos, methods=["GET"], name="get_datos_generic")
+
+
+MOBILE_SYNC_LOCK = threading.RLock()
+MOBILE_SYNC_MAX_FILE_BYTES = 50 * 1024 * 1024
+
+
+def _mobile_sync_response_data(response):
+    if response.status_code >= 400:
+        raise HTTPException(
+            status_code=500,
+            detail=f"No se pudieron leer datos para sincronizar (HTTP {response.status_code}).",
+        )
+    return json.loads(response.body.decode("utf-8"))
+
+
+def _mobile_sync_categories():
+    readers = {
+        "examenes": get_examenes,
+        "practicas": get_practicas,
+        "flashcards": lambda: get_datos("flashcards"),
+        "notas": get_notas,
+    }
+    categories = {}
+    for category in SYNC_CATEGORIES:
+        items = _mobile_sync_response_data(readers[category]())
+        if not isinstance(items, list):
+            raise HTTPException(
+                status_code=500,
+                detail=f"El servidor devolvió datos inválidos para {category}.",
+            )
+        entities = {}
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                continue
+            key = sync_entity_key(item, index)
+            entities[key] = {
+                "id": key,
+                "value": item,
+                "version": sync_version(item),
+            }
+        categories[category] = entities
+    return categories
+
+
+def _mobile_sync_snapshot(known_file_versions=None):
+    base = EXTRACCIONES_PATH.resolve()
+    known_file_versions = known_file_versions or {}
+    folders = set()
+    files = []
+    total_bytes = 0
+
+    if base.exists():
+        for directory in base.rglob("*"):
+            relative = directory.relative_to(base).as_posix()
+            if is_internal_path(relative) or relative.startswith("."):
+                continue
+            if directory.is_dir():
+                folders.add(relative)
+                continue
+            if not directory.is_file() or directory.suffix.lower() not in SYNC_DOCUMENT_EXTENSIONS:
+                continue
+            if is_sync_category_file(relative):
+                continue
+
+            size = directory.stat().st_size
+            if size > MOBILE_SYNC_MAX_FILE_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"El archivo {relative} excede el límite de sincronización de 50 MB.",
+                )
+            total_bytes += size
+            if total_bytes > 250 * 1024 * 1024:
+                raise HTTPException(
+                    status_code=413,
+                    detail="El contenido supera el límite de 250 MB por sincronización.",
+                )
+            content = directory.read_bytes()
+            relative_path = safe_relative_path(relative)
+            version = hashlib.sha256(content).hexdigest()
+            file_record = {
+                "path": relative_path,
+                "name": directory.name,
+                "folder": PurePosixPath(relative_path).parent.as_posix()
+                if "/" in relative_path
+                else "",
+                "contentType": mimetypes.guess_type(directory.name)[0]
+                or "application/octet-stream",
+                "version": version,
+            }
+            if known_file_versions.get(relative_path) != version:
+                file_record["contentBase64"] = base64.b64encode(content).decode("ascii")
+            files.append(file_record)
+
+    categories = _mobile_sync_categories()
+    folder_versions = {}
+    for folder in folders:
+        prefix = f"{folder}/"
+        folder_versions[folder] = sync_version(
+            {
+                "folders": sorted(
+                    child
+                    for child in folders
+                    if child == folder or child.startswith(prefix)
+                ),
+                "files": sorted(
+                    (item["path"], item["version"])
+                    for item in files
+                    if item["path"] == folder or item["path"].startswith(prefix)
+                ),
+                "categories": sorted(
+                    (category, key, entity["version"])
+                    for category, entities in categories.items()
+                    for key, entity in entities.items()
+                    if (
+                        str(
+                            entity["value"].get("carpeta_ruta")
+                            or entity["value"].get("carpeta")
+                            or entity["value"].get("ruta")
+                            or ""
+                        )
+                        .replace("\\", "/")
+                        .strip("/")
+                        == folder
+                        or str(
+                            entity["value"].get("carpeta_ruta")
+                            or entity["value"].get("carpeta")
+                            or entity["value"].get("ruta")
+                            or ""
+                        )
+                        .replace("\\", "/")
+                        .strip("/")
+                        .startswith(prefix)
+                    )
+                ),
+            }
+        )
+
+    return {
+        "version": 1,
+        "categories": categories,
+        "folders": sorted(folders),
+        "folderVersions": folder_versions,
+        "files": sorted(files, key=lambda item: item["path"]),
+    }
+
+
+def _mobile_sync_path(relative_path):
+    relative = safe_relative_path(relative_path)
+    target = (EXTRACCIONES_PATH / relative).resolve()
+    base = EXTRACCIONES_PATH.resolve()
+    if target != base and base not in target.parents:
+        raise ValueError("La ruta de sincronización sale de la carpeta de datos.")
+    return relative, target
+
+
+def _mobile_sync_find_category_files(category):
+    if category == "examenes":
+        return EXTRACCIONES_PATH.rglob("examen_*.json")
+    if category == "practicas":
+        return EXTRACCIONES_PATH.rglob("practica_*.json")
+    filename = "flashcards.json" if category == "flashcards" else "notas.json"
+    return EXTRACCIONES_PATH.rglob(filename)
+
+
+def _mobile_sync_write_item(category, key, value):
+    if not isinstance(value, dict) or str(value.get("id")) != str(key):
+        raise ValueError("El elemento debe tener un ID que coincida con su clave.")
+    folder_value = (
+        value.get("carpeta_ruta")
+        or value.get("carpeta")
+        or value.get("ruta")
+        or ""
+    )
+    folder, folder_path = _mobile_sync_path(folder_value)
+    if category == "notas" and not folder:
+        folder, folder_path = _mobile_sync_path("notas")
+    elif category == "flashcards" and not folder:
+        folder, folder_path = _mobile_sync_path("flashcards")
+    folder_path.mkdir(parents=True, exist_ok=True)
+
+    if category in ("notas", "flashcards"):
+        filename = "notas.json" if category == "notas" else "flashcards.json"
+        target = folder_path / filename
+        merged = []
+        for source in _mobile_sync_find_category_files(category):
+            if is_internal_path(source.relative_to(EXTRACCIONES_PATH).as_posix()):
+                continue
+            try:
+                current = json.loads(source.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(current, list):
+                remaining = [
+                    item
+                    for item in current
+                    if str(item.get("id")) != str(key)
+                ]
+                if source.resolve() == target.resolve():
+                    merged = remaining
+                elif len(remaining) != len(current):
+                    source.write_text(
+                        json.dumps(remaining, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+        merged.append(value)
+        target.write_text(
+            json.dumps(merged, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return
+
+    patterns = ("examen_*.json",) if category == "examenes" else ("practica_*.json",)
+    existing_path = None
+    for pattern in patterns:
+        for source in EXTRACCIONES_PATH.rglob(pattern):
+            if is_internal_path(source.relative_to(EXTRACCIONES_PATH).as_posix()):
+                continue
+            try:
+                existing = json.loads(source.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if isinstance(existing, dict) and str(existing.get("id")) == str(key):
+                existing_path = source
+                break
+        if existing_path:
+            break
+    if existing_path is None:
+        safe_id = hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:20]
+        prefix = "examen" if category == "examenes" else "practica"
+        existing_path = folder_path / f"{prefix}_sync_{safe_id}.json"
+    if category == "practicas":
+        value["es_practica"] = True
+        value["carpeta_ruta"] = folder or value.get("carpeta_ruta", "")
+        value["carpeta"] = folder or value.get("carpeta", "")
+    existing_path.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
+def _mobile_sync_delete_item(category, key):
+    for source in _mobile_sync_find_category_files(category):
+        if is_internal_path(source.relative_to(EXTRACCIONES_PATH).as_posix()):
+            continue
+        try:
+            current = json.loads(source.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if isinstance(current, list):
+            remaining = [
+                item for item in current if str(item.get("id")) != str(key)
+            ]
+            if len(remaining) != len(current):
+                source.write_text(
+                    json.dumps(remaining, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+        elif isinstance(current, dict) and str(current.get("id")) == str(key):
+            source.unlink()
+
+
+@app.get("/api/mobile-sync/snapshot")
+async def mobile_sync_snapshot():
+    try:
+        with MOBILE_SYNC_LOCK:
+            return _mobile_sync_snapshot()
+    except HTTPException:
+        raise
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.post("/api/mobile-sync/snapshot")
+async def mobile_sync_incremental_snapshot(request: Request):
+    try:
+        payload = await request.json()
+        known_versions = payload.get("knownFileVersions", {})
+        if not isinstance(known_versions, dict):
+            raise HTTPException(
+                status_code=400,
+                detail="La lista de versiones locales no es válida.",
+            )
+        with MOBILE_SYNC_LOCK:
+            return _mobile_sync_snapshot(known_versions)
+    except HTTPException:
+        raise
+    except (OSError, ValueError, TypeError) as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
+
+
+@app.post("/api/mobile-sync/apply")
+async def mobile_sync_apply(request: Request):
+    try:
+        payload = await request.json()
+        changes = payload.get("changes", {})
+        if not isinstance(changes, dict):
+            raise HTTPException(status_code=400, detail="El lote de sincronización no es válido.")
+
+        conflicts = []
+        applied = {"categories": 0, "files": 0, "folders": 0}
+        folders_to_delete = []
+        with MOBILE_SYNC_LOCK:
+            initial_snapshot = _mobile_sync_snapshot()
+            category_state = initial_snapshot["categories"]
+            folder_versions = initial_snapshot["folderVersions"]
+
+            for folder_change in changes.get("folders", []):
+                if isinstance(folder_change, str):
+                    folder_change = {
+                        "path": folder_change,
+                        "operation": "create",
+                        "baseVersion": None,
+                    }
+                if not isinstance(folder_change, dict):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Cambio de carpeta no válido.",
+                    )
+                relative, target = _mobile_sync_path(folder_change.get("path", ""))
+                operation = folder_change.get("operation")
+                if not relative or is_internal_path(relative) or operation not in ("create", "delete"):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Cambio de carpeta no válido.",
+                    )
+                current_version = folder_versions.get(relative)
+                if current_version != folder_change.get("baseVersion"):
+                    conflicts.append(
+                        {
+                            "kind": "folder",
+                            "path": relative,
+                            "remote": relative in folder_versions,
+                            "remoteVersion": current_version,
+                        }
+                    )
+                    continue
+                if operation == "create":
+                    target.mkdir(parents=True, exist_ok=True)
+                    applied["folders"] += 1
+                else:
+                    folders_to_delete.append((relative, target))
+
+            for change in changes.get("categories", []):
+                if not isinstance(change, dict):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Cambio de categoría no válido.",
+                    )
+                category = change.get("category")
+                key = str(change.get("id", ""))
+                if category not in SYNC_CATEGORIES or not key:
+                    raise HTTPException(status_code=400, detail="Elemento de sincronización no válido.")
+                current = category_state[category].get(key)
+                current_version = current["version"] if current else None
+                if current_version != change.get("baseVersion"):
+                    conflicts.append(
+                        {
+                            "kind": "category",
+                            "category": category,
+                            "id": key,
+                            "remote": current,
+                            "remoteVersion": current_version,
+                        }
+                    )
+                    continue
+                if change.get("operation") == "delete":
+                    _mobile_sync_delete_item(category, key)
+                    category_state[category].pop(key, None)
+                elif change.get("operation") == "upsert":
+                    _mobile_sync_write_item(category, key, change.get("value"))
+                    value = change["value"]
+                    category_state[category][key] = {
+                        "id": key,
+                        "value": value,
+                        "version": sync_version(value),
+                    }
+                else:
+                    raise HTTPException(status_code=400, detail="Operación de sincronización no válida.")
+                applied["categories"] += 1
+
+            for change in changes.get("files", []):
+                if not isinstance(change, dict):
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Cambio de archivo no válido.",
+                    )
+                relative, target = _mobile_sync_path(change.get("path", ""))
+                if (
+                    is_internal_path(relative)
+                    or is_sync_category_file(relative)
+                    or PurePosixPath(relative).suffix.lower()
+                    not in SYNC_DOCUMENT_EXTENSIONS
+                ):
+                    raise HTTPException(status_code=400, detail="El archivo no pertenece al contenido sincronizable.")
+                current_version = (
+                    hashlib.sha256(target.read_bytes()).hexdigest()
+                    if target.is_file()
+                    else None
+                )
+                if current_version != change.get("baseVersion"):
+                    conflicts.append(
+                        {
+                            "kind": "file",
+                            "path": relative,
+                            "remoteVersion": current_version,
+                        }
+                    )
+                    continue
+                if change.get("operation") == "delete":
+                    if target.is_file():
+                        target.unlink()
+                elif change.get("operation") == "upsert":
+                    try:
+                        content = base64.b64decode(
+                            change.get("contentBase64", ""), validate=True
+                        )
+                    except (ValueError, TypeError) as error:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"Contenido inválido en {relative}.",
+                        ) from error
+                    if len(content) > MOBILE_SYNC_MAX_FILE_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"El archivo {relative} excede el límite de 50 MB.",
+                        )
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(content)
+                else:
+                    raise HTTPException(status_code=400, detail="Operación de sincronización no válida.")
+                applied["files"] += 1
+
+            for relative, target in folders_to_delete:
+                if target.is_dir():
+                    shutil.rmtree(target)
+                applied["folders"] += 1
+
+        return {"ok": True, "applied": applied, "conflicts": conflicts}
+    except HTTPException:
+        raise
+    except (OSError, ValueError, TypeError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=8000, log_level="info")
+    uvicorn.run(
+        app,
+        host=os.environ.get("EXAMINATOR_HOST", "127.0.0.1"),
+        port=8000,
+        log_level="info",
+    )

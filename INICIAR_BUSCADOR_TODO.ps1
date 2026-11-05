@@ -6,6 +6,10 @@
 
 $ErrorActionPreference = "Continue"
 
+$logDirectory = Join-Path $PSScriptRoot "logs"
+New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
+Start-Transcript -Path (Join-Path $logDirectory "inicio_examinator.log") -Append | Out-Null
+
 Write-Host "`n========================================" -ForegroundColor Cyan
 Write-Host "  INICIANDO EXAMINATOR + IA SEARCH" -ForegroundColor Cyan
 Write-Host "========================================`n" -ForegroundColor Cyan
@@ -82,8 +86,8 @@ Write-Host "   ✓ Puerto 5174 disponible" -ForegroundColor Green
 # ----------------------------------------------------------------------------
 Write-Host "`n[3/4] Iniciando servidor de búsqueda IA..." -ForegroundColor Yellow
 
-Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "INICIAR_BUSCADOR_GPU.bat" -WindowStyle Normal
-Write-Host "   ✓ Servidor iniciado en nueva ventana" -ForegroundColor Green
+Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "INICIAR_BUSCADOR_GPU.bat" -WorkingDirectory $PSScriptRoot -WindowStyle Hidden
+Write-Host "   ✓ Servidor iniciado en segundo plano" -ForegroundColor Green
 Write-Host "   URL: http://localhost:5001" -ForegroundColor Cyan
 
 # Esperar a que el servidor esté listo
@@ -121,19 +125,18 @@ if (-not $servidorListo) {
 Write-Host "`n[4/4] Iniciando frontend React..." -ForegroundColor Yellow
 
 if (Test-Path "examinator-web") {
-    Set-Location examinator-web
+    $frontendPath = Join-Path $PSScriptRoot "examinator-web"
     
     # Verificar node_modules
-    if (-not (Test-Path "node_modules")) {
+    if (-not (Test-Path (Join-Path $frontendPath "node_modules"))) {
         Write-Host "   ⚠ Instalando dependencias npm..." -ForegroundColor Yellow
+        Push-Location $frontendPath
         & npm install
+        Pop-Location
     }
     
-    # Iniciar en nueva ventana
-    Start-Process powershell -ArgumentList "-NoExit", "-Command", "npm run dev"
-    
-    Set-Location ..
-    Write-Host "   ✓ Frontend iniciado en nueva ventana" -ForegroundColor Green
+    Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "npm run dev" -WorkingDirectory $frontendPath -WindowStyle Hidden
+    Write-Host "   ✓ Frontend iniciado en segundo plano" -ForegroundColor Green
     Write-Host "   URL: http://localhost:5174" -ForegroundColor Cyan
 } else {
     Write-Host "   ✗ Carpeta examinator-web no encontrada" -ForegroundColor Red
@@ -168,8 +171,7 @@ Write-Host "   - Usa pestaña 'Buscar' en la interfaz" -ForegroundColor White
 Write-Host "   - Actualiza índice si agregaste archivos nuevos" -ForegroundColor White
 
 Write-Host "`n⚙️ PARA DETENER:" -ForegroundColor White
-Write-Host "   Cierra las 2 ventanas de terminal que se abrieron" -ForegroundColor Yellow
-Write-Host "   O ejecuta: .\DETENER_BUSCADOR.ps1" -ForegroundColor Yellow
+Write-Host "   Ejecuta: .\DETENER_BUSCADOR.ps1" -ForegroundColor Yellow
 
 Write-Host "`n📚 DOCUMENTACIÓN:" -ForegroundColor White
 Write-Host "   - GUIA_INSTALACION.md" -ForegroundColor Yellow
@@ -179,6 +181,4 @@ Write-Host "   - ARQUITECTURA_BUSQUEDA.md" -ForegroundColor Yellow
 Write-Host "`n🎯 Abriendo navegador en 3 segundos...`n" -ForegroundColor Green
 Start-Sleep -Seconds 3
 Start-Process "http://localhost:5174"
-
-Write-Host "Presiona cualquier tecla para salir de este script..." -ForegroundColor Gray
-$null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
+Stop-Transcript | Out-Null

@@ -50,12 +50,19 @@ class CursosDatabase:
             return []
         
         # Extensiones de texto soportadas
-        extensiones_texto = ["*.txt", "*.md", "*.json", "*.html", "*.htm"]
+        extensiones_documento = [
+            "*.txt", "*.md", "*.json", "*.html", "*.htm", "*.pdf",
+            "*.doc", "*.docx", "*.xls", "*.xlsx", "*.ppt", "*.pptx",
+            "*.odt", "*.ods", "*.odp", "*.rtf", "*.csv", "*.zip",
+            "*.rar", "*.7z", "*.mp3", "*.wav", "*.mp4", "*.mov",
+            "*.webm", "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif",
+            "*.svg", "*.bmp", "*.ico", "*.heic",
+        ]
         
         documentos = []
         archivos_vistos = set()  # Evitar duplicados
         
-        for patron in extensiones_texto:
+        for patron in extensiones_documento:
             for archivo in ruta_completa.glob(patron):
                 # Evitar duplicados
                 if archivo.name in archivos_vistos:
@@ -95,12 +102,19 @@ class CursosDatabase:
             return []
         
         # Extensiones de texto soportadas
-        extensiones_texto = ["*.txt", "*.md", "*.json", "*.html", "*.htm"]
+        extensiones_documento = [
+            "*.txt", "*.md", "*.json", "*.html", "*.htm", "*.pdf",
+            "*.doc", "*.docx", "*.xls", "*.xlsx", "*.ppt", "*.pptx",
+            "*.odt", "*.ods", "*.odp", "*.rtf", "*.csv", "*.zip",
+            "*.rar", "*.7z", "*.mp3", "*.wav", "*.mp4", "*.mov",
+            "*.webm", "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif",
+            "*.svg", "*.bmp", "*.ico", "*.heic",
+        ]
         
         documentos = []
         archivos_vistos = set()
         
-        for patron in extensiones_texto:
+        for patron in extensiones_documento:
             for archivo in ruta_completa.rglob(patron):
                 # Evitar duplicados
                 if str(archivo) in archivos_vistos:
@@ -388,4 +402,3 @@ class CursosDatabase:
             })
         
         return arbol
-

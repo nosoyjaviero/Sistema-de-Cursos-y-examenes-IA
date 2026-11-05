@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Examinator</string>
+    <string name="title_activity_main">Examinator</string>
+    <string name="package_name">com.examinator.mobile</string>
+    <string name="custom_url_scheme">com.examinator.mobile</string>
+</resources>
