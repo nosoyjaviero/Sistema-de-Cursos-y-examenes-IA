@@ -53,6 +53,10 @@ SYNC_INTERNAL_DIRECTORIES = {
 SYNC_INTERNAL_FILES = {"notas.json", "flashcards.json", "practicas.json", "practicasArchivos.json", "examenes.json"}
 
 
+def is_sync_document_file(value):
+    return PurePosixPath(str(value).replace("\\", "/")).suffix.lower() in SYNC_DOCUMENT_EXTENSIONS
+
+
 def canonical_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 

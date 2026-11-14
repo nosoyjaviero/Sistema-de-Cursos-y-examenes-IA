@@ -1,6 +1,27 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { anexarIntentoCorreccionLatex } from "./correccionesLatex.js";
+import {
+  anexarIntentoCorreccionLatex,
+  ejercicioRequiereCorreccionLatex,
+} from "./correccionesLatex.js";
+
+test("enables LaTeX correction only for explicitly configured exercises", () => {
+  assert.equal(
+    ejercicioRequiereCorreccionLatex({
+      tipo: "short_answer",
+      metadata: { latex: true },
+    }),
+    true,
+  );
+  assert.equal(
+    ejercicioRequiereCorreccionLatex({
+      tipo: "mcq",
+      pregunta: "Resuelve x^2 = 4",
+      respuesta_correcta: "4",
+    }),
+    false,
+  );
+});
 
 test("appends corrections without replacing the original answer or solution", () => {
   const resultados = [

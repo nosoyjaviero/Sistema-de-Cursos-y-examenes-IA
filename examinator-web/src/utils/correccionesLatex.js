@@ -1,3 +1,27 @@
+export const ejercicioRequiereCorreccionLatex = (item) => {
+  const candidatos = [
+    item,
+    item?.metadata,
+    item?.pregunta,
+    item?.pregunta?.metadata,
+  ].filter(Boolean);
+
+  return candidatos.some(
+    (candidato) =>
+      candidato.latex === true ||
+      candidato.requiere_latex === true ||
+      candidato.usa_latex === true ||
+      (typeof candidato.pregunta_latex === "string" &&
+        candidato.pregunta_latex.trim().length > 0) ||
+      (typeof candidato.enunciado_latex === "string" &&
+        candidato.enunciado_latex.trim().length > 0) ||
+      (typeof candidato.respuesta_esperada_latex === "string" &&
+        candidato.respuesta_esperada_latex.trim().length > 0) ||
+      (typeof candidato.solucion_esperada_latex === "string" &&
+        candidato.solucion_esperada_latex.trim().length > 0),
+  );
+};
+
 export const anexarIntentoCorreccionLatex = (resultados, item, intento) => {
   if (!Array.isArray(resultados) || !item || !intento) {
     throw new Error("Faltan resultados, pregunta o intento para guardar.");

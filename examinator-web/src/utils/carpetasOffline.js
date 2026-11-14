@@ -71,3 +71,18 @@ export function filtrarItemsPorCarpetaOffline(items, rutaActual = "") {
   const base = normalizarRuta(rutaActual);
   return items.filter((item) => obtenerRutaItem(item) === base);
 }
+
+export function filtrarArchivosPorCarpetaOffline(archivos, rutaActual = "") {
+  const base = normalizarRuta(rutaActual);
+  return archivos.filter((archivo) => {
+    const rutaArchivo = normalizarRuta(
+      archivo.carpeta ||
+        String(archivo.ruta || archivo.path || "")
+          .replace(/\\/g, "/")
+          .split("/")
+          .slice(0, -1)
+          .join("/"),
+    );
+    return rutaArchivo === base;
+  });
+}

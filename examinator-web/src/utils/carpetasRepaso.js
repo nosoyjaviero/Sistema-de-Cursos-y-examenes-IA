@@ -24,17 +24,40 @@ export const obtenerRutaCarpetaItemRepaso = (item) => {
     item?.folder_path,
     item?.folder,
   ];
+  const rutas = [];
 
   for (const carpeta of carpetas) {
     const ruta = typeof carpeta === "string" ? carpeta : carpeta?.ruta;
-    if (typeof ruta === "string" && ruta.trim()) return ruta;
+    if (typeof ruta === "string" && ruta.trim()) rutas.push(ruta);
   }
 
-  const rutaArchivo = item?.ruta || item?.ruta_archivo || item?.path || "";
-  if (typeof rutaArchivo !== "string") return "";
-  return /\.[^\\/]+$/.test(rutaArchivo)
-    ? rutaArchivo.replace(/[\\/][^\\/]+$/, "")
-    : rutaArchivo;
+  for (const rutaArchivo of [
+    item?.ruta,
+    item?.ruta_archivo,
+    item?.ruta_documento,
+    item?.path,
+    item?.archivo,
+  ]) {
+    if (typeof rutaArchivo !== "string" || !rutaArchivo.trim()) continue;
+    if (
+      rutaArchivo === item?.archivo &&
+      !/[\\/]/.test(rutaArchivo)
+    ) {
+      continue;
+    }
+    rutas.push(
+      /\.[^\\/]+$/.test(rutaArchivo)
+        ? rutaArchivo.replace(/[\\/][^\\/]+$/, "")
+        : rutaArchivo,
+    );
+  }
+
+  return rutas.reduce((rutaMasEspecifica, ruta) => {
+    return normalizarRutaRepaso(ruta).length >
+      normalizarRutaRepaso(rutaMasEspecifica).length
+      ? ruta
+      : rutaMasEspecifica;
+  }, "");
 };
 
 export const carpetaDesactivadaEnRepaso = (configuracion, tipo, ruta) => {
@@ -60,6 +83,11 @@ export const filtrarItemsActivosRepaso = (items, configuracion, tipo) =>
       !carpetaDesactivadaEnRepaso(
         configuracion,
         tipo,
+        obtenerRutaCarpetaItemRepaso(item),
+      ) &&
+      !carpetaDesactivadaEnRepaso(
+        configuracion,
+        "cursos",
         obtenerRutaCarpetaItemRepaso(item),
       ),
   );
@@ -92,6 +120,37 @@ export const obtenerResultadosEvaluacionRepaso = (item) => {
 export const resultadoEsErrorRepaso = (resultado) => {
   if (!resultado || typeof resultado !== "object") return false;
 
+  const estadoRespuesta = String(
+    resultado.estado_respuesta || resultado.status || "",
+  ).toLocaleLowerCase();
+  const correctoRaw =
+    resultado.correcto ??
+    resultado.esCorrecta ??
+    resultado.correct ??
+    (["fallo", "incorrecto", "incorrect", "wrong", "failed"].includes(
+      estadoRespuesta,
+    )
+      ? false
+      : ["acierto", "correcto", "correct", "success", "passed"].includes(
+            estadoRespuesta,
+          )
+        ? true
+        : undefined);
+  const correcto =
+    correctoRaw === false ||
+    correctoRaw === 0 ||
+      ["false", "incorrecto", "incorrect", "wrong", "failed"].includes(
+        String(correctoRaw).toLocaleLowerCase(),
+      )
+        ? false
+      : correctoRaw === true ||
+          correctoRaw === 1 ||
+          ["true", "correcto", "correct", "success", "passed"].includes(
+            String(correctoRaw).toLocaleLowerCase(),
+          )
+        ? true
+        : undefined;
+
   const tiposEscrituraLibre = [
     "oraciones_propias",
     "oracion_propia_item",
@@ -108,16 +167,30 @@ export const resultadoEsErrorRepaso = (resultado) => {
     tiposEscrituraLibre.includes(resultado.tipo) &&
     !["fallo", "critical"].includes(resultado.estado_error) &&
     resultado.estado_repaso !== "fallo" &&
-    resultado.correcto !== false
+    correcto !== false
   ) {
     return false;
   }
 
   const porcentaje =
-    Number(resultado.puntos_maximos) > 0
-      ? (Number(resultado.puntos) / Number(resultado.puntos_maximos)) * 100
+    Number(resultado.puntos_maximos ?? resultado.max_points) > 0
+      ? (Number(resultado.puntos ?? resultado.points) /
+          Number(resultado.puntos_maximos ?? resultado.max_points)) *
+        100
       : Number.NaN;
-  const esErrorOriginal = !resultado.correcto || porcentaje < 60;
+  const esErrorPorEstadoRespuesta = [
+    "fallo",
+    "incorrecto",
+    "incorrect",
+    "wrong",
+    "failed",
+  ].includes(estadoRespuesta);
+  const esErrorOriginal =
+    correcto === false ||
+    (correcto === undefined &&
+      Number.isFinite(porcentaje) &&
+      porcentaje < 60) ||
+    esErrorPorEstadoRespuesta;
   const esErrorPorEstado = ["fallo", "critical"].includes(
     resultado.estado_error,
   );
@@ -143,14 +216,22 @@ export const resultadoEsAciertoRepaso = (resultado) => {
   if (resultado.estado_repaso === "fallo") return false;
 
   const porcentaje =
-    Number(resultado.puntos_maximos) > 0
-      ? (Number(resultado.puntos) / Number(resultado.puntos_maximos)) * 100
+    Number(resultado.puntos_maximos ?? resultado.max_points) > 0
+      ? (Number(resultado.puntos ?? resultado.points) /
+          Number(resultado.puntos_maximos ?? resultado.max_points)) *
+        100
       : Number.NaN;
+  const correcto =
+    resultado.correcto ?? resultado.esCorrecta ?? resultado.correct;
   const esAcierto =
-    !!resultado.correcto ||
+    correcto === true ||
+    correcto === 1 ||
+    correcto === "true" ||
+    correcto === "correcto" ||
     (porcentaje >= 60 &&
-      resultado.correcto !== false &&
-      resultado.correcto !== 0) ||
+      correcto !== false &&
+      correcto !== 0 &&
+      correcto !== "false") ||
     resultado.estado_error === "ok";
 
   return esAcierto && !resultadoEsErrorRepaso(resultado);

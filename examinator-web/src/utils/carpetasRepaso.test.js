@@ -74,6 +74,22 @@ test("excludes disabled folders from calendar items but keeps active exceptions"
   assert.deepEqual(filtered, [items[0], items[2]]);
 });
 
+test("applies disabled course folders to each review category", () => {
+  const items = [
+    { carpeta_ruta: "Cursos/Idioma/Unidad 1" },
+    { carpeta_ruta: "Cursos/Historia" },
+  ];
+
+  assert.deepEqual(
+    filtrarItemsActivosRepaso(
+      items,
+      { cursos: { "cursos/idioma": true } },
+      "examenes",
+    ),
+    [items[1]],
+  );
+});
+
 test("excludes flashcards from disabled folders during session review", () => {
   const flashcards = [
     { id: "active", carpeta_ruta: "Cursos/Idioma" },
@@ -104,6 +120,22 @@ test("matches items inside a selected folder using file-path fallback", () => {
       "Cursos/Química",
     ),
     false,
+  );
+});
+
+test("uses a full Windows document path over a short stale folder name", () => {
+  const item = {
+    carpeta_ruta: "3",
+    ruta_documento:
+      "C:\\Examinator\\extracciones\\🏫 Escuela - Ingles\\Grammar in Use\\1\\3\\practica_1.json",
+  };
+
+  assert.equal(
+    itemPerteneceACarpetaSesion(
+      item,
+      "🏫 Escuela - Ingles\\Grammar in Use\\1\\3",
+    ),
+    true,
   );
 });
 
@@ -183,6 +215,52 @@ test("classifies the reported overdue failed cloze as an error, not an acierto",
     errorTieneRevisionVencida(error, new Date(2026, 8, 29, 3, 22)),
     true,
   );
+});
+
+test("classifies failed legacy results using English and status fields", () => {
+  assert.equal(
+    resultadoEsErrorRepaso({
+      question: "Legacy failed item",
+      correct: false,
+      points: 0,
+      max_points: 1,
+    }),
+    true,
+  );
+  assert.equal(
+    resultadoEsErrorRepaso({
+      estado_respuesta: "fallo",
+      points: 0,
+      max_points: 1,
+    }),
+    true,
+  );
+  assert.equal(
+    resultadoEsErrorRepaso({
+      tipo: "writing_short_libre",
+      estado_respuesta: "fallo",
+    }),
+    true,
+  );
+  assert.equal(
+    resultadoEsErrorRepaso({
+      pregunta: "Resultado sin calificación",
+      puntos: undefined,
+      puntos_maximos: undefined,
+    }),
+    false,
+  );
+});
+
+test("does not turn an explicitly correct low-score result into an error", () => {
+  const resultado = {
+    correcto: true,
+    puntos: 0,
+    puntos_maximos: 2,
+  };
+
+  assert.equal(resultadoEsErrorRepaso(resultado), false);
+  assert.equal(resultadoEsAciertoRepaso(resultado), true);
 });
 
 test("does not surface an error before its scheduled day", () => {

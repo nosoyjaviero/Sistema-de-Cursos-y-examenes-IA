@@ -7,7 +7,7 @@
     "dev": "vite --host",
     "build": "vite build",
     "lint": "eslint .",
-    "test:api-config": "node --test src/utils/apiBaseUrl.test.js src/utils/carpetasOffline.test.js src/utils/offlineStore.test.js src/utils/resumenNotificacionesRepaso.test.js src/utils/sincronizacionMovil.test.js",
+    "test:api-config": "node --test src/utils/apiBaseUrl.test.js src/utils/carpetasOffline.test.js src/utils/carpetasRepaso.test.js src/utils/correccionesLatex.test.js src/utils/evaluacionResultado.test.js src/utils/offlineStore.test.js src/utils/imagenFlashcard.test.js src/utils/notificacionRepaso.test.js src/utils/resumenNotificacionesRepaso.test.js src/utils/sincronizacionMovil.test.js src/utils/temporizadorSesion.test.js",
     "preview": "vite preview",
     "android:sync": "npm run build && cap sync android",
     "android:open": "cap open android"

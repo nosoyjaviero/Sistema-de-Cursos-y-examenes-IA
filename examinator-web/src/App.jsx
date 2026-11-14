@@ -71,6 +71,8 @@ import ArtToolbar from "./components/ArtToolbar";
 import { normalizarExamenes } from "./utils/normalizarExamenes";
 import { prepararPreguntasPractica } from "./utils/prepararPractica";
 import { anexarIntentoCorreccionLatex } from "./utils/correccionesLatex";
+import { determinarResultadoCorrecto } from "./utils/evaluacionResultado";
+import { obtenerTiempoRestanteTrasDescanso } from "./utils/temporizadorSesion";
 import {
   carpetaDesactivadaEnRepaso,
   convertirFechaRepasoALocal,
@@ -97,12 +99,19 @@ import {
 } from "./utils/apiBaseUrl";
 import {
   agregarCarpetaOffline,
+  filtrarArchivosPorCarpetaOffline,
   filtrarItemsPorCarpetaOffline,
   listarSubcarpetasOffline,
 } from "./utils/carpetasOffline";
 import { guardarDatoOffline, leerDatoOffline } from "./utils/offlineStore";
-import { crearResumenNotificacionRepaso } from "./utils/resumenNotificacionesRepaso";
 import {
+  crearResumenNotificacionRepaso,
+  notaPendienteParaRepaso,
+} from "./utils/resumenNotificacionesRepaso";
+import ImagenFlashcard from "./utils/FlashcardImage";
+import { crearCuerpoAvisoRepaso } from "./utils/notificacionRepaso";
+import {
+  combinarDatosLocalesPendientes,
   leerConflictosSincronizacion,
   resolverConflictoSincronizacion,
   sincronizarDatosMoviles,
@@ -130,7 +139,19 @@ const activarModoOfflineAndroid = () => {
   USAR_DATOS_OFFLINE = true;
   window.dispatchEvent(new Event(EVENTO_MODO_OFFLINE_ANDROID));
 };
+const fetchConTimeoutAndroid = (url, options, timeoutMs = 5000) => {
+  if (!ES_APP_ANDROID || typeof AbortController === "undefined") {
+    return fetch(url, options);
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(url, { ...options, signal: controller.signal }).finally(() =>
+    clearTimeout(timeout),
+  );
+};
 const NOTIFICACION_REPASO_ANDROID_ID = 172604;
+const NOTIFICACION_PRUEBA_ANDROID_ID = 172605;
 const CANAL_NOTIFICACIONES_REPASO = "repaso-diario";
 const VERSION_DATOS_REPASO = 1;
 const STORAGE_KEY_CARPETAS_DESACTIVADAS_REPASO =
@@ -201,7 +222,7 @@ async function getDatos(tipo) {
 
     const cacheBust =
       tipo === "practicas" ? `?actualizado=${Date.now()}` : "";
-    const response = await fetch(
+    const response = await fetchConTimeoutAndroid(
       `${API_URL_GLOBAL}/datos/${tipo}${cacheBust}`,
       tipo === "practicas" ? { cache: "no-store" } : undefined,
     );
@@ -222,6 +243,16 @@ async function getDatos(tipo) {
 
     if (ES_APP_ANDROID) {
       try {
+        const [datosLocales, baseline] = await Promise.all([
+          leerDatoOffline(`datos:${tipo}`, []),
+          leerDatoOffline("sincronizacion:baseline", null),
+        ]);
+        data = combinarDatosLocalesPendientes(
+          tipo,
+          datosLocales,
+          data,
+          baseline?.categories,
+        );
         await guardarDatoOffline(`datos:${tipo}`, data);
       } catch (cacheError) {
         console.error(`No se pudo actualizar la copia local de ${tipo}:`, cacheError);
@@ -360,7 +391,7 @@ async function getSesionActiva() {
         : {};
     }
 
-    const response = await fetch(
+    const response = await fetchConTimeoutAndroid(
       `${API_URL_GLOBAL}/datos/sesion/activa`,
     );
     if (!response.ok) {
@@ -380,14 +411,14 @@ async function getSesionActiva() {
  * @param {Object} data - Objeto de sesión activa
  * @returns {Promise<boolean>} true si tuvo éxito, false si falló
  */
-async function setSesionActiva(data) {
+async function guardarSesionActiva(data) {
   try {
     if (USAR_DATOS_OFFLINE) {
       await guardarDatoOffline("datos:sesion_activa", data);
       return true;
     }
 
-    const response = await fetch(
+    const response = await fetchConTimeoutAndroid(
       `${API_URL_GLOBAL}/datos/sesion/activa`,
       {
         method: "POST",
@@ -528,14 +559,14 @@ function App() {
       setEstadoSincronizacion(
         resultado.conflicts.length
           ? `Sincronización parcial: ${resultado.conflicts.length} conflicto(s) requieren tu decisión.`
-          : `Sincronizado. ${resultado.applied} cambio(s) enviados; ${resultado.downloaded} archivo(s) disponibles en el teléfono.`,
+          : `Sincronizado. ${resultado.applied} cambio(s) enviados; ${resultado.downloaded} archivo(s), incluidas ${resultado.downloadedImages} imagen(es), disponibles en el teléfono.`,
       );
       if (manual) {
         setMensaje({
           tipo: resultado.conflicts.length ? "warning" : "success",
           texto: resultado.conflicts.length
             ? `Sincronización lista con ${resultado.conflicts.length} conflicto(s) pendientes de resolver.`
-            : "✅ Sincronización con la PC completada.",
+            : `✅ Sincronización con la PC completada. ${resultado.downloadedImages} imagen(es) disponibles en el teléfono.`,
         });
       }
     } catch (error) {
@@ -951,6 +982,7 @@ function App() {
   const [fasesSesion, setFasesSesion] = useState([]); // Array de fases planificadas
   const [indiceFaseActual, setIndiceFaseActual] = useState(0);
   const [tiempoRestante, setTiempoRestante] = useState(0); // segundos
+  const tiempoRestanteAntesDescansoRef = useRef(null);
   const [tiempoFaseActual, setTiempoFaseActual] = useState(0);
   const [tiempoTotalEfectivo, setTiempoTotalEfectivo] = useState(0); // tiempo real estudiado
   const [tiempoAcumuladoEstudio, setTiempoAcumuladoEstudio] = useState(0); // tiempo acumulado sin descanso
@@ -3830,12 +3862,54 @@ function App() {
         `${API_URL}/api/carpetas?ruta=${encodeURIComponent(ruta)}`,
       );
       const data = await response.json();
+      if (!response.ok) {
+        throw new Error(
+          data.detail || data.error || `Error HTTP ${response.status}`,
+        );
+      }
       setCarpetas(data.carpetas || []);
       setDocumentos(data.documentos || []);
       setRutaActual(ruta);
       // Guardar última carpeta visitada en localStorage
       localStorage.setItem("ultimaCarpetaCursos", ruta);
     } catch (error) {
+      if (
+        ES_APP_ANDROID &&
+        (error instanceof TypeError || !navigator.onLine)
+      ) {
+        activarModoOfflineAndroid();
+        setModoDatosOffline(true);
+        try {
+          const estructura = await cargarEstructuraOffline(ruta);
+          setCarpetas(estructura.carpetas);
+          setDocumentos(estructura.documentos);
+          setRutaActual(ruta);
+          const noHayContenido =
+            estructura.carpetas.length === 0 &&
+            estructura.documentos.length === 0;
+          setMensaje(
+            noHayContenido
+              ? {
+                  tipo: "info",
+                  texto:
+                    "No hay archivos guardados en este teléfono. Los archivos de la PC estarán disponibles sin conexión después de sincronizarlos una vez o guardarlos localmente.",
+                }
+              : {
+                  tipo: "info",
+                  texto:
+                    "La PC no está disponible. Se muestran los archivos guardados en este teléfono.",
+                },
+          );
+          return;
+        } catch (errorLocal) {
+          console.error("Error cargando archivos locales:", errorLocal);
+          setMensaje({
+            tipo: "error",
+            texto: `No se pudieron cargar los archivos locales: ${errorLocal.message}`,
+          });
+          return;
+        }
+      }
       console.error("Error al cargar carpeta:", error);
       setMensaje({
         tipo: "error",
@@ -3877,10 +3951,7 @@ function App() {
       ruta,
       carpetasGuardadas,
     );
-    const archivosLocales = archivos.filter((archivo) => {
-      const carpeta = String(archivo.carpeta || "").replace(/\\/g, "/");
-      return carpeta === String(ruta || "").replace(/\\/g, "/");
-    });
+    const archivosLocales = filtrarArchivosPorCarpetaOffline(archivos, ruta);
 
     return {
       carpetas: carpetasLocales,
@@ -3901,6 +3972,48 @@ function App() {
       metadata,
     );
     await guardarDatoOffline("carpetas:locales", actualizadas);
+  };
+
+  const crearCarpetaPersistida = async (rutaPadre, nombre, metadata = {}) => {
+    if (USAR_DATOS_OFFLINE) {
+      await guardarCarpetaAndroid(rutaPadre, nombre, metadata);
+      return { offline: true };
+    }
+
+    let solicitudEnCurso = true;
+    try {
+      const response = await fetch(`${API_URL}/api/carpetas`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ruta_padre: rutaPadre,
+          nombre,
+          metadata,
+        }),
+      });
+      solicitudEnCurso = false;
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || data.success !== true) {
+        throw new Error(
+          data.detail ||
+            data.error ||
+            `El servidor respondió HTTP ${response.status}.`,
+        );
+      }
+      return { offline: false, data };
+    } catch (error) {
+      if (
+        ES_APP_ANDROID &&
+        solicitudEnCurso &&
+        (error instanceof TypeError || !navigator.onLine)
+      ) {
+        activarModoOfflineAndroid();
+        setModoDatosOffline(true);
+        await guardarCarpetaAndroid(rutaPadre, nombre, metadata);
+        return { offline: true };
+      }
+      throw error;
+    }
   };
 
   // ========== FUNCIONES PARA SISTEMA DE JERARQUÍAS ==========
@@ -3986,6 +4099,7 @@ function App() {
 
     setLoading(true);
     let carpetasCreadas = 0;
+    let carpetasGuardadasLocalmente = 0;
     let errores = [];
 
     if (USAR_DATOS_OFFLINE) {
@@ -4038,35 +4152,22 @@ function App() {
           const tipoInfo = TIPOS_JERARQUIA.find((t) => t.id === nodo.tipo);
           // Incluir emoji + tipo + nombre para mejor organización
           const nombreCarpeta = `${nodo.emoji} ${tipoInfo?.nombre || ""} - ${nodo.nombre}`;
-          const response = await fetch(`${API_URL}/api/carpetas`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              ruta_padre: rutaPadre,
-              nombre: nombreCarpeta,
-              metadata: {
-                tipo_jerarquia: nodo.tipo,
-                estadisticas: nodo.estadisticas,
-                color: nodo.color,
-              },
-            }),
-          });
-
-          const data = await response.json();
-          if (data.success) {
-            carpetasCreadas++;
-            // Crear subcarpetas recursivamente DENTRO de esta carpeta
-            if (nodo.hijos.length > 0) {
-              // Usar backslash para Windows, construir ruta completa
-              const nuevaRuta = rutaPadre
-                ? `${rutaPadre}\\${nombreCarpeta}`
-                : nombreCarpeta;
-              await crearRecursivo(nodo.hijos, nuevaRuta);
-            }
-          } else {
-            errores.push(
-              `${nodo.nombre}: ${data.error || "Error desconocido"}`,
-            );
+          const resultado = await crearCarpetaPersistida(
+            rutaPadre,
+            nombreCarpeta,
+            {
+              tipo_jerarquia: nodo.tipo,
+              estadisticas: nodo.estadisticas,
+              color: nodo.color,
+            },
+          );
+          carpetasCreadas++;
+          if (resultado.offline) carpetasGuardadasLocalmente++;
+          if (nodo.hijos.length > 0) {
+            const nuevaRuta = rutaPadre
+              ? `${rutaPadre}\\${nombreCarpeta}`
+              : nombreCarpeta;
+            await crearRecursivo(nodo.hijos, nuevaRuta);
           }
         } catch (error) {
           errores.push(`${nodo.nombre}: ${error.message}`);
@@ -4086,12 +4187,14 @@ function App() {
       });
     } else {
       setMensaje({
-        tipo: "success",
-        texto: `✅ Jerarquía creada: ${carpetasCreadas} carpetas`,
+        tipo: carpetasGuardadasLocalmente ? "warning" : "success",
+        texto: carpetasGuardadasLocalmente
+          ? `Se guardaron ${carpetasCreadas} carpetas; ${carpetasGuardadasLocalmente} quedaron en este teléfono y se sincronizarán al reconectar.`
+          : `✅ Jerarquía creada: ${carpetasCreadas} carpetas`,
       });
     }
 
-    cargarCarpeta(rutaActual);
+    await cargarCarpeta(rutaActual);
   };
 
   // Renderizar la vista previa del árbol de jerarquía (estilo texto como en terminal)
@@ -4171,40 +4274,18 @@ function App() {
     if (!nombre?.trim()) return;
 
     try {
-      if (USAR_DATOS_OFFLINE) {
-        await guardarCarpetaAndroid(rutaActual, nombre);
-        setMensaje({
-          tipo: "success",
-          texto: `✅ Carpeta "${nombre.trim()}" creada en este teléfono`,
-        });
-        setModalJerarquiaAbierto(false);
-        await cargarCarpeta(rutaActual);
-        return;
-      }
-
-      const response = await fetch(`${API_URL}/api/carpetas`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          ruta_padre: rutaActual,
-          nombre: nombre.trim(),
-        }),
+      const resultado = await crearCarpetaPersistida(
+        rutaActual,
+        nombre.trim(),
+      );
+      setMensaje({
+        tipo: resultado.offline ? "warning" : "success",
+        texto: resultado.offline
+          ? `✅ Carpeta "${nombre.trim()}" guardada en este teléfono. Se sincronizará al reconectar.`
+          : `✅ Carpeta "${nombre.trim()}" creada`,
       });
-
-      const data = await response.json();
-      if (data.success) {
-        setMensaje({
-          tipo: "success",
-          texto: `✅ Carpeta "${nombre}" creada`,
-        });
-        setModalJerarquiaAbierto(false);
-        cargarCarpeta(rutaActual);
-      } else {
-        setMensaje({
-          tipo: "error",
-          texto: `❌ ${data.error || "Error al crear carpeta"}`,
-        });
-      }
+      setModalJerarquiaAbierto(false);
+      await cargarCarpeta(rutaActual);
     } catch (error) {
       setMensaje({
         tipo: "error",
@@ -4857,9 +4938,14 @@ function App() {
               );
               const tiempoFase =
                 fasesSesion[indiceFaseActual]?.duracion || 1500; // 25 min por defecto
-              setTiempoRestante(tiempoFase);
+              const tiempoRestaurado = obtenerTiempoRestanteTrasDescanso(
+                tiempoRestanteAntesDescansoRef.current,
+                tiempoFase,
+              );
+              tiempoRestanteAntesDescansoRef.current = null;
+              setTiempoRestante(tiempoRestaurado);
               setTiempoFaseActual(tiempoFase);
-              return tiempoFase;
+              return tiempoRestaurado;
             }
 
             // Tiempo de fase terminado, avanzar automáticamente
@@ -4882,12 +4968,12 @@ function App() {
             if (nuevoTiempo >= 7200) {
               // 2 horas
               // Descanso largo (15 min)
-              iniciarDescanso(900);
+              iniciarDescanso(900, Math.max(0, tiempoRestante - 1));
               return 0;
             } else if (nuevoTiempo >= 1500) {
               // 25 minutos
               // Descanso corto (5 min)
-              iniciarDescanso(300);
+              iniciarDescanso(300, Math.max(0, tiempoRestante - 1));
               return 0;
             }
 
@@ -4992,7 +5078,8 @@ function App() {
 
   // 🔥 Sincronización de red eliminada para mejorar rendimiento (el estado se guarda al finalizar sesión)
 
-  const iniciarDescanso = (duracion) => {
+  const iniciarDescanso = (duracion, tiempoRestanteAlReanudar) => {
+    tiempoRestanteAntesDescansoRef.current = tiempoRestanteAlReanudar;
     setEnDescanso(true);
     setFaseActual("descanso");
     setTiempoRestante(duracion);
@@ -5014,6 +5101,7 @@ function App() {
   };
 
   const iniciarSesionEstudio = async () => {
+    tiempoRestanteAntesDescansoRef.current = null;
     if (limitarSesionAUnaCarpeta && !rutaLimiteSesion) {
       setMensaje({
         tipo: "warning",
@@ -5026,8 +5114,8 @@ function App() {
       ? rutaLimiteSesion
       : "";
 
-    // Limpiar cualquier sesión persistente anterior antes de iniciar nueva
-    await eliminarSesionGuardada();
+    // No esperar al servidor para abrir una sesión nueva.
+    eliminarSesionGuardada();
 
     setRutaActual(carpetaSesionSeleccionada);
     setRutaContenidoActual(carpetaSesionSeleccionada);
@@ -5153,19 +5241,33 @@ function App() {
       };
     }
 
+    // Mostrar la sesión antes de cargar datos, que pueden requerir red.
+    setSelectedMenu("sesion");
+
     // Cargar datos para cada fase
-    await cargarDatosSesion(
+    const resumenDatosSesion = await cargarDatosSesion(
       filtrosFlashcards,
       filtrosErrores,
       filtrosAciertos,
       carpetaSesionSeleccionada,
     );
+    if (resumenDatosSesion?.totalDisponibles === 0) {
+      setMensaje({
+        tipo: "warning",
+        texto: ES_APP_ANDROID
+          ? "Este teléfono no tiene materiales de estudio guardados. Para usar sin conexión materiales que están en la PC, conéctate y sincronízalos al menos una vez; también puedes crear o guardar contenido directamente en el teléfono."
+          : "No se encontraron exámenes, prácticas, flashcards ni notas para esta sesión.",
+      });
+    } else if (resumenDatosSesion?.totalPendientes === 0) {
+      setMensaje({
+        tipo: "info",
+        texto:
+          "Tus materiales sí están cargados, pero no hay repasos pendientes para hoy. Revisa las fechas de próxima revisión y las carpetas incluidas.",
+      });
+    }
 
     // Cargar carpetas para fase de calentamiento
     await cargarCarpetasCalentamiento(carpetaSesionSeleccionada);
-
-    // Cambiar a la vista de sesión
-    setSelectedMenu("sesion");
 
     // Guardar estado inicial
     setTimeout(() => guardarEstadoSesion(), 1000);
@@ -5431,35 +5533,29 @@ function App() {
     carpetaSesionSeleccionada = "",
   ) => {
     try {
-      // 🔥 CARGAR TANTO EXÁMENES COMO PRÁCTICAS
-      // Cargar exámenes
-      const responseExamenes = await fetch(`${API_URL}/datos/examenes`);
-      const examenesRecibidos = await responseExamenes.json();
-      if (!Array.isArray(examenesRecibidos)) {
-        throw new Error("La respuesta de exámenes no contiene una lista");
-      }
-      const examenes = examenesRecibidos.filter(
-        (examen) =>
-          itemPerteneceACarpetaSesion(examen, carpetaSesionSeleccionada) &&
-          !estaCarpetaDesactivadaRepaso(
-            "examenes",
-            obtenerRutaCarpetaItemRepaso(examen),
-          ),
+      let notasDisponibles = 0;
+      let flashcardsDisponibles = 0;
+      let notasPendientes = 0;
+      let flashcardsPendientes = 0;
+      // Usar el acceso común para aprovechar la copia local en Android sin conexión.
+      const [examenesRecibidos, practicasRecibidas] = await Promise.all([
+        getDatos("examenes"),
+        getDatos("practicas"),
+      ]);
+      const examenes = filtrarItemsActivosRepaso(
+        examenesRecibidos.filter((examen) =>
+          itemPerteneceACarpetaSesion(examen, carpetaSesionSeleccionada),
+        ),
+        carpetasDesactivadasRepaso,
+        "examenes",
       );
 
-      // Cargar prácticas
-      const responsePracticas = await fetch(`${API_URL}/datos/practicas`);
-      const practicasRecibidas = await responsePracticas.json();
-      if (!Array.isArray(practicasRecibidas)) {
-        throw new Error("La respuesta de prácticas no contiene una lista");
-      }
-      const practicas = practicasRecibidas.filter(
-        (practica) =>
-          itemPerteneceACarpetaSesion(practica, carpetaSesionSeleccionada) &&
-          !estaCarpetaDesactivadaRepaso(
-            "practicas",
-            obtenerRutaCarpetaItemRepaso(practica),
-          ),
+      const practicas = filtrarItemsActivosRepaso(
+        practicasRecibidas.filter((practica) =>
+          itemPerteneceACarpetaSesion(practica, carpetaSesionSeleccionada),
+        ),
+        carpetasDesactivadasRepaso,
+        "practicas",
       );
 
       console.log("📊 Datos cargados para errores:", {
@@ -5479,7 +5575,9 @@ function App() {
       });
 
       // Cargar errores (preguntas con bajo rendimiento)
-      let errores = extraerErroresDeExamenes(todosLosItems);
+      // Una sesión iniciada manualmente permite repasar errores sin esperar
+      // a su fecha programada; los ya resueltos o intentados hoy siguen excluidos.
+      let errores = extraerErroresDeExamenes(todosLosItems, false);
       console.log("❌ Errores encontrados:", errores.length);
 
       // 🔥 APLICAR FILTROS DE FECHA para errores
@@ -5575,67 +5673,27 @@ function App() {
       // 🔥 CARGAR NOTAS PARA REPASO
       const cargarNotasParaRepaso = async () => {
         try {
-          const todasNotas = (await getDatos("notas")).filter(
-            (nota) =>
-              itemPerteneceACarpetaSesion(nota, carpetaSesionSeleccionada) &&
-              !estaCarpetaDesactivadaRepaso(
-                "notas",
-                obtenerRutaCarpetaItemRepaso(nota),
-              ),
+          const notasGuardadas = await getDatos("notas");
+          notasDisponibles = notasGuardadas.length;
+          const todasNotas = filtrarItemsActivosRepaso(
+            notasGuardadas.filter((nota) =>
+              itemPerteneceACarpetaSesion(nota, carpetaSesionSeleccionada),
+            ),
+            carpetasDesactivadasRepaso,
+            "notas",
           );
-          const hoy = new Date();
-          const hoyStr = hoy.toISOString().split("T")[0]; // YYYY-MM-DD
-          hoy.setHours(0, 0, 0, 0);
-
           console.log(
             "📝 Filtrando notas para repaso. Total:",
             todasNotas.length,
           );
 
-          // Filtrar notas que necesitan repaso (según repetición espaciada)
-          // Y que NO hayan sido repasadas HOY
-          const notasParaRepasar = todasNotas.filter((nota) => {
-            // Si ya fue repasada hoy, no mostrar
-            const ultimoRepaso =
-              nota.ultimoRepaso || nota.ultima_revision || nota.ultimaRevision;
-            if (ultimoRepaso) {
-              const ultimoRepasoStr = new Date(ultimoRepaso)
-                .toISOString()
-                .split("T")[0];
-              if (ultimoRepasoStr === hoyStr) {
-                console.log(`🚫 Nota ya repasada hoy: ${nota.titulo}`);
-                return false; // Ya repasada hoy
-              }
-            }
-
-            const proximaRevisionNota =
-              nota.proximaRevision || nota.proxima_revision;
-
-            // Si es nueva (sin proximaRevision), SIEMPRE mostrar
-            if (!proximaRevisionNota) {
-              console.log(`✅ Nota nueva para repasar: ${nota.titulo}`);
-              return true;
-            }
-
-            // Si tiene proximaRevision, verificar si ya toca
-            const fechaRepaso = new Date(proximaRevisionNota);
-            const diaRepaso = new Date(
-              fechaRepaso.getFullYear(),
-              fechaRepaso.getMonth(),
-              fechaRepaso.getDate(),
-              0,
-              0,
-              0,
-            );
-            const tocaHoy = diaRepaso <= hoy;
-            if (tocaHoy) {
-              console.log(`✅ Nota programada para hoy: ${nota.titulo}`);
-            }
-            return tocaHoy;
-          });
+          const notasParaRepasar = todasNotas.filter((nota) =>
+            notaPendienteParaRepaso(nota),
+          );
 
           // 🔥 En sesión de estudio NO filtrar por carpeta - repasar TODO lo que toca
           const notasFiltradas = notasParaRepasar;
+          notasPendientes = notasFiltradas.length;
 
           console.log("📝 Notas para repasar:", {
             total: todasNotas.length,
@@ -5656,6 +5714,7 @@ function App() {
       const cargarFlashcardsAsync = async () => {
         try {
           const todasFlashcards = await cargarTodasFlashcards();
+          flashcardsDisponibles = todasFlashcards.length;
 
           // Filtrar flashcards que necesitan repaso (según repetición espaciada)
           const flashcardsActivas = filtrarItemsActivosRepaso(
@@ -5747,6 +5806,7 @@ function App() {
 
           // 🔥 SOLO mostrar flashcards que realmente necesitan repaso
           // NO hacer fallback a todas las flashcards
+          flashcardsPendientes = flashcardsFiltradas.length;
           setFlashcardsSesion(flashcardsFiltradas);
           setIndiceFlashcardActual(0);
         } catch (error) {
@@ -5756,8 +5816,27 @@ function App() {
       };
       await cargarFlashcardsAsync();
       fechaCargaDatosRepasoRef.current = obtenerDiaLocalISO();
+      const datosDisponibles =
+        examenesRecibidos.length +
+        practicasRecibidas.length +
+        notasDisponibles +
+        flashcardsDisponibles;
+      const repasosPendientes =
+        errores.length +
+        aciertos.length +
+        notasPendientes +
+        flashcardsPendientes;
+      return {
+        totalDisponibles: datosDisponibles,
+        totalPendientes: repasosPendientes,
+      };
     } catch (error) {
       console.error("Error cargando datos de sesión:", error);
+      setMensaje({
+        tipo: "error",
+        texto: `No se pudieron cargar los repasos: ${error.message}`,
+      });
+      return null;
     }
   };
 
@@ -5792,9 +5871,20 @@ function App() {
       const preguntasOriginales = examen.preguntas || [];
 
       if (resultados) {
-        resultados.forEach((resultado, idx) => {
-          const porcentaje =
-            (resultado.puntos / resultado.puntos_maximos) * 100;
+        resultados.forEach((resultadoOriginal, idx) => {
+          let resultado = {
+            ...resultadoOriginal,
+            pregunta:
+              resultadoOriginal.pregunta || resultadoOriginal.question || "",
+            correcto:
+              resultadoOriginal.correcto ??
+              resultadoOriginal.esCorrecta ??
+              resultadoOriginal.correct,
+            puntos: resultadoOriginal.puntos ?? resultadoOriginal.points,
+            puntos_maximos:
+              resultadoOriginal.puntos_maximos ??
+              resultadoOriginal.max_points,
+          };
 
           // 🔥 Buscar pregunta original completa para recuperar TODOS los campos
           let preguntaOriginal = preguntasOriginales[idx] || null;
@@ -5811,6 +5901,23 @@ function App() {
                     p.id === resultado.pregunta_id),
               ) || null;
           }
+
+        resultado = {
+          ...resultado,
+          pregunta:
+            resultado.pregunta ||
+            preguntaOriginal?.pregunta ||
+            preguntaOriginal?.question ||
+            `Pregunta ${idx + 1}`,
+        };
+        const puntos = Number(resultado.puntos);
+        const puntosMaximos = Number(resultado.puntos_maximos);
+        const porcentaje =
+          Number.isFinite(puntos) &&
+          Number.isFinite(puntosMaximos) &&
+          puntosMaximos > 0
+            ? (puntos / puntosMaximos) * 100
+            : Number.NaN;
 
           // 🔥 SI ES UNA SUBPREGUNTA, buscar la pregunta padre para obtener texto_lectura
           let preguntaPadre = null;
@@ -7429,7 +7536,7 @@ function App() {
 
     // Eliminar sesión del backend
     try {
-      await setSesionActiva({});
+      await guardarSesionActiva({});
       localStorage.removeItem("examinator_sesion_activa");
       setSesionPersistente(null);
     } catch (error) {
@@ -7454,7 +7561,7 @@ function App() {
 
       // Eliminar sesión guardada del backend
       try {
-        await setSesionActiva({});
+        await guardarSesionActiva({});
         setSesionPersistente(null);
         console.log("🗑️ Sesión abandonada y eliminada");
       } catch (error) {
@@ -10961,12 +11068,79 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     }
   };
 
+  const probarNotificacionRepaso = async () => {
+    try {
+      if (ES_APP_ANDROID) {
+        let permisos = await LocalNotifications.checkPermissions();
+        if (permisos.display !== "granted") {
+          permisos = await LocalNotifications.requestPermissions();
+        }
+        setPermisoNotificaciones(permisos.display);
+        if (permisos.display !== "granted") {
+          throw new Error(
+            "Android no concedió el permiso. Activa las notificaciones de Examinator en Ajustes.",
+          );
+        }
+
+        await LocalNotifications.createChannel({
+          id: CANAL_NOTIFICACIONES_REPASO,
+          name: "Repaso diario",
+          description:
+            "Avisos de flashcards, notas, exámenes y prácticas pendientes",
+          importance: 3,
+        });
+        await LocalNotifications.schedule({
+          notifications: [
+            {
+              id: NOTIFICACION_PRUEBA_ANDROID_ID,
+              title: "Notificaciones de Examinator",
+              body: "La notificación de prueba funciona correctamente.",
+              channelId: CANAL_NOTIFICACIONES_REPASO,
+              schedule: { at: new Date(Date.now() + 3000) },
+            },
+          ],
+        });
+      } else {
+        if (typeof Notification === "undefined") {
+          throw new Error("Este navegador no admite notificaciones.");
+        }
+        if (Notification.permission !== "granted") {
+          const permiso = await Notification.requestPermission();
+          setPermisoNotificaciones(permiso);
+          if (permiso !== "granted") {
+            throw new Error("No se concedió permiso para mostrar avisos.");
+          }
+        }
+        const notificacion = new Notification(
+          "Notificaciones de Examinator",
+          { body: "La notificación de prueba funciona correctamente." },
+        );
+        notificacion.onclick = () => window.focus();
+      }
+
+      setMensaje({
+        tipo: "success",
+        texto: ES_APP_ANDROID
+          ? "Prueba programada. Debería aparecer en unos segundos, incluso si sales de Examinator."
+          : "Notificación de prueba enviada.",
+      });
+    } catch (error) {
+      console.error("Error enviando notificación de prueba:", error);
+      setMensaje({
+        tipo: "error",
+        texto: `No se pudo enviar la notificación de prueba: ${error.message}`,
+      });
+    }
+  };
+
   const obtenerConteoPendientesRepaso = async () => {
-    const [flashcards, examenesSinNormalizar, practicas] = await Promise.all([
-      getDatos("flashcards"),
-      getDatos("examenes"),
-      getDatos("practicas"),
-    ]);
+    const [flashcards, examenesSinNormalizar, practicas, notas] =
+      await Promise.all([
+        getDatos("flashcards"),
+        getDatos("examenes"),
+        getDatos("practicas"),
+        getDatos("notas"),
+      ]);
     const flashcardsNormalizadas = flashcards.map((flashcard) => ({
       ...flashcard,
       fecha_creacion:
@@ -10993,6 +11167,9 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     const flashcardsPendientes = filtrarItemsParaRepasar(
       filtrarPorCarpetasActivas(flashcardsNormalizadas, "flashcards"),
     );
+    const notasPendientes = filtrarPorCarpetasActivas(notas, "notas").filter(
+      (nota) => notaPendienteParaRepaso(nota),
+    );
     const itemsExamenes = filtrarPorCarpetasActivas(examenes, "examenes");
     const itemsPracticas = filtrarPorCarpetasActivas(practicas, "practicas");
     const itemsEvaluacion = [
@@ -11006,6 +11183,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       flashcards: flashcardsPendientes.length,
       errores: erroresPendientes,
       aciertos: aciertosPendientes,
+      notas: notasPendientes.length,
     });
   };
   const obtenerConteoPendientesRepasoRef = useRef(
@@ -11032,12 +11210,6 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
           const pendientes =
             await obtenerConteoPendientesRepasoRef.current();
           if (cancelado) return;
-          if (pendientes.total === 0) {
-            await LocalNotifications.cancel({
-              notifications: [{ id: NOTIFICACION_REPASO_ANDROID_ID }],
-            });
-            return;
-          }
 
           const [hora, minuto] =
             preferenciasNotificacionesRepaso.hora.split(":").map(Number);
@@ -11054,7 +11226,8 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
           await LocalNotifications.createChannel({
             id: CANAL_NOTIFICACIONES_REPASO,
             name: "Repaso diario",
-            description: "Avisos de flashcards, exámenes y prácticas pendientes",
+            description:
+              "Avisos de flashcards, notas, exámenes y prácticas pendientes",
             importance: 3,
           });
           await LocalNotifications.cancel({
@@ -11065,7 +11238,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
               {
                 id: NOTIFICACION_REPASO_ANDROID_ID,
                 title: "Repaso pendiente",
-                body: pendientes.body,
+                body: crearCuerpoAvisoRepaso(pendientes),
                 channelId: CANAL_NOTIFICACIONES_REPASO,
                 schedule: {
                   on: { hour: hora, minute: minuto },
@@ -11630,6 +11803,130 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     }
   };
 
+  const guardarPracticaEnCache = async (practica) => {
+    if (!ES_APP_ANDROID) return;
+    const locales = await leerDatoOffline("datos:practicas", []);
+    await guardarDatoOffline("datos:practicas", [
+      ...locales.filter(
+        (item) => String(item.id) !== String(practica.id),
+      ),
+      practica,
+    ]);
+  };
+
+  const guardarPracticaIndividualNueva = async (practica, carpeta) => {
+    if (!carpeta?.trim()) {
+      throw new Error("Selecciona una carpeta válida para guardar la práctica.");
+    }
+    let practicaGuardada = {
+      ...practica,
+      es_practica: true,
+      carpeta,
+      carpeta_ruta: carpeta,
+    };
+    if (USAR_DATOS_OFFLINE) {
+      await guardarPracticaEnCache(practicaGuardada);
+      return practicaGuardada;
+    }
+
+    let solicitudEnCurso = true;
+    try {
+      const response = await fetch(
+        `${API_URL}/datos/practicas/guardar_individual`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            practica: practicaGuardada,
+            carpeta_ruta: carpeta,
+          }),
+        },
+      );
+      solicitudEnCurso = false;
+      if (!response.ok) {
+        throw new Error(
+          `Error ${response.status}: ${await response.text()}`,
+        );
+      }
+      const resultado = await response.json();
+      if (!resultado.success) {
+        throw new Error(resultado.error || "El servidor no guardó la práctica.");
+      }
+      practicaGuardada = {
+        ...practicaGuardada,
+        ...(resultado.practica || {}),
+        archivo: resultado.archivo,
+      };
+      await guardarPracticaEnCache(practicaGuardada);
+      return practicaGuardada;
+    } catch (error) {
+      if (
+        ES_APP_ANDROID &&
+        solicitudEnCurso &&
+        (error instanceof TypeError || !navigator.onLine)
+      ) {
+        activarModoOfflineAndroid();
+        await guardarPracticaEnCache(practicaGuardada);
+        return practicaGuardada;
+      }
+      throw error;
+    }
+  };
+
+  const eliminarPracticaDeCache = async (practicaId) => {
+    if (!ES_APP_ANDROID) return;
+    const locales = await leerDatoOffline("datos:practicas", []);
+    await guardarDatoOffline(
+      "datos:practicas",
+      locales.filter((item) => String(item.id) !== String(practicaId)),
+    );
+  };
+
+  const eliminarPracticaPersistida = async (practica) => {
+    if (USAR_DATOS_OFFLINE) {
+      await eliminarPracticaDeCache(practica.id);
+      return { offline: true };
+    }
+
+    let solicitudEnCurso = true;
+    try {
+      const response = await fetch(`${API_URL}/datos/practicas/eliminar`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          archivo: practica.archivo || "",
+          carpeta_ruta:
+            practica.carpeta_ruta || practica.carpeta || practica.ruta || "",
+          id: practica.id,
+        }),
+      });
+      solicitudEnCurso = false;
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Error ${response.status}: ${errorText}`);
+      }
+      const resultado = await response.json();
+      if (!resultado.success) {
+        throw new Error(
+          resultado.message || "El servidor no eliminó la práctica.",
+        );
+      }
+      await eliminarPracticaDeCache(practica.id);
+      return { offline: false };
+    } catch (error) {
+      if (
+        ES_APP_ANDROID &&
+        solicitudEnCurso &&
+        (error instanceof TypeError || !navigator.onLine)
+      ) {
+        activarModoOfflineAndroid();
+        await eliminarPracticaDeCache(practica.id);
+        return { offline: true };
+      }
+      throw error;
+    }
+  };
+
   const guardarPracticaEnCarpeta = async (
     practica,
     imagenesGuardadas = null,
@@ -11645,7 +11942,24 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       );
     }
 
+    let solicitudEnCurso = false;
     try {
+      practica = {
+        ...practica,
+        es_practica: true,
+        carpeta,
+        carpeta_ruta: carpeta,
+      };
+      if (
+        (practica.completada || practica.estado === "completada") &&
+        practica.archivo?.startsWith("practica_progreso_")
+      ) {
+        practica.archivo =
+          practica.archivo_original ||
+          practica.archivo.replace("practica_progreso_", "practica_");
+        delete practica.archivo_original;
+        delete practica.en_progreso;
+      }
       // 🔥 PROCESAR IMÁGENES ANTES DE GUARDAR
       // Si no se pasan imágenes, usar imagenesLocales (fallback)
       const imagenesAux = imagenesGuardadas || imagenesLocales || {};
@@ -11661,7 +11975,13 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
         const existentes = practicas.filter(
           (item) => String(item.id) !== String(practica.id),
         );
-        await setDatos("practicas", [...existentes, practica]);
+        const guardado = await setDatos("practicas", [
+          ...existentes,
+          practica,
+        ]);
+        if (!guardado) {
+          throw new Error("No se pudo guardar la práctica en este teléfono.");
+        }
         return { ok: true };
       }
 
@@ -11675,6 +11995,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
         console.log("   carpeta_ruta:", practica.carpeta_ruta);
         console.log("   id:", practica.id);
 
+        solicitudEnCurso = true;
         const response = await fetch(
           `${API_URL}/datos/practicas/actualizar_archivo`,
           {
@@ -11685,6 +12006,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
             }),
           },
         );
+        solicitudEnCurso = false;
 
         if (!response.ok) {
           const errorText = await response.text();
@@ -11696,9 +12018,28 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
 
         const resultado = await response.json();
         console.log("✅ Respuesta del backend:", resultado);
-        return resultado;
+        if (!resultado.success) {
+          throw new Error(
+            resultado.error || "El servidor no confirmó el guardado.",
+          );
+        }
+        const practicaGuardada = {
+          ...practica,
+          ...(resultado.practica || {}),
+          archivo: resultado.archivo || practica.archivo,
+        };
+        if (
+          practicaGuardada.completada ||
+          practicaGuardada.estado === "completada"
+        ) {
+          delete practicaGuardada.archivo_original;
+          delete practicaGuardada.en_progreso;
+        }
+        await guardarPracticaEnCache(practicaGuardada);
+        return { ...resultado, practica: practicaGuardada };
       } else {
         // Usar endpoint legacy para practicas.json
+        solicitudEnCurso = true;
         const response = await fetch(`${API_URL}/datos/practicas/carpeta`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -11707,12 +12048,30 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
             carpeta,
           }),
         });
+        solicitudEnCurso = false;
 
         if (!response.ok) throw new Error("Error al guardar práctica");
 
-        return await response.json();
+        const resultado = await response.json();
+        if (!resultado.success) {
+          throw new Error(
+            resultado.error || "El servidor no confirmó el guardado.",
+          );
+        }
+        const practicaGuardada = resultado.practica || practica;
+        await guardarPracticaEnCache(practicaGuardada);
+        return { ...resultado, practica: practicaGuardada };
       }
     } catch (error) {
+      if (
+        ES_APP_ANDROID &&
+        solicitudEnCurso &&
+        (error instanceof TypeError || !navigator.onLine)
+      ) {
+        activarModoOfflineAndroid();
+        await guardarPracticaEnCache(practica);
+        return { ok: true, offline: true };
+      }
       console.error("Error guardando práctica en carpeta:", error);
       throw error;
     }
@@ -11931,14 +12290,25 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     // Ya no usamos "Sin carpeta" - la carpeta vacía significa raíz
     console.log("📁 Guardando nota en carpeta:", carpeta || "(raíz)");
 
+    const guardarCopiaLocal = async () => {
+      activarModoOfflineAndroid();
+      const notas = await getDatos("notas");
+      const actualizadas = notas.filter(
+        (item) => String(item.id) !== String(notaNormalizada.id),
+      );
+      const guardado = await setDatos("notas", [
+        ...actualizadas,
+        notaNormalizada,
+      ]);
+      if (!guardado) {
+        throw new Error("No se pudo guardar la nota en el teléfono.");
+      }
+      return { ok: true, offline: true };
+    };
+
     try {
       if (USAR_DATOS_OFFLINE) {
-        const notas = await getDatos("notas");
-        const actualizadas = notas.filter(
-          (item) => String(item.id) !== String(notaNormalizada.id),
-        );
-        await setDatos("notas", [...actualizadas, notaNormalizada]);
-        return { ok: true };
+        return await guardarCopiaLocal();
       }
 
       const response = await fetch(`${API_URL}/datos/notas/carpeta`, {
@@ -11950,10 +12320,29 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
         }),
       });
 
-      if (!response.ok) throw new Error("Error al guardar nota");
+      if (!response.ok) {
+        if (ES_APP_ANDROID && response.status >= 500) {
+          console.error(
+            `El servidor respondió ${response.status} al guardar la nota; se guardará en el teléfono.`,
+          );
+          return await guardarCopiaLocal();
+        }
+        throw new Error(`Error al guardar nota: HTTP ${response.status}`);
+      }
 
       return await response.json();
     } catch (error) {
+      if (
+        ES_APP_ANDROID &&
+        !USAR_DATOS_OFFLINE &&
+        (error instanceof TypeError || !navigator.onLine)
+      ) {
+        console.error(
+          "No se pudo conectar al guardar la nota; se guardará en el teléfono:",
+          error,
+        );
+        return await guardarCopiaLocal();
+      }
       console.error("Error guardando nota en carpeta:", error);
       throw error;
     }
@@ -12293,6 +12682,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       });
       const data = await response.json();
       if (data.success) {
+        await eliminarPracticaDeCache(practica_id);
         setMensaje({
           tipo: "success",
           texto: `✅ Carpeta "${nombreCarpeta}" creada`,
@@ -12822,22 +13212,25 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       const notasActualizadas = [...notasGuardadas, nuevaNota];
       setNotasGuardadas(notasActualizadas);
 
-      // 2. Guardar como archivo .txt en el servidor
-      const nombreArchivo = `${editorNotaTitulo.replace(/[^a-z0-9áéíóúñ\s]/gi, "_")}_${Date.now()}.txt`;
-      const contenidoTxt = `${editorNotaTitulo}\n${"=".repeat(editorNotaTitulo.length)}\n\n${editorNotaContenido}\n\n---\nTags: ${editorNotaTags}\nFecha: ${new Date(ahora).toLocaleString("es-ES")}\nSesión: ${nuevaNota.sesion_id}`;
+      // El archivo .txt requiere el servidor; en Android basta la nota estructurada,
+      // que también se incluye en la sincronización de datos.
+      if (!ES_APP_ANDROID) {
+        const nombreArchivo = `${editorNotaTitulo.replace(/[^a-z0-9áéíóúñ\s]/gi, "_")}_${Date.now()}.txt`;
+        const contenidoTxt = `${editorNotaTitulo}\n${"=".repeat(editorNotaTitulo.length)}\n\n${editorNotaContenido}\n\n---\nTags: ${editorNotaTags}\nFecha: ${new Date(ahora).toLocaleString("es-ES")}\nSesión: ${nuevaNota.sesion_id}`;
 
-      const response = await fetch(`${API_URL}/api/guardar-nota-txt`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          carpeta: rutaNotasActual || "notas",
-          nombreArchivo: nombreArchivo,
-          contenido: contenidoTxt,
-        }),
-      });
+        const response = await fetch(`${API_URL}/api/guardar-nota-txt`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            carpeta: rutaNotasActual || "notas",
+            nombreArchivo: nombreArchivo,
+            contenido: contenidoTxt,
+          }),
+        });
 
-      if (!response.ok) {
-        throw new Error("Error al guardar en el servidor");
+        if (!response.ok) {
+          throw new Error("Error al guardar en el servidor");
+        }
       }
 
       // 3. Actualizar notas vinculadas si corresponde
@@ -12847,7 +13240,11 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
 
       setMensaje({
         tipo: "success",
-        texto: `✅ Nota guardada en: ${rutaNotasActual || "notas"}/${nombreArchivo}`,
+        texto: ES_APP_ANDROID
+          ? USAR_DATOS_OFFLINE
+            ? "✅ Nota guardada en este teléfono. Se sincronizará cuando conectes la PC."
+            : "✅ Nota guardada correctamente."
+          : `✅ Nota guardada en: ${rutaNotasActual || "notas"}/${nombreArchivo}`,
       });
 
       setEstadisticasSesion((prev) => ({
@@ -13677,7 +14074,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     };
 
     try {
-      await setSesionActiva(estadoCompleto);
+      await guardarSesionActiva(estadoCompleto);
       setEstadoGuardado(true);
       setTimeout(() => setEstadoGuardado(false), 2000);
       console.log("✅ Estado de sesión guardado correctamente");
@@ -13694,7 +14091,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       // Verificar expiración (24 horas)
       if (Date.now() > estado.expiracion) {
         console.log("⏰ Sesión expirada, eliminando...");
-        await setSesionActiva({});
+        await guardarSesionActiva({});
         return null;
       }
 
@@ -13852,18 +14249,16 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
   };
   restaurarSesionRef.current = restaurarSesion;
 
-  const eliminarSesionGuardada = async () => {
-    try {
-      // Eliminar del backend (getDatos/setDatos)
-      await setSesionActiva({});
-      // Eliminar del localStorage (legacy)
-      localStorage.removeItem("examinator_sesion_activa");
-      // Limpiar estado local
-      setSesionPersistente(null);
-      console.log("🗑️ Sesión guardada eliminada completamente");
-    } catch (error) {
-      console.error("❌ Error eliminando sesión:", error);
-    }
+  const eliminarSesionGuardada = () => {
+    localStorage.removeItem("examinator_sesion_activa");
+    setSesionPersistente(null);
+    void guardarSesionActiva({}).then((guardada) => {
+      if (!guardada) {
+        console.warn("No se pudo borrar la sesión anterior del servidor.");
+        return;
+      }
+      console.log("🗑️ Sesión guardada anterior eliminada");
+    });
   };
 
   // Auto-guardado cada 2 minutos cuando hay sesión activa
@@ -14295,67 +14690,29 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     try {
       console.log("🗑️ Eliminando práctica:", practica);
 
-      const archivo = practica.archivo || "";
-      const carpeta_ruta = practica.carpeta_ruta || practica.carpeta || "";
       const practica_id = practica.id;
 
-      if (USAR_DATOS_OFFLINE) {
-        const practicas = await getDatos("practicas");
-        const actualizadas = practicas.filter(
+      const eliminacion = await eliminarPracticaPersistida(practica);
+      if (eliminacion.offline) {
+        const actualizadas = (await getDatos("practicas")).filter(
           (item) => String(item.id) !== String(practica_id),
         );
-        await setDatos("practicas", actualizadas);
         setPracticas(actualizadas);
-        setMensaje({ tipo: "success", texto: "✅ Práctica eliminada" });
+        setMensaje({
+          tipo: "success",
+          texto:
+            "✅ Práctica eliminada en este teléfono. Se sincronizará con la PC.",
+        });
         await recargarCalendarioRepasos();
         await cargarCarpetasPracticas(rutaPracticasActual);
         return;
       }
 
-      // Ya no requerimos archivo y carpeta_ruta obligatorios
-      // El backend puede buscar por ID en archivos centralizados
-
-      console.log("📁 Archivo:", archivo);
-      console.log("📁 Carpeta:", carpeta_ruta);
-      console.log("🆔 ID:", practica_id);
-
-      const response = await fetch(`${API_URL}/datos/practicas/eliminar`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          archivo: archivo,
-          carpeta_ruta: carpeta_ruta,
-          id: practica_id,
-        }),
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Error ${response.status}: ${errorText}`);
-      }
-
-      const data = await response.json();
-      if (data.success) {
-        setMensaje({
-          tipo: "success",
-          texto: "✅ Práctica eliminada",
-        });
-
-        // 🔥 RECARGAR PRÁCTICAS desde el servidor para actualizar la lista
-        const practicasActualizadas = await getDatos("practicas");
-        if (practicasActualizadas) {
-          setPracticas(practicasActualizadas);
-        }
-
-        // Recargar calendario para reflejar cambios
-        await recargarCalendarioRepasos();
-
-        // Recargar las carpetas de prácticas si estamos en esa vista
-        if (rutaPracticasActual !== undefined) {
-          await cargarCarpetasPracticas(rutaPracticasActual);
-        }
-      } else {
-        throw new Error(data.message || "Error desconocido");
+      setMensaje({ tipo: "success", texto: "✅ Práctica eliminada" });
+      setPracticas(await getDatos("practicas"));
+      await recargarCalendarioRepasos();
+      if (rutaPracticasActual !== undefined) {
+        await cargarCarpetasPracticas(rutaPracticasActual);
       }
     } catch (error) {
       console.error("Error eliminando práctica:", error);
@@ -14384,26 +14741,87 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
         practica,
       );
 
-      const response = await fetch(
-        `${API_URL}/datos/practicas/eliminar-pregunta`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            practica_id: practica?.id,
-            pregunta_index: preguntaIndex,
-            archivo: practica?.archivo,
-            carpeta_ruta: carpetaExamen?.ruta || practica?.carpeta_ruta,
-          }),
-        },
-      );
+      let data;
+      if (USAR_DATOS_OFFLINE) {
+        const preguntas = [...(practica?.preguntas || [])];
+        if (preguntaIndex < 0 || preguntaIndex >= preguntas.length) {
+          throw new Error("El índice de pregunta ya no es válido.");
+        }
+        preguntas.splice(preguntaIndex, 1);
+        const resultados = [
+          ...(practica.resultados ||
+            practica.resultado?.resultados ||
+            []),
+        ];
+        if (preguntaIndex < resultados.length) {
+          resultados.splice(preguntaIndex, 1);
+        }
+        const puntosTotales = preguntas.reduce(
+          (total, pregunta) => total + (pregunta.puntos || 10),
+          0,
+        );
+        const puntosObtenidos = resultados.reduce(
+          (total, resultado) => total + (resultado.puntos || 0),
+          0,
+        );
+        const practicaActualizada = {
+          ...practica,
+          preguntas,
+          resultados,
+          puntos_totales: puntosTotales,
+          puntos_obtenidos: puntosObtenidos,
+          porcentaje:
+            puntosTotales > 0
+              ? Math.round((puntosObtenidos / puntosTotales) * 10000) / 100
+              : 0,
+          ...(practica.resultado
+            ? {
+                resultado: {
+                  ...practica.resultado,
+                  resultados,
+                  puntos_totales: puntosTotales,
+                  puntos_obtenidos: puntosObtenidos,
+                },
+              }
+            : {}),
+        };
+        if (preguntas.length === 0) {
+          await eliminarPracticaPersistida(practica);
+          data = { practica_eliminada: true };
+        } else {
+          await guardarPracticaEnCarpeta(practicaActualizada, imagenesLocales);
+          data = {
+            practica_actualizada: practicaActualizada,
+            preguntas_restantes: preguntas.length,
+          };
+        }
+      } else {
+        const response = await fetch(
+          `${API_URL}/datos/practicas/eliminar-pregunta`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              practica_id: practica?.id,
+              pregunta_index: preguntaIndex,
+              archivo: practica?.archivo,
+              carpeta_ruta: carpetaExamen?.ruta || practica?.carpeta_ruta,
+            }),
+          },
+        );
 
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Error ${response.status}: ${errorText}`);
+        if (!response.ok) {
+          const errorText = await response.text();
+          throw new Error(`Error ${response.status}: ${errorText}`);
+        }
+
+        data = await response.json();
+        if (data.practica_eliminada) {
+          await eliminarPracticaDeCache(practica.id);
+        } else if (data.practica_actualizada) {
+          await guardarPracticaEnCache(data.practica_actualizada);
+        }
       }
-
-      const data = await response.json();
 
       // Si la práctica fue eliminada completamente (no quedaban preguntas)
       if (data.practica_eliminada) {
@@ -17994,6 +18412,37 @@ JSON:`;
       });
 
       const data = await response.json();
+      if (Array.isArray(data.resultados)) {
+        data.resultados = data.resultados.map((resultado, idx) => {
+          const preguntaOriginal = preguntasExamen[idx] || {};
+          const respuestaCorrecta =
+            resultado.respuesta_correcta === undefined ||
+            resultado.respuesta_correcta === null ||
+            resultado.respuesta_correcta === ""
+              ? preguntaOriginal.respuesta_correcta ??
+                preguntaOriginal.respuesta_esperada ??
+                ""
+              : resultado.respuesta_correcta;
+          const resultadoConRespuesta = {
+            ...resultado,
+            tipo: resultado.tipo ?? preguntaOriginal.tipo,
+            respuesta_usuario:
+              resultado.respuesta_usuario || respuestasUsuario[idx] || "",
+            respuesta_correcta: respuestaCorrecta,
+            puntos_maximos:
+              resultado.puntos_maximos ?? preguntaOriginal.puntos ?? 2,
+          };
+          const correcto = determinarResultadoCorrecto(
+            resultadoConRespuesta,
+            preguntaOriginal,
+          );
+          return {
+            ...resultadoConRespuesta,
+            correcto,
+            esCorrecta: correcto,
+          };
+        });
+      }
 
       console.log("📊 Datos recibidos del backend:", data);
       console.log("📝 Resultados:", data.resultados);
@@ -18064,10 +18513,7 @@ JSON:`;
                 resultado.historial_respuestas ||
                 [];
 
-              // 🔄 Repetición espaciada mejorada:
-              // - Acierto primera vez → +2-3 días
-              // - Fallo hoy + acierto hoy → +1 día (mañana)
-              // - Aciertos consecutivos → progresa: 2-3 → 7 → 14 → 30...
+              // La primera calificación es diagnóstica: el primer repaso es mañana.
               const hoyStr = ahora.toISOString().split("T")[0];
               const falloPrevioHoy = historialPrevio.some((h) => {
                 const fechaH = h.fecha?.split("T")[0];
@@ -18083,8 +18529,7 @@ JSON:`;
                   // Fallé hoy pero ahora acerté → mañana
                   diasRevision = 1;
                 } else if (aciertosConsecutivos === 0) {
-                  // Primera vez acierto → 2-3 días
-                  diasRevision = Math.floor(Math.random() * 2) + 2; // 2 o 3
+                  diasRevision = 1;
                 } else if (aciertosConsecutivos === 1) {
                   diasRevision = 7;
                 } else if (aciertosConsecutivos === 2) {
@@ -18302,7 +18747,7 @@ JSON:`;
               "❌ Error en guardarPracticaEnCarpeta:",
               errorGuardar,
             );
-            // No relanzar el error - la práctica ya se actualizó en memoria
+            throw errorGuardar;
           }
           setPracticas([...practicas]);
           console.log(
@@ -18694,6 +19139,55 @@ JSON:`;
       return;
     }
 
+    const guardarPausaPracticaOffline = async (carpetaRuta) => {
+      activarModoOfflineAndroid();
+      const practicasLocales = await leerDatoOffline("datos:practicas", []);
+      const practicaBase =
+        examenActivo && typeof examenActivo === "object"
+          ? examenActivo
+          : practicasLocales.find(
+              (practica) =>
+                String(practica.id) === String(examenActivo?.id),
+            ) || {};
+      const id = practicaBase.id || `practica_${Date.now()}`;
+      const archivoProgreso =
+        practicaBase.archivo?.startsWith("practica_progreso_")
+          ? practicaBase.archivo
+          : null;
+      const practicaPausada = {
+        ...practicaBase,
+        id,
+        preguntas: preguntasExamen,
+        respuestas: respuestasUsuario,
+        carpeta: carpetaRuta,
+        carpeta_ruta: carpetaRuta,
+        completada: false,
+        estado: "pausada",
+        en_progreso: true,
+        tipo: "en_progreso",
+        fecha_pausa: new Date().toISOString(),
+        archivo:
+          archivoProgreso || `practica_progreso_${id}.json`,
+        archivo_original:
+          practicaBase.archivo_original ||
+          (archivoProgreso ? null : practicaBase.archivo || null),
+      };
+      await guardarPracticaEnCarpeta(practicaPausada);
+      setPracticas((actuales) => [
+        practicaPausada,
+        ...actuales.filter(
+          (practica) => String(practica.id) !== String(id),
+        ),
+      ]);
+      limpiarExamenLocal();
+      cerrarExamen(true);
+      setSelectedMenu("practicas");
+      setMensaje({
+        tipo: "success",
+        texto: "⏸️ Práctica pausada en este teléfono. Se sincronizará con la PC.",
+      });
+    };
+
     try {
       const carpetaRutaPractica =
         carpetaExamen?.ruta ||
@@ -18719,6 +19213,12 @@ JSON:`;
       console.log("   esPractica:", esPractica);
       console.log("   examenActivo:", examenActivo);
 
+      const esPracticaOffline = esPractica && USAR_DATOS_OFFLINE;
+      if (esPracticaOffline) {
+        await guardarPausaPracticaOffline(carpetaRutaPractica);
+        return;
+      }
+
       const response = await fetch(`${API_URL}/api/examenes/pausar`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -18729,7 +19229,19 @@ JSON:`;
           respuestas: respuestasUsuario,
           fecha_inicio: new Date().toISOString(),
           es_practica: esPractica,
-          archivo_original: examenActivo?.archivo || null, // 🔥 ENVIAR ARCHIVO ORIGINAL
+          practica_id: esPractica ? examenActivo?.id : null,
+          archivo_original: esPractica
+            ? examenActivo?.archivo_original ||
+              (examenActivo?.archivo?.startsWith("practica_progreso_")
+                ? null
+                : examenActivo?.archivo) ||
+              null
+            : null,
+          archivo_en_progreso: esPractica
+            ? examenActivo?.archivo?.startsWith("practica_progreso_")
+              ? examenActivo.archivo
+              : null
+            : null,
         }),
       });
 
@@ -18778,6 +19290,28 @@ JSON:`;
         }
       }
     } catch (error) {
+      if (
+        ES_APP_ANDROID &&
+        esPractica &&
+        (error instanceof TypeError || !navigator.onLine)
+      ) {
+        try {
+          await guardarPausaPracticaOffline(
+            carpetaExamen?.ruta ||
+              examenActivo?.carpeta_ruta ||
+              examenActivo?.carpeta ||
+              examenActivo?.ruta,
+          );
+          return;
+        } catch (errorOffline) {
+          console.error("Error guardando pausa local:", errorOffline);
+          setMensaje({
+            tipo: "error",
+            texto: `❌ No se pudo guardar la pausa local: ${errorOffline.message}`,
+          });
+          return;
+        }
+      }
       console.error("Error pausando examen:", error);
       setMensaje({
         tipo: "error",
@@ -18941,26 +19475,19 @@ JSON:`;
           "🗑️ Eliminando práctica cancelada:",
           archivoEliminar || idEliminar,
         );
-        const response = await fetch(`${API_URL}/datos/practicas/eliminar`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            archivo: archivoEliminar,
-            carpeta_ruta: carpetaRutaEliminar,
-            id: idEliminar,
-          }),
+        await eliminarPracticaPersistida({
+          archivo: archivoEliminar,
+          carpeta_ruta: carpetaRutaEliminar,
+          id: idEliminar,
         });
-
-        if (response.ok) {
-          console.log("✅ Práctica eliminada correctamente");
-          // Recargar lista de prácticas
-          const practicasActualizadas = await getDatos("practicas");
-          setPracticas(practicasActualizadas);
-        } else {
-          console.error("❌ Error eliminando práctica:", await response.text());
-        }
+        setPracticas(await getDatos("practicas"));
       } catch (error) {
         console.error("❌ Error al eliminar práctica:", error);
+        setMensaje({
+          tipo: "error",
+          texto: `No se pudo eliminar la práctica: ${error.message}`,
+        });
+        return;
       }
     } else {
       console.log("⏭️ No se elimina práctica (condición no cumplida):");
@@ -18998,21 +19525,12 @@ JSON:`;
         "🗑️ Eliminando práctica cancelada:",
         practicaArchivo || practicaId,
       );
-      const response = await fetch(`${API_URL}/datos/practicas/eliminar`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          archivo: practicaArchivo || "",
-          carpeta_ruta: practicaCarpeta || "",
-          id: practicaId,
-        }),
+      await eliminarPracticaPersistida({
+        archivo: practicaArchivo || "",
+        carpeta_ruta: practicaCarpeta || "",
+        id: practicaId,
       });
-
-      if (response.ok) {
-        console.log("✅ Práctica eliminada correctamente");
-      } else {
-        console.error("❌ Error eliminando práctica:", await response.text());
-      }
+      console.log("✅ Práctica eliminada correctamente");
     } catch (error) {
       console.error("❌ Error al eliminar práctica:", error);
     }
@@ -23232,34 +23750,25 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
             "💾 Guardando práctica personalizada en carpeta:",
             carpetaNombre,
           );
-          const guardarResponse = await fetch(
-            `${API_URL}/datos/practicas/guardar_individual`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                practica: nuevaPractica,
-                carpeta_ruta: carpetaNombre,
-              }),
-            },
+          nuevaPractica = await guardarPracticaIndividualNueva(
+            nuevaPractica,
+            carpetaNombre,
           );
-
-          if (guardarResponse.ok) {
-            const guardarData = await guardarResponse.json();
-            console.log("✅ Práctica guardada:", guardarData);
-            nuevaPractica.archivo = guardarData.archivo;
-          } else {
-            console.error(
-              "❌ Error guardando práctica:",
-              await guardarResponse.text(),
-            );
-          }
 
           // Agregar a la lista de prácticas
           const practicas = await getDatos("practicas");
-          setPracticas([...practicas, nuevaPractica]);
+          setPracticas([
+            nuevaPractica,
+            ...practicas.filter(
+              (item) => String(item.id) !== String(nuevaPractica.id),
+            ),
+          ]);
         } catch (error) {
           console.error("Error guardando práctica personalizada:", error);
+          setMensaje({
+            tipo: "error",
+            texto: `No se pudo guardar la práctica: ${error.message}`,
+          });
         }
       }
 
@@ -24728,21 +25237,18 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
       // 📜 CREAR resultadosConHistorial - agregar historial_respuestas a cada resultado
       const resultadosConHistorial = resultadosNormalizados.map(
         (resultado, idx) => {
-          // Buscar la pregunta correspondiente para obtener su historial actualizado
-          const preguntaConHistorial = preguntasConHistorial.find((p, pIdx) => {
-            // Si es subpregunta, buscar por indice_original
-            if (resultado.es_subpregunta) {
-              return pIdx === resultado.indice_original;
-            }
-            return pIdx === idx;
-          });
-
           // 🔄 Repetición espaciada mejorada:
           // - Acierto primera vez → +2-3 días
           // - Fallo hoy + acierto hoy → +1 día (mañana)
           // - Aciertos consecutivos → progresa: 2-3 → 7 → 14 → 30...
-          const historialPrevio =
-            preguntaConHistorial?.historial_respuestas || [];
+          const indicePreguntaOriginal = resultado.indice_original ?? idx;
+          const preguntaOriginal =
+            preguntasExamen[indicePreguntaOriginal] || {};
+          const historialPrevio = Array.isArray(
+            preguntaOriginal.historial_respuestas,
+          )
+            ? preguntaOriginal.historial_respuestas
+            : [];
           const hoyStr = ahora.toISOString().split("T")[0];
           const falloPrevioHoy = historialPrevio.some((h) => {
             const fechaH = h.fecha?.split("T")[0];
@@ -24802,6 +25308,12 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
 
           return {
             ...resultado,
+            esCorrecta: resultado.correcto,
+            proximaRevision: fechaProximaRevision.toISOString(),
+            ultimaRevision: ahora.toISOString(),
+            intervalo: diasRevision,
+            repeticiones: resultado.correcto ? aciertosConsecutivos : 0,
+            estadoRevision: resultado.estadoRevision || "nueva",
             historial_respuestas: [...historialPrevio, entradaHistorial],
           };
         },
@@ -24911,6 +25423,7 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
           );
         } catch (errorGuardar) {
           console.error("Error guardando práctica:", errorGuardar);
+          throw errorGuardar;
         }
 
         setPracticas([...practicas]);
@@ -25002,60 +25515,28 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
           };
 
           try {
-            // Guardar como archivo individual
             console.log(
               "💾 Guardando nueva práctica en carpeta:",
               carpetaNormalizada,
             );
             console.log("   nuevaPractica.id:", nuevaPractica.id);
-            console.log(
-              "   Body enviado:",
-              JSON.stringify(
-                { practica: nuevaPractica, carpeta_ruta: carpetaNormalizada },
-                null,
-                2,
-              ).substring(0, 500),
+            const practicaGuardada = await guardarPracticaIndividualNueva(
+              nuevaPractica,
+              carpetaNormalizada,
             );
-
-            const guardarResponse = await fetch(
-              `${API_URL}/datos/practicas/guardar_individual`,
-              {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  practica: nuevaPractica,
-                  carpeta_ruta: carpetaNormalizada,
-                }),
-              },
-            );
-
-            const responseText = await guardarResponse.text();
-            console.log(
-              "📥 Respuesta del servidor:",
-              guardarResponse.status,
-              responseText,
-            );
-
-            if (guardarResponse.ok) {
-              const guardarData = JSON.parse(responseText);
-              console.log("✅ Práctica guardada exitosamente:", guardarData);
-              nuevaPractica.archivo = guardarData.archivo;
-              setPracticas([...practicas, nuevaPractica]);
-
-              setMensaje({
-                tipo: "exito",
-                texto: `✅ Examen calificado y guardado en: ${carpetaNormalizada}`,
-              });
-            } else {
-              console.error("❌ Error guardando práctica:", responseText);
-              // Aún así agregar a la lista local (pero sin archivo)
-              setPracticas([...practicas, nuevaPractica]);
-
-              setMensaje({
-                tipo: "warning",
-                texto: `⚠️ Examen calificado pero no se pudo guardar: ${responseText}`,
-              });
-            }
+            setPracticas([
+              ...practicas.filter(
+                (practica) =>
+                  String(practica.id) !== String(practicaGuardada.id),
+              ),
+              practicaGuardada,
+            ]);
+            setMensaje({
+              tipo: USAR_DATOS_OFFLINE ? "warning" : "exito",
+              texto: USAR_DATOS_OFFLINE
+                ? `✅ Examen calificado y guardado en el teléfono. Se sincronizará con la PC.`
+                : `✅ Examen calificado y guardado en: ${carpetaNormalizada}`,
+            });
           } catch (errorGuardar) {
             console.error("Error guardando nueva práctica:", errorGuardar);
             setMensaje({
@@ -26254,35 +26735,20 @@ Ahora genera las ${totalPreguntas} preguntas en formato JSON:`;
           },
         };
 
-        // 🔥 GUARDAR COMO ARCHIVO INDIVIDUAL practica_*.json EN CARPETA DE ORIGEN
-        console.log("💾 Guardando práctica como archivo individual...");
-        console.log("   carpeta_ruta:", carpetaPracticaGuardar);
-        const guardarResponse = await fetch(
-          `${API_URL}/datos/practicas/guardar_individual`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              practica: nuevaPractica,
-              carpeta_ruta: carpetaPracticaGuardar,
-            }),
-          },
+        console.log("💾 Guardando práctica en:", carpetaPracticaGuardar);
+        const practicaGuardada = await guardarPracticaIndividualNueva(
+          nuevaPractica,
+          carpetaPracticaGuardar,
         );
 
-        if (guardarResponse.ok) {
-          const guardarData = await guardarResponse.json();
-          console.log("✅ Práctica guardada:", guardarData);
-          // Actualizar nuevaPractica con el nombre de archivo generado
-          nuevaPractica.archivo = guardarData.archivo;
-        } else {
-          console.error(
-            "❌ Error guardando práctica:",
-            await guardarResponse.text(),
-          );
-        }
-
         const practicas = await getDatos("practicas");
-        setPracticas([...practicas, nuevaPractica]); // Actualizar estado para forzar re-render
+        setPracticas([
+          practicaGuardada,
+          ...practicas.filter(
+            (practica) =>
+              String(practica.id) !== String(practicaGuardada.id),
+          ),
+        ]);
 
         // 🔥 ESTABLECER CARPETA DE PRÁCTICA (no examen)
         setCarpetaExamen({
@@ -26882,18 +27348,41 @@ Generate an educational reading passage about this topic that would be suitable 
   };
 
   const moverPractica = async (practicaId, nuevaRuta) => {
+    try {
     const practicas = await getDatos("practicas");
-    const index = practicas.findIndex((p) => p.id === practicaId);
-    if (index !== -1) {
-      practicas[index].carpeta = nuevaRuta;
+    const practica = practicas.find(
+      (item) => String(item.id) === String(practicaId),
+    );
+    if (!practica) {
+      throw new Error("No se encontró la práctica que quieres mover.");
+    }
+    const practicaMovida = {
+      ...practica,
+      carpeta: nuevaRuta,
+      carpeta_ruta: nuevaRuta,
+      ruta: nuevaRuta,
+    };
 
-      // 🔥 GUARDAR EN NUEVA CARPETA
-      await guardarPracticaEnCarpeta(practicas[index], imagenesLocales);
-      setPracticas([...practicas]); // Actualizar estado
-      setMensaje({
-        tipo: "success",
-        texto: "✅ Práctica movida correctamente",
-      });
+    await guardarPracticaEnCarpeta(practicaMovida, imagenesLocales);
+    setPracticas([
+      practicaMovida,
+      ...practicas.filter(
+        (item) => String(item.id) !== String(practicaId),
+      ),
+    ]);
+    setMensaje({
+      tipo: "success",
+      texto: USAR_DATOS_OFFLINE
+        ? "✅ Práctica movida en este teléfono. Se sincronizará con la PC."
+        : "✅ Práctica movida correctamente",
+    });
+    setModalMoverPractica(false);
+    } catch (error) {
+    console.error("Error moviendo práctica:", error);
+    setMensaje({
+      tipo: "error",
+      texto: `❌ No se pudo mover la práctica: ${error.message}`,
+    });
     }
   };
 
@@ -27628,7 +28117,7 @@ Generate an educational reading passage about this topic that would be suitable 
       flashcardsCargandoRef.current = true;
 
       let flashcards;
-      if (USAR_DATOS_OFFLINE) {
+      if (ES_APP_ANDROID || USAR_DATOS_OFFLINE) {
         flashcards = await getDatos("flashcards");
       } else {
         const response = await fetch(
@@ -56591,15 +57080,10 @@ Devuelve SOLO este JSON:
                                             {flashcardsSesion[
                                               indiceFlashcardActual
                                             ].imagenes.map((img, idx) => {
-                                              const imgUrl =
-                                                typeof img === "string"
-                                                  ? img
-                                                  : img?.url;
-                                              if (!imgUrl) return null;
                                               return (
-                                                <img
+                                                <ImagenFlashcard
                                                   key={idx}
-                                                  src={imgUrl}
+                                                  imagen={img}
                                                   alt={`Imagen ${idx + 1}`}
                                                   style={{
                                                     maxWidth: "100%",
@@ -56610,10 +57094,6 @@ Devuelve SOLO este JSON:
                                                       "2px solid rgba(59, 130, 246, 0.3)",
                                                     boxShadow:
                                                       "0 4px 12px rgba(0,0,0,0.3)",
-                                                  }}
-                                                  onError={(e) => {
-                                                    e.target.style.display =
-                                                      "none";
                                                   }}
                                                 />
                                               );
@@ -56823,15 +57303,10 @@ Devuelve SOLO este JSON:
                                             {flashcardsSesion[
                                               indiceFlashcardActual
                                             ].imagenes.map((img, idx) => {
-                                              const imgUrl =
-                                                typeof img === "string"
-                                                  ? img
-                                                  : img?.url;
-                                              if (!imgUrl) return null;
                                               return (
-                                                <img
+                                                <ImagenFlashcard
                                                   key={idx}
-                                                  src={imgUrl}
+                                                  imagen={img}
                                                   alt={`Imagen ${idx + 1}`}
                                                   style={{
                                                     maxWidth: "100%",
@@ -56842,10 +57317,6 @@ Devuelve SOLO este JSON:
                                                       "2px solid rgba(59, 130, 246, 0.3)",
                                                     boxShadow:
                                                       "0 4px 12px rgba(0,0,0,0.3)",
-                                                  }}
-                                                  onError={(e) => {
-                                                    e.target.style.display =
-                                                      "none";
                                                   }}
                                                 />
                                               );
@@ -72520,20 +72991,11 @@ Devuelve SOLO este JSON:
                                 onClick={async () => {
                                   let practicaParaReanudar = practica;
                                   try {
-                                    const response = await fetch(
-                                      `${API_URL}/datos/practicas?actualizado=${Date.now()}`,
-                                      { cache: "no-store" },
-                                    );
-                                    if (!response.ok) {
-                                      throw new Error(
-                                        `Error HTTP ${response.status} al cargar prácticas`,
-                                      );
-                                    }
                                     const practicasActualizadas =
-                                      await response.json();
+                                      await getDatos("practicas");
                                     if (!Array.isArray(practicasActualizadas)) {
                                       throw new Error(
-                                        "El servidor devolvió una lista de prácticas inválida",
+                                        "No se pudo leer la lista de prácticas guardada.",
                                       );
                                     }
 
@@ -72546,7 +73008,9 @@ Devuelve SOLO este JSON:
                                     setPracticas(practicasSanitizadas);
                                     practicaParaReanudar =
                                       practicasSanitizadas.find(
-                                        (item) => item.id === practica.id,
+                                        (item) =>
+                                          String(item.id) ===
+                                          String(practica.id),
                                       );
                                     if (!practicaParaReanudar) {
                                       throw new Error(
@@ -72561,7 +73025,7 @@ Devuelve SOLO este JSON:
                                     setMensaje({
                                       tipo: "error",
                                       texto:
-                                        "❌ No se pudo actualizar la práctica desde el servidor. Intenta de nuevo.",
+                                        `❌ No se pudo cargar la práctica: ${error.message}`,
                                     });
                                     return;
                                   }
@@ -76024,8 +76488,8 @@ Devuelve SOLO este JSON:
               <h2>🔔 Avisos diarios de repaso</h2>
               <p className="subtitle">
                 {ES_APP_ANDROID
-                  ? "Android puede mostrar el aviso aunque Examinator esté cerrado. El resumen se actualiza al abrir la app y cada 30 minutos mientras permanezca abierta."
-                  : "Recibe una notificación del navegador con un resumen de lo que toca repasar. Examinator debe permanecer abierto."}{" "}
+                  ? "Android programa un aviso diario a la hora elegida, incluso si Examinator está cerrado. Si aún no hay repasos vencidos, te recuerda abrir la app para actualizar los pendientes."
+                  : "Recibe una notificación del navegador con un resumen de las flashcards, notas, aciertos y errores pendientes a la hora elegida. Examinator debe permanecer abierto."}{" "}
                 No se envía contenido de estudio a servicios externos.
               </p>
               <label
@@ -76058,6 +76522,13 @@ Devuelve SOLO este JSON:
                   notificaciones de Examinator en Android o del navegador.
                 </p>
               )}
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => void probarNotificacionRepaso()}
+              >
+                Enviar notificación de prueba
+              </button>
 
               {preferenciasNotificacionesRepaso.habilitadas && (
                 <div

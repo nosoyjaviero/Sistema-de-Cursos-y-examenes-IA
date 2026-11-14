@@ -23,9 +23,9 @@ import os
 from autostart import get_autostart_status, set_autostart_enabled
 from mobile_sync import (
     SYNC_CATEGORIES,
-    SYNC_DOCUMENT_EXTENSIONS,
     is_internal_path,
     is_sync_category_file,
+    is_sync_document_file,
     safe_relative_path,
     sync_entity_key,
     sync_version,
@@ -5158,7 +5158,9 @@ async def pausar_examen(datos: dict):
         preguntas = datos.get("preguntas", [])
         respuestas = datos.get("respuestas", {})
         fecha_inicio = datos.get("fecha_inicio")
-        archivo_original = datos.get("archivo_original")  # 🔥 NOMBRE DEL ARCHIVO ORIGINAL
+        practica_id = datos.get("practica_id")
+        archivo_original = datos.get("archivo_original")
+        archivo_en_progreso = datos.get("archivo_en_progreso")
         
         # 🔥 LIMPIAR CARPETA_RUTA: Eliminar prefijos no deseados
         if carpeta_ruta and carpeta_ruta not in ["Examenes_Generales", "Practicas_Generales"]:
@@ -5195,27 +5197,52 @@ async def pausar_examen(datos: dict):
             carpeta_destino = carpeta_examenes_base / nombre_subcarpeta
         else:
             # 🔥 Carpetas de extracciones: guardar DIRECTAMENTE en la carpeta del documento
-            carpeta_destino = Path("extracciones") / carpeta_ruta
+            _, carpeta_destino = _mobile_sync_path(carpeta_ruta)
         
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         
         print(f"   📁 Guardando en: {carpeta_destino}")
         
-        # 🔥 ELIMINAR ARCHIVO ORIGINAL SI EXISTE
-        if archivo_original:
-            archivo_original_path = carpeta_destino / archivo_original
-            if archivo_original_path.exists():
-                archivo_original_path.unlink()
-                print(f"🗑️ Archivo original eliminado temporalmente: {archivo_original}")
+        # Replace both the original item and any previous paused snapshot.
+        for nombre_archivo in (archivo_original, archivo_en_progreso):
+            if not nombre_archivo:
+                continue
+            if Path(nombre_archivo).name != nombre_archivo:
+                raise HTTPException(status_code=400, detail="Nombre de archivo de práctica no válido.")
+            candidatos = [carpeta_destino / nombre_archivo]
+            if es_practica and carpeta_destino.resolve().is_relative_to(
+                EXTRACCIONES_PATH.resolve()
+            ):
+                candidatos.extend(EXTRACCIONES_PATH.rglob(nombre_archivo))
+            for archivo_existente in dict.fromkeys(candidatos):
+                if not archivo_existente.is_file():
+                    continue
+                if practica_id:
+                    try:
+                        existente = json.loads(
+                            archivo_existente.read_text(encoding="utf-8")
+                        )
+                    except (OSError, json.JSONDecodeError):
+                        continue
+                    if not isinstance(existente, dict) or str(
+                        existente.get("id")
+                    ) != str(practica_id):
+                        continue
+                archivo_existente.unlink()
+                print(f"🗑️ Archivo anterior eliminado temporalmente: {archivo_existente}")
         
         # Crear nuevo archivo de progreso con timestamp nuevo
         fecha = datetime.now().strftime("%Y%m%d_%H%M%S")
         prefijo_archivo = "practica_progreso" if es_practica else "examen_progreso"
         archivo_progreso = carpeta_destino / f"{prefijo_archivo}_{fecha}.json"
+        if archivo_progreso.exists():
+            archivo_progreso = carpeta_destino / (
+                f"{prefijo_archivo}_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}.json"
+            )
         timestamp = fecha
         
         datos_progreso = {
-            "id": timestamp,
+            "id": str(practica_id) if es_practica and practica_id else timestamp,
             "archivo": archivo_progreso.name,
             "archivo_original": archivo_original,  # 🔥 GUARDAR NOMBRE ORIGINAL
             "carpeta_ruta": carpeta_ruta,
@@ -5229,6 +5256,8 @@ async def pausar_examen(datos: dict):
             "fecha_pausa": datetime.now().isoformat(),
             "tipo": "en_progreso",
             "completada": False,  # 🔥 Para que aparezca en "sin completar"
+            "estado": "pausada" if es_practica else "en_progreso",
+            "en_progreso": True,
             "es_practica": es_practica  # 🔥 CAMPO CRÍTICO para distinguir tipo
         }
         
@@ -5237,7 +5266,12 @@ async def pausar_examen(datos: dict):
         
         print(f"✅ Examen pausado guardado en: {archivo_progreso}")
         
-        return {"success": True, "message": "Examen pausado correctamente"}
+        return {
+            "success": True,
+            "message": "Examen pausado correctamente",
+            "archivo": archivo_progreso.name,
+            "practica_id": datos_progreso["id"] if es_practica else None,
+        }
     except Exception as e:
         print(f"❌ Error pausando examen: {e}")
         import traceback
@@ -6535,6 +6569,7 @@ async def guardar_practica_individual(request: Request):
         # Marcar como práctica
         practica["es_practica"] = True
         practica["carpeta_ruta"] = carpeta_ruta
+        practica["carpeta"] = carpeta_ruta
         practica["archivo"] = archivo_nombre
         
         # Guardar archivo
@@ -6550,7 +6585,8 @@ async def guardar_practica_individual(request: Request):
             "success": True,
             "archivo": archivo_nombre,
             "carpeta": carpeta_ruta,
-            "ruta_completa": str(archivo_path)
+            "ruta_completa": str(archivo_path),
+            "practica": practica,
         })
     except Exception as e:
         print(f"❌ Error guardando práctica individual: {e}")
@@ -6587,6 +6623,12 @@ async def guardar_practica_carpeta(request: Request):
                 status_code=400,
             )
         
+        carpeta, carpeta_destino = _mobile_sync_path(carpeta)
+        practica["carpeta"] = carpeta
+        practica["carpeta_ruta"] = carpeta
+        practica["es_practica"] = True
+        practica["archivo_contenedor"] = "practicasArchivos.json"
+
         # 🔥 NORMALIZAR PREGUNTAS DE LA PRÁCTICA ANTES DE GUARDAR
         if 'preguntas' in practica and isinstance(practica['preguntas'], list):
             print(f"🔄 Normalizando {len(practica['preguntas'])} preguntas de la práctica...")
@@ -6596,49 +6638,58 @@ async def guardar_practica_carpeta(request: Request):
             ]
             print(f"✅ Preguntas normalizadas para Spaced Repetition")
         
-        # Guardar siempre en la carpeta de origen; nunca en una carpeta central.
-        carpeta_destino = EXTRACCIONES_PATH / carpeta
-        
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         archivo = carpeta_destino / "practicasArchivos.json"
-        
-        # Leer prácticas existentes
+
+        practica_id = str(practica.get("id", ""))
         practicas = []
-        if archivo.exists():
-            with open(archivo, "r", encoding="utf-8") as f:
-                practicas = json.load(f)
-        
-        # 🔥 NORMALIZAR PREGUNTAS DE TODAS LAS PRÁCTICAS EXISTENTES
-        print(f"🔄 Normalizando preguntas de {len(practicas)} prácticas existentes...")
-        for practica_existente in practicas:
-            if 'preguntas' in practica_existente and isinstance(practica_existente['preguntas'], list):
-                practica_existente['preguntas'] = [
-                    normalizar_pregunta_spaced_repetition(p)
-                    for p in practica_existente['preguntas']
+        for patron in ("practicas.json", "practicasArchivos.json"):
+            for origen in EXTRACCIONES_PATH.rglob(patron):
+                try:
+                    actuales = json.loads(origen.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if not isinstance(actuales, list):
+                    continue
+                restantes = [
+                    item
+                    for item in actuales
+                    if not isinstance(item, dict)
+                    or not practica_id
+                    or str(item.get("id")) != practica_id
                 ]
-        print(f"✅ Todas las prácticas normalizadas")
-        
-        # Buscar si ya existe por ID y actualizar, o agregar nuevo
-        practica_id = practica.get("id")
-        encontrado = False
-        for i, p in enumerate(practicas):
-            if p.get("id") == practica_id:
-                practicas[i] = practica
-                encontrado = True
-                break
-        
-        if not encontrado:
-            practicas.append(practica)
-        
-        # Guardar
-        with open(archivo, "w", encoding="utf-8") as f:
-            json.dump(practicas, f, indent=2, ensure_ascii=False)
+                if origen.resolve() == archivo.resolve():
+                    practicas = restantes
+                elif len(restantes) != len(actuales):
+                    origen.write_text(
+                        json.dumps(restantes, indent=2, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+
+        if practica_id:
+            for origen in EXTRACCIONES_PATH.rglob("practica_*.json"):
+                try:
+                    existente = json.loads(origen.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if (
+                    isinstance(existente, dict)
+                    and str(existente.get("id")) == practica_id
+                ):
+                    origen.unlink(missing_ok=True)
+
+        practicas.append(practica)
+        archivo.write_text(
+            json.dumps(practicas, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
         
         print(f"✅ Práctica guardada en: {archivo}")
         return JSONResponse(content={
             "success": True,
             "count": len(practicas),
-            "carpeta": str(carpeta_destino.name)
+            "carpeta": str(carpeta_destino.name),
+            "practica": practica,
         })
     except Exception as e:
         print(f"❌ Error guardando práctica: {e}")
@@ -6665,7 +6716,19 @@ def get_practicas():
                         if not isinstance(practicas, list):
                             print(f"   ⚠️ ADVERTENCIA: {archivo} no contiene un array, saltando...")
                             continue
-                        todas_practicas.extend(practicas)
+                        carpeta_origen = archivo.parent.relative_to(
+                            EXTRACCIONES_PATH
+                        ).as_posix()
+                        for practica in practicas:
+                            if not isinstance(practica, dict):
+                                continue
+                            practica.setdefault(
+                                "carpeta_ruta",
+                                "" if carpeta_origen == "practicas" else carpeta_origen,
+                            )
+                            practica.setdefault("carpeta", practica["carpeta_ruta"])
+                            practica.setdefault("archivo_contenedor", archivo.name)
+                            todas_practicas.append(practica)
                         practicas_json_count += len(practicas)
                 except json.JSONDecodeError as je:
                     print(f"   ❌ JSON CORRUPTO en {archivo}: {je}")
@@ -6680,6 +6743,8 @@ def get_practicas():
         print(f"🔍 Buscando archivos practica_*.json...")
         for archivo in EXTRACCIONES_PATH.rglob("practica_*.json"):
             try:
+                if archivo.name.startswith("practica_progreso_"):
+                    continue
                 # Excluir carpeta Practicas legacy
                 ruta_str = str(archivo).replace("\\", "/")
                 if "/Practicas/" in ruta_str or ruta_str.startswith("Practicas/"):
@@ -6732,6 +6797,8 @@ def get_practicas():
                     practica["completada"] = False
                     practica["es_practica"] = True
                     practica["en_progreso"] = True
+                    practica["estado"] = "pausada"
+                    practica["tipo"] = "en_progreso"
                     todas_practicas.append(practica)
                     practicas_progreso_count += 1
                     print(f"   ✅ Práctica en progreso: {archivo.name}")
@@ -6954,97 +7021,104 @@ async def actualizar_archivo_practica(request: Request):
             print(f"❌ ERROR: No se especificó carpeta_ruta")
             return JSONResponse(content={"error": "No se especificó carpeta_ruta"}, status_code=400)
         
+        try:
+            carpeta_relativa, carpeta_destino = _mobile_sync_path(carpeta_ruta)
+        except ValueError as error:
+            return JSONResponse(content={"error": str(error)}, status_code=400)
+        if not carpeta_relativa or carpeta_relativa == "practicas":
+            return JSONResponse(
+                content={"error": "La práctica debe guardarse dentro de una carpeta de curso."},
+                status_code=400,
+            )
+
+        for nombre in (archivo_nombre, archivo_original):
+            if nombre and Path(nombre).name != nombre:
+                return JSONResponse(
+                    content={"error": "Nombre de archivo de práctica no válido."},
+                    status_code=400,
+                )
+
         archivo_path = None
-        
-        # 🔥 PRIORIDAD 1: Si el archivo es practica_*.json, buscarlo en la carpeta raíz (nueva estructura)
-        if archivo_nombre and (archivo_nombre.startswith("practica_") or archivo_nombre.startswith("practica_progreso_")):
-            carpeta_principal = EXTRACCIONES_PATH / carpeta_ruta
-            archivo_candidato = carpeta_principal / archivo_nombre
-            
-            # 🔥 Si se completa una práctica pausada Y tenemos el nombre original guardado
-            if archivo_original and archivo_nombre.startswith("practica_progreso_"):
-                archivo_path = carpeta_principal / archivo_original
-                print(f"🔄 Recreando archivo con nombre original: {archivo_path}")
-                practica["archivo"] = archivo_original  # Restaurar nombre original
-                practica.pop("archivo_original", None)  # Remover campo temporal
-                # Marcar el archivo pausado para eliminación
-                if archivo_candidato.exists():
-                    print(f"🗑️ Se eliminará archivo pausado: {archivo_candidato}")
-            elif archivo_candidato.exists():
-                archivo_path = archivo_candidato
-                print(f"✅ Encontrado en carpeta raíz (nueva estructura): {archivo_path}")
-            else:
-                # 🔥 Si es practica_progreso_*.json que ya se completó, buscar versión sin "progreso"
-                if archivo_nombre.startswith("practica_progreso_"):
-                    archivo_completado = archivo_nombre.replace("practica_progreso_", "practica_")
-                    archivo_candidato_completado = carpeta_principal / archivo_completado
-                    if archivo_candidato_completado.exists():
-                        archivo_path = archivo_candidato_completado
-                        print(f"✅ Encontrado archivo completado: {archivo_path}")
-                    else:
-                        # Crear archivo completado (renombrado)
-                        archivo_path = archivo_candidato_completado
-                        print(f"📝 Se creará archivo completado (renombrado): {archivo_path}")
-                        # Si existe el archivo _progreso, eliminarlo después de guardar
-                        if archivo_candidato.exists():
-                            print(f"🗑️ Se eliminará archivo pausado: {archivo_candidato}")
-                else:
-                    # Si no existe, lo creará en la carpeta raíz (nueva estructura)
-                    archivo_path = archivo_candidato
-                    print(f"📝 Se creará en carpeta raíz (nueva estructura): {archivo_path}")
-        
-        # 🔥 FALLBACK: Buscar en resultados_practicas/ (legacy) solo si no se encontró arriba
-        if not archivo_path:
-            carpeta_legacy = EXTRACCIONES_PATH / carpeta_ruta / "resultados_practicas"
-            
-            if archivo_nombre:
-                archivo_candidato = carpeta_legacy / archivo_nombre
-                if archivo_candidato.exists():
-                    archivo_path = archivo_candidato
-                    print(f"⚠️ Encontrado en resultados_practicas/ (legacy): {archivo_path}")
-            
-            # Buscar por ID en resultados_practicas/
-            if not archivo_path and carpeta_legacy.exists():
-                for archivo in carpeta_legacy.glob("*.json"):
-                    try:
-                        with open(archivo, "r", encoding="utf-8") as f:
-                            data_existente = json.load(f)
-                            if data_existente.get("id") == practica_id:
-                                archivo_path = archivo
-                                print(f"⚠️ Encontrado por ID en resultados_practicas/ (legacy): {archivo_path}")
-                                break
-                    except:
-                        continue
-        
-        if not archivo_path:
-            return JSONResponse(content={"error": f"No se encontró archivo de práctica con ID {practica_id}"}, status_code=404)
-        
-        # 🔥 Ya no necesitamos renombrar aquí si usamos archivo_original
-        # La lógica de renombrado ya se manejó arriba al asignar archivo_path
-        archivo_final = archivo_path
-        
-        # Guardar archivo actualizado (en la ruta final)
-        archivo_final.parent.mkdir(parents=True, exist_ok=True)
-        with open(archivo_final, "w", encoding="utf-8") as f:
-            json.dump(practica, f, indent=2, ensure_ascii=False)
-        
-        print(f"✅ Práctica actualizada en: {archivo_final}")
-        
-        # 🔥 Si completamos una práctica pausada, eliminar el archivo pausado
-        if archivo_nombre and archivo_nombre.startswith("practica_progreso_"):
-            carpeta_principal = EXTRACCIONES_PATH / carpeta_ruta
-            archivo_pausado = carpeta_principal / archivo_nombre
-            if archivo_pausado.exists() and archivo_pausado != archivo_final:
+        candidatos = []
+        if archivo_nombre:
+            candidatos.append(carpeta_destino / archivo_nombre)
+        if archivo_original:
+            candidatos.append(carpeta_destino / archivo_original)
+        candidatos.append(carpeta_destino / "resultados_practicas" / (archivo_nombre or ""))
+        for candidato in candidatos:
+            if candidato.is_file():
                 try:
-                    archivo_pausado.unlink()
-                    print(f"🗑️ Archivo pausado eliminado: {archivo_pausado.name}")
-                except Exception as e:
-                    print(f"⚠️ No se pudo eliminar archivo pausado: {e}")
+                    existente = json.loads(candidato.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if isinstance(existente, dict) and str(existente.get("id")) == str(practica_id):
+                    archivo_path = candidato
+                    break
+
+        if archivo_path is None and practica_id is not None:
+            for candidato in EXTRACCIONES_PATH.rglob("practica_*.json"):
+                try:
+                    existente = json.loads(candidato.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if isinstance(existente, dict) and str(existente.get("id")) == str(practica_id):
+                    archivo_path = candidato
+                    break
+
+        nombre_final = archivo_nombre or (
+            archivo_path.name if archivo_path else f"practica_sync_{practica_id}.json"
+        )
+        if nombre_final.startswith("practica_progreso_") and (
+            practica.get("completada") or practica.get("estado") == "completada"
+        ):
+            nombre_final = archivo_original or nombre_final.replace(
+                "practica_progreso_", "practica_", 1
+            )
+            practica.pop("archivo_original", None)
+        if Path(nombre_final).name != nombre_final:
+            return JSONResponse(
+                content={"error": "Nombre de archivo de práctica no válido."},
+                status_code=400,
+            )
+
+        destino = carpeta_destino
+        if (
+            archivo_path
+            and archivo_path.parent.name == "resultados_practicas"
+            and archivo_path.parent.parent.resolve() == carpeta_destino.resolve()
+        ):
+            destino = archivo_path.parent
+        archivo_final = destino / nombre_final
+        if archivo_final.exists() and archivo_final != archivo_path:
+            try:
+                existente = json.loads(archivo_final.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                existente = None
+            if not isinstance(existente, dict) or str(existente.get("id")) != str(practica_id):
+                return JSONResponse(
+                    content={"error": "Ya existe otro archivo con ese nombre en la carpeta destino."},
+                    status_code=409,
+                )
+
+        practica["carpeta"] = carpeta_relativa
+        practica["carpeta_ruta"] = carpeta_relativa
+        practica["es_practica"] = True
+        practica["archivo"] = nombre_final
+        practica.pop("archivo_contenedor", None)
+        archivo_final.parent.mkdir(parents=True, exist_ok=True)
+        archivo_final.write_text(
+            json.dumps(practica, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        if archivo_path and archivo_path.resolve() != archivo_final.resolve():
+            archivo_path.unlink(missing_ok=True)
+        print(f"✅ Práctica actualizada en: {archivo_final}")
         
         return JSONResponse(content={
             "success": True,
-            "archivo": str(archivo_final.name),
-            "carpeta": carpeta_ruta
+            "archivo": archivo_final.name,
+            "carpeta": carpeta_relativa,
+            "practica": practica,
         })
     except Exception as e:
         print(f"❌ Error actualizando archivo de práctica: {e}")
@@ -7721,7 +7795,7 @@ async def eliminar_practica(request: Request):
                         practica_data = json.load(f)
                     
                     # Verificar si el ID coincide
-                    if isinstance(practica_data, dict) and practica_data.get("id") == practica_id:
+                    if isinstance(practica_data, dict) and str(practica_data.get("id")) == str(practica_id):
                         # 🖼️ Eliminar imágenes asociadas
                         imagenes_eliminadas = eliminar_imagenes_practica(practica_data, archivo_json.parent)
                         
@@ -7753,7 +7827,7 @@ async def eliminar_practica(request: Request):
                         practica_eliminada = None
                         
                         for p in practicas:
-                            if practica_id and p.get("id") == practica_id:
+                            if practica_id and str(p.get("id")) == str(practica_id):
                                 encontrada = True
                                 practica_eliminada = p
                                 print(f"   ✅ Encontrada por ID: {practica_id}")
@@ -7788,6 +7862,42 @@ async def eliminar_practica(request: Request):
         if not eliminado:
             print(f"⚠️ Práctica no encontrada en ninguna ubicación")
             return JSONResponse(content={"error": "Práctica no encontrada"}, status_code=404)
+
+        if practica_id:
+            for archivo_json in EXTRACCIONES_PATH.rglob("practica_*.json"):
+                try:
+                    practica_data = json.loads(
+                        archivo_json.read_text(encoding="utf-8")
+                    )
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if (
+                    isinstance(practica_data, dict)
+                    and str(practica_data.get("id")) == str(practica_id)
+                ):
+                    archivo_json.unlink(missing_ok=True)
+
+            for patron in ("practicas.json", "practicasArchivos.json"):
+                for archivo_json in EXTRACCIONES_PATH.rglob(patron):
+                    try:
+                        actuales = json.loads(
+                            archivo_json.read_text(encoding="utf-8")
+                        )
+                    except (OSError, json.JSONDecodeError):
+                        continue
+                    if not isinstance(actuales, list):
+                        continue
+                    restantes = [
+                        item
+                        for item in actuales
+                        if not isinstance(item, dict)
+                        or str(item.get("id")) != str(practica_id)
+                    ]
+                    if len(restantes) != len(actuales):
+                        archivo_json.write_text(
+                            json.dumps(restantes, indent=2, ensure_ascii=False),
+                            encoding="utf-8",
+                        )
         
         return JSONResponse(content={
             "success": True,
@@ -9071,7 +9181,7 @@ def _mobile_sync_snapshot(known_file_versions=None):
             if directory.is_dir():
                 folders.add(relative)
                 continue
-            if not directory.is_file() or directory.suffix.lower() not in SYNC_DOCUMENT_EXTENSIONS:
+            if not directory.is_file() or not is_sync_document_file(relative):
                 continue
             if is_sync_category_file(relative):
                 continue
@@ -9169,11 +9279,15 @@ def _mobile_sync_path(relative_path):
 
 def _mobile_sync_find_category_files(category):
     if category == "examenes":
-        return EXTRACCIONES_PATH.rglob("examen_*.json")
+        yield from EXTRACCIONES_PATH.rglob("examen_*.json")
+        return
     if category == "practicas":
-        return EXTRACCIONES_PATH.rglob("practica_*.json")
+        yield from EXTRACCIONES_PATH.rglob("practica_*.json")
+        yield from EXTRACCIONES_PATH.rglob("practicas.json")
+        yield from EXTRACCIONES_PATH.rglob("practicasArchivos.json")
+        return
     filename = "flashcards.json" if category == "flashcards" else "notas.json"
-    return EXTRACCIONES_PATH.rglob(filename)
+    yield from EXTRACCIONES_PATH.rglob(filename)
 
 
 def _mobile_sync_write_item(category, key, value):
@@ -9191,6 +9305,75 @@ def _mobile_sync_write_item(category, key, value):
     elif category == "flashcards" and not folder:
         folder, folder_path = _mobile_sync_path("flashcards")
     folder_path.mkdir(parents=True, exist_ok=True)
+
+    if category == "practicas":
+        container_match = None
+        container_items = {}
+        for source in _mobile_sync_find_category_files(category):
+            if source.name not in ("practicas.json", "practicasArchivos.json"):
+                continue
+            if is_internal_path(source.relative_to(EXTRACCIONES_PATH).as_posix()):
+                continue
+            try:
+                current = json.loads(source.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(current, list):
+                continue
+            container_items[source] = current
+            if any(
+                isinstance(item, dict) and str(item.get("id")) == str(key)
+                for item in current
+            ):
+                container_match = source
+
+        if container_match:
+            target_container = (
+                container_match
+                if container_match.parent.resolve() == folder_path.resolve()
+                else folder_path / "practicasArchivos.json"
+            )
+            value["carpeta_ruta"] = folder
+            value["carpeta"] = folder
+            value["es_practica"] = True
+            value["archivo_contenedor"] = target_container.name
+            updated_items = []
+            if target_container in container_items:
+                updated_items = [
+                    item
+                    for item in container_items[target_container]
+                    if not isinstance(item, dict) or str(item.get("id")) != str(key)
+                ]
+            for source, current in container_items.items():
+                if source == target_container:
+                    continue
+                remaining = [
+                    item
+                    for item in current
+                    if not isinstance(item, dict) or str(item.get("id")) != str(key)
+                ]
+                if len(remaining) != len(current):
+                    source.write_text(
+                        json.dumps(remaining, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+            updated_items.append(value)
+            target_container.parent.mkdir(parents=True, exist_ok=True)
+            target_container.write_text(
+                json.dumps(updated_items, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            for source in EXTRACCIONES_PATH.rglob("practica_*.json"):
+                try:
+                    existing = json.loads(source.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if (
+                    isinstance(existing, dict)
+                    and str(existing.get("id")) == str(key)
+                ):
+                    source.unlink(missing_ok=True)
+            return
 
     if category in ("notas", "flashcards"):
         filename = "notas.json" if category == "notas" else "flashcards.json"
@@ -9246,6 +9429,36 @@ def _mobile_sync_write_item(category, key, value):
         value["es_practica"] = True
         value["carpeta_ruta"] = folder or value.get("carpeta_ruta", "")
         value["carpeta"] = folder or value.get("carpeta", "")
+        filename = value.get("archivo") or existing_path.name
+        if filename.startswith("practica_progreso_") and (
+            value.get("completada") or value.get("estado") == "completada"
+        ):
+            filename = value.get("archivo_original") or filename.replace(
+                "practica_progreso_", "practica_", 1
+            )
+            value.pop("archivo_original", None)
+        if Path(filename).name != filename or not filename.endswith(".json"):
+            raise ValueError("Nombre de archivo de práctica no válido.")
+        value["archivo"] = filename
+        target_path = folder_path / filename
+        if target_path.exists() and target_path.resolve() != existing_path.resolve():
+            try:
+                target_value = json.loads(target_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                target_value = None
+            if not isinstance(target_value, dict) or str(target_value.get("id")) != str(key):
+                raise ValueError("Ya existe otro archivo de práctica con ese nombre.")
+        existing_path.write_text(
+            json.dumps(value, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        if existing_path.resolve() != target_path.resolve():
+            target_path.write_text(
+                json.dumps(value, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            existing_path.unlink(missing_ok=True)
+        return
     existing_path.write_text(
         json.dumps(value, ensure_ascii=False, indent=2),
         encoding="utf-8",
@@ -9402,8 +9615,7 @@ async def mobile_sync_apply(request: Request):
                 if (
                     is_internal_path(relative)
                     or is_sync_category_file(relative)
-                    or PurePosixPath(relative).suffix.lower()
-                    not in SYNC_DOCUMENT_EXTENSIONS
+                    or not is_sync_document_file(relative)
                 ):
                     raise HTTPException(status_code=400, detail="El archivo no pertenece al contenido sincronizable.")
                 current_version = (

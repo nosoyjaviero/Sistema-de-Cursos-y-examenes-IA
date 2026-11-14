@@ -6,9 +6,11 @@ import {
   leerDatoOffline,
 } from "./offlineStore.js";
 import {
+  combinarDatosLocalesPendientes,
   resolverConflictoSincronizacion,
   sincronizarDatosMoviles,
 } from "./sincronizacionMovil.js";
+import { buscarImagenFlashcardLocal } from "./imagenFlashcard.js";
 
 globalThis.window = {
   dispatchEvent() {},
@@ -208,6 +210,39 @@ async function borrarBase() {
 
 beforeEach(borrarBase);
 
+test("keeps local-only and unsynced category records while refreshing from PC", () => {
+  const baseline = {
+    examenes: {
+      synced: { value: { id: "synced", titulo: "Base" }, version: "v1" },
+      edited: { value: { id: "edited", titulo: "Original" }, version: "v1" },
+      deleted: { value: { id: "deleted", titulo: "Eliminar" }, version: "v1" },
+    },
+  };
+  const local = [
+    { id: "synced", titulo: "Base" },
+    { id: "edited", titulo: "Editado en Android" },
+    { id: "local-only", titulo: "Creado sin conexión" },
+  ];
+  const remote = [
+    { id: "synced", titulo: "Actualizado en PC" },
+    { id: "edited", titulo: "Original" },
+    { id: "deleted", titulo: "Eliminar" },
+  ];
+
+  const result = combinarDatosLocalesPendientes(
+    "examenes",
+    local,
+    remote,
+    baseline,
+  );
+
+  assert.deepEqual(result, [
+    { id: "synced", titulo: "Actualizado en PC" },
+    { id: "edited", titulo: "Editado en Android" },
+    { id: "local-only", titulo: "Creado sin conexión" },
+  ]);
+});
+
 test("downloads PC data, uploads offline edits, and keeps both conflict versions", async () => {
   const server = crearServidorFake();
   const originalFetch = globalThis.fetch;
@@ -278,6 +313,66 @@ test("downloads PC data, uploads offline edits, and keeps both conflict versions
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("uploads an offline-created exam on the first sync", async () => {
+  const server = crearServidorFake();
+  const examenOffline = {
+    id: "android-exam-1",
+    titulo: "Examen calificado sin conexión",
+    carpeta: "Curso",
+    carpeta_ruta: "Curso",
+    completado: true,
+    resultado: {
+      puntos_obtenidos: 7,
+      puntos_totales: 10,
+      resultados: [{ pregunta: "Pregunta 1", correcto: false }],
+    },
+  };
+  await guardarDatoOffline("datos:examenes", [examenOffline]);
+
+  const resultado = await sincronizarDatosMoviles("http://pc:8000");
+
+  assert.equal(resultado.conflicts.length, 0);
+  assert.deepEqual(
+    server.categories.examenes["android-exam-1"].value,
+    examenOffline,
+  );
+  assert.ok(
+    (await leerDatoOffline("datos:examenes", [])).some(
+      (examen) => examen.id === "android-exam-1",
+    ),
+  );
+});
+
+test("downloads flashcard images as locally matchable offline assets", async () => {
+  const server = crearServidorFake();
+  const contentBase64 = btoa("imagen de flashcard");
+  server.files.set("Curso/imagenes/flashcard.png", {
+    path: "Curso/imagenes/flashcard.png",
+    name: "flashcard.png",
+    folder: "Curso/imagenes",
+    contentType: "image/png",
+    contentBase64,
+    version: await hashBase64(contentBase64),
+  });
+
+  const resultado = await sincronizarDatosMoviles("http://pc:8000");
+  assert.equal(resultado.downloadedImages, 1);
+
+  const archivos = await leerDatoOffline("archivos:locales", []);
+  const imagen = buscarImagenFlashcardLocal(
+    {
+      url: "http://pc:8000/api/imagen/Curso/imagenes/flashcard.png",
+      ruta: "Curso/imagenes/flashcard.png",
+    },
+    archivos,
+  );
+  assert.ok(imagen?.blob instanceof Blob);
+  assert.equal(
+    await imagen.blob.text(),
+    "imagen de flashcard",
+  );
 });
 
 test("syncs an offline-created empty folder", async () => {

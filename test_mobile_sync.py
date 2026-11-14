@@ -4,6 +4,7 @@ from mobile_sync import (
     canonical_json,
     is_internal_path,
     is_sync_category_file,
+    is_sync_document_file,
     safe_relative_path,
     sync_version,
 )
@@ -34,6 +35,16 @@ class MobileSyncTests(unittest.TestCase):
         self.assertTrue(is_sync_category_file("Curso/notas.json"))
         self.assertTrue(is_sync_category_file("Curso/examen_20261105.json"))
         self.assertFalse(is_sync_category_file("Curso/apuntes.json"))
+
+    def test_includes_flashcard_images_in_mobile_file_sync(self):
+        for path in (
+            "Curso/imagenes/diagrama.png",
+            "Curso/imagenes/foto.JPG",
+            "Curso/imagenes/imagen.webp",
+            "Curso\\imagenes\\captura.gif",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(is_sync_document_file(path))
 
 
 if __name__ == "__main__":

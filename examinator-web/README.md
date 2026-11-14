@@ -24,6 +24,8 @@ El modo local no requiere backend. Los archivos TXT y otros documentos guardados
 
 La sincronización incluye las cuatro categorías (exámenes, prácticas, flashcards y notas), carpetas vacías y documentos compatibles. Los cambios hechos en un solo dispositivo se aplican al otro; si ambos modificaron o eliminaron la misma carpeta o elemento, se conservan los datos locales y la app permite elegir la versión del teléfono o de la PC. La PC debe permanecer encendida, con el backend activo y accesible por la misma red para sincronizar; fuera de ella, los cambios se quedan en el teléfono hasta reconectar.
 
+Para usar sin conexión archivos o materiales que solo existen en la PC, hace falta conectarse y sincronizarlos al menos una vez para descargarlos al teléfono. Sin esa transferencia inicial, Android solo puede mostrar contenido que ya se haya creado, importado o guardado localmente; no puede leer archivos de una PC que no está conectada.
+
 Cada archivo puede medir hasta 50 MB y una sincronización inspecciona hasta 250 MB en total. Los archivos binarios se transfieren completos cuando cambian.
 
 El servidor existente no incorpora autenticación. No lo inicies para conexiones móviles en redes públicas o compartidas; `iniciar_android.ps1` lo expone en la red local. En PC, el servidor conserva su dirección local por defecto. El backend corre en la PC, no dentro del APK.

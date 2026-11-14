@@ -111,6 +111,35 @@ function valorLocalIgualBase(local, base) {
   return estable(local ?? null) === estable(base ?? null);
 }
 
+export function combinarDatosLocalesPendientes(
+  category,
+  localItems,
+  remoteItems,
+  baseCategories = {},
+) {
+  const local = mapaItems(localItems);
+  const remote = mapaItems(remoteItems);
+  const base = mapaEntidades(baseCategories[category]);
+  const merged = new Map();
+
+  for (const id of new Set([...local.keys(), ...remote.keys(), ...base.keys()])) {
+    const localValue = local.has(id) ? local.get(id) : null;
+    const remoteValue = remote.has(id) ? remote.get(id) : null;
+    const baseValue = base.get(id)?.value ?? null;
+    const localChanged = !valorLocalIgualBase(localValue, baseValue);
+    const remoteChanged = !valorLocalIgualBase(remoteValue, baseValue);
+    const sameValue = valorLocalIgualBase(localValue, remoteValue);
+
+    if (localChanged && (!remoteChanged || !sameValue)) {
+      if (localValue !== null) merged.set(id, localValue);
+    } else if (remoteValue !== null) {
+      merged.set(id, remoteValue);
+    }
+  }
+
+  return [...merged.values()];
+}
+
 function conflictoId(kind, category, key) {
   return kind === "file" ? `archivo:${key}` : `${category}:${key}`;
 }
@@ -712,5 +741,9 @@ export async function sincronizarDatosMoviles(apiBaseUrl) {
     applied: changes.categories.length + changes.files.length,
     folders: localFolderPaths.size,
     downloaded: latest.files.length,
+    downloadedImages: latest.files.filter((file) =>
+      (file.contentType || "").startsWith("image/") ||
+      /\.(bmp|gif|heic|ico|jpe?g|png|svg|webp)$/i.test(file.path),
+    ).length,
   };
 }

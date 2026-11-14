@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { renderMixedContentPreview } from "../utils/renderMixedContent";
+import { ejercicioRequiereCorreccionLatex } from "../utils/correccionesLatex";
 
 const copiarTexto = async (texto) => {
   if (navigator.clipboard?.writeText) {
@@ -73,6 +74,8 @@ export default function CorreccionLatexRepaso({
     },
     [imagen],
   );
+
+  if (!ejercicioRequiereCorreccionLatex(item)) return null;
 
   const promptTranscripcion = `Transcribe fielmente la solución manuscrita de la imagen adjunta a código LaTeX. Conserva todos los pasos, operaciones, unidades, símbolos, texto y su orden; no corrijas, completes ni resuelvas nada. Si algo es ilegible, escribe \\text{[ilegible]}. Usa saltos de línea para separar cada paso y, cuando corresponda, \\begin{aligned}...\\end{aligned} con cada renglón separado por \\\\. Devuelve únicamente el código LaTeX, sin Markdown ni bloques de código.`;
 

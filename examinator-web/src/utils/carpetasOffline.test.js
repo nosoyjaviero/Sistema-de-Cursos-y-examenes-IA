@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   agregarCarpetaOffline,
+  filtrarArchivosPorCarpetaOffline,
   filtrarItemsPorCarpetaOffline,
   listarSubcarpetasOffline,
 } from "./carpetasOffline.js";
@@ -39,6 +40,22 @@ test("filters items in the exact current folder", () => {
     filtrarItemsPorCarpetaOffline(items).map((item) => item.id),
     [1],
   );
+});
+
+test("filters offline files by folder or by the parent of their saved path", () => {
+  const files = [
+    { nombre: "a.txt", carpeta: "Curso/Unidad 1", ruta: "a.txt" },
+    { nombre: "b.txt", path: "Curso\\Unidad 1\\b.txt" },
+    { nombre: "c.txt", ruta: "Curso/Unidad 10/c.txt" },
+  ];
+
+  assert.deepEqual(
+    filtrarArchivosPorCarpetaOffline(files, "Curso/Unidad 1").map(
+      (file) => file.nombre,
+    ),
+    ["a.txt", "b.txt"],
+  );
+  assert.deepEqual(filtrarArchivosPorCarpetaOffline(files).map((file) => file.nombre), []);
 });
 
 test("creates and lists a saved empty folder", () => {
