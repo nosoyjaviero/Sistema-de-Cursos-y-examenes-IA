@@ -51,6 +51,7 @@ function crearServidorFake() {
   };
   const files = new Map();
   const folders = ["Curso"];
+  const requests = [];
   let version = 1;
 
   function folderVersions() {
@@ -97,6 +98,7 @@ function crearServidorFake() {
   }
 
   globalThis.fetch = async (url, options = {}) => {
+    requests.push({ url, headers: options.headers || {} });
     if (url.endsWith("/snapshot")) {
       const { knownFileVersions = {} } = JSON.parse(options.body || "{}");
       const responseFiles = [];
@@ -196,7 +198,7 @@ function crearServidorFake() {
     throw new Error(`Unexpected request: ${url}`);
   };
 
-  return { categories, files, folders };
+  return { categories, files, folders, requests };
 }
 
 async function borrarBase() {
@@ -341,6 +343,24 @@ test("uploads an offline-created exam on the first sync", async () => {
   assert.ok(
     (await leerDatoOffline("datos:examenes", [])).some(
       (examen) => examen.id === "android-exam-1",
+    ),
+  );
+});
+
+test("sends the paired-device token with every synchronization request", async () => {
+  const server = crearServidorFake();
+  const token = "paired-device-token";
+  await sincronizarDatosMoviles("http://pc:8000", token);
+  const examenes = await leerDatoOffline("datos:examenes", []);
+  examenes[0].titulo = "Cambio desde Android";
+  await guardarDatoOffline("datos:examenes", examenes);
+
+  await sincronizarDatosMoviles("http://pc:8000", token);
+
+  assert.ok(server.requests.some(({ url }) => url.endsWith("/apply")));
+  assert.ok(
+    server.requests.every(
+      ({ headers }) => headers.Authorization === `Bearer ${token}`,
     ),
   );
 });

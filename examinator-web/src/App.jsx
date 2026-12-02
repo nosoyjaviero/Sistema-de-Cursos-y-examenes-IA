@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Capacitor } from "@capacitor/core";
 import { LocalNotifications } from "@capacitor/local-notifications";
+import { DescubrimientoServidor } from "./utils/descubrimientoServidor";
 
 // 🔇 DESHABILITAR TODOS LOS LOGS EN CONSOLA (mejor rendimiento)
 // Para debug: cambiar a false temporalmente
@@ -36,6 +37,13 @@ import { InlineMath, BlockMath } from "react-katex";
 import "katex/dist/katex.min.css";
 import MathEditor from "./components/MathEditor";
 import MathToolbar from "./components/MathToolbar";
+import EjercicioTimer from "./components/EjercicioTimer";
+import ResultadoOpcionesMCQ from "./components/ResultadoOpcionesMCQ";
+import ResultadoLatexEvaluacion from "./components/ResultadoLatexEvaluacion";
+import CalificacionCloze from "./components/CalificacionCloze";
+import ClozeRespuestaResultado from "./components/ClozeRespuestaResultado";
+import CalificacionVerdaderoFalso from "./components/CalificacionVerdaderoFalso";
+import HistorialFallosRepaso from "./components/HistorialFallosRepaso";
 import PreguntaLatexStudio from "./components/PreguntaLatexStudio";
 import CorreccionLatexRepaso from "./components/CorreccionLatexRepaso";
 import ChemEditor from "./components/ChemEditor";
@@ -70,8 +78,27 @@ import ArtCanvas from "./components/ArtCanvas";
 import ArtToolbar from "./components/ArtToolbar";
 import { normalizarExamenes } from "./utils/normalizarExamenes";
 import { prepararPreguntasPractica } from "./utils/prepararPractica";
-import { anexarIntentoCorreccionLatex } from "./utils/correccionesLatex";
+import {
+  anexarIntentoCorreccionLatex,
+  ejercicioRequiereCorreccionLatex,
+} from "./utils/correccionesLatex";
 import { determinarResultadoCorrecto } from "./utils/evaluacionResultado";
+import {
+  calificarRespuestaMCQ,
+  obtenerIndiceOpcionMCQ,
+  obtenerTextoOpcionMCQ,
+} from "./utils/evaluacionMCQ";
+import {
+  diagnosticarClaveCloze,
+  evaluarCloze,
+} from "./utils/evaluacionCloze";
+import { evaluarVerdaderoFalso } from "./utils/evaluacionVerdaderoFalso";
+import {
+  guardarProgresoPractica,
+  leerProgresoPractica,
+  limpiarProgresoPractica,
+} from "./utils/progresoPractica";
+import { obtenerResumenFallosRepaso } from "./utils/historialFallosRepaso";
 import { obtenerTiempoRestanteTrasDescanso } from "./utils/temporizadorSesion";
 import {
   carpetaDesactivadaEnRepaso,
@@ -116,12 +143,14 @@ import {
   resolverConflictoSincronizacion,
   sincronizarDatosMoviles,
 } from "./utils/sincronizacionMovil";
+import { obtenerTokenEmparejado } from "./utils/emparejamientoMovil";
 
 // ========================================
 // FUNCIONES HELPER PARA DATOS PERSISTENTES
 // ========================================
 const API_URL_GLOBAL = getApiBaseUrl();
 const ES_APP_ANDROID = Capacitor.getPlatform() === "android";
+const CLAVE_EXAMEN_TEMPORAL_ANDROID = "examenes:temporal";
 const SERVIDOR_PC_CONFIGURADO =
   ES_APP_ANDROID &&
   (() => {
@@ -132,12 +161,10 @@ const SERVIDOR_PC_CONFIGURADO =
       return false;
     }
   })();
-let USAR_DATOS_OFFLINE = ES_APP_ANDROID && !SERVIDOR_PC_CONFIGURADO;
-const EVENTO_MODO_OFFLINE_ANDROID = "examinator:modo-offline-android";
+let USAR_DATOS_OFFLINE = ES_APP_ANDROID;
 const activarModoOfflineAndroid = () => {
-  if (!ES_APP_ANDROID || USAR_DATOS_OFFLINE) return;
+  if (!ES_APP_ANDROID) return;
   USAR_DATOS_OFFLINE = true;
-  window.dispatchEvent(new Event(EVENTO_MODO_OFFLINE_ANDROID));
 };
 const fetchConTimeoutAndroid = (url, options, timeoutMs = 5000) => {
   if (!ES_APP_ANDROID || typeof AbortController === "undefined") {
@@ -499,15 +526,19 @@ function App() {
   const [apiBaseUrlDraft, setApiBaseUrlDraft] = useState(API_URL_GLOBAL);
   const [apiConnectionStatus, setApiConnectionStatus] = useState("");
   const [estadoSincronizacion, setEstadoSincronizacion] = useState(
-    ES_APP_ANDROID && SERVIDOR_PC_CONFIGURADO
-      ? "Preparando sincronización automática…"
-      : "Configura el servidor de la PC para sincronizar.",
+    "Tus datos están en este teléfono. Buscando Examinator en la red local…",
   );
   const [conflictosSincronizacion, setConflictosSincronizacion] = useState([]);
+  const [servidorDetectado, setServidorDetectado] = useState(null);
+  const [solicitudesEmparejamiento, setSolicitudesEmparejamiento] = useState([]);
+  const [solicitudEmparejamientoActiva, setSolicitudEmparejamientoActiva] =
+    useState("");
   const [ultimaSincronizacion, setUltimaSincronizacion] = useState(() =>
     localStorage.getItem("examinator_ultima_sincronizacion") || "",
   );
   const sincronizacionEnCurso = useRef(false);
+  const servidorDetectadoRef = useRef(null);
+  const servidoresRechazadosRef = useRef(new Set());
   const [rutaActual, setRutaActual] = useState(() => {
     // Recuperar última carpeta visitada de localStorage
     return localStorage.getItem("ultimaCarpetaCursos") || "";
@@ -542,50 +573,102 @@ function App() {
         : Notification.permission,
   );
 
-  const ejecutarSincronizacionMovil = async (manual = false) => {
-    if (!ES_APP_ANDROID || !SERVIDOR_PC_CONFIGURADO) {
-      setEstadoSincronizacion("Configura el servidor de la PC para sincronizar.");
-      return;
-    }
-    if (sincronizacionEnCurso.current) return;
-    sincronizacionEnCurso.current = true;
-    setEstadoSincronizacion("Sincronizando con la PC…");
-    try {
-      const resultado = await sincronizarDatosMoviles(API_URL_GLOBAL);
-      setConflictosSincronizacion(resultado.conflicts);
-      const fecha = new Date().toISOString();
-      localStorage.setItem("examinator_ultima_sincronizacion", fecha);
-      setUltimaSincronizacion(fecha);
-      setEstadoSincronizacion(
-        resultado.conflicts.length
-          ? `Sincronización parcial: ${resultado.conflicts.length} conflicto(s) requieren tu decisión.`
-          : `Sincronizado. ${resultado.applied} cambio(s) enviados; ${resultado.downloaded} archivo(s), incluidas ${resultado.downloadedImages} imagen(es), disponibles en el teléfono.`,
-      );
-      if (manual) {
-        setMensaje({
-          tipo: resultado.conflicts.length ? "warning" : "success",
-          texto: resultado.conflicts.length
-            ? `Sincronización lista con ${resultado.conflicts.length} conflicto(s) pendientes de resolver.`
-            : `✅ Sincronización con la PC completada. ${resultado.downloadedImages} imagen(es) disponibles en el teléfono.`,
+  const ejecutarSincronizacionMovil = useCallback(
+    async (manual = false, servidor = null, signal = null) => {
+      const destino = servidor || servidorDetectado;
+      if (!ES_APP_ANDROID || (!destino && !SERVIDOR_PC_CONFIGURADO)) {
+        setEstadoSincronizacion(
+          "Conecta ambos dispositivos a la misma red para buscar la PC.",
+        );
+        return;
+      }
+      let serverId = destino?.serverId || "";
+      if (manual && serverId) servidoresRechazadosRef.current.delete(serverId);
+      if (!manual && serverId && servidoresRechazadosRef.current.has(serverId)) {
+        return;
+      }
+      if (sincronizacionEnCurso.current) return;
+      sincronizacionEnCurso.current = true;
+      setEstadoSincronizacion("Conectando con Examinator en la PC…");
+      try {
+        const baseUrl = destino?.baseUrl || API_URL_GLOBAL;
+        if (!serverId) {
+          const healthResponse = await fetchConTimeoutAndroid(
+            `${baseUrl}/api/health`,
+            { cache: "no-store" },
+          );
+          if (!healthResponse.ok) {
+            throw new Error(`El servidor respondió HTTP ${healthResponse.status}.`);
+          }
+          serverId = (await healthResponse.json()).serverId;
+        }
+        if (manual) servidoresRechazadosRef.current.delete(serverId);
+
+        const token = await obtenerTokenEmparejado(baseUrl, serverId, {
+          signal: signal || undefined,
+          onPending: () =>
+            setEstadoSincronizacion(
+              "Se encontró la PC. Aprueba la solicitud de Examinator en esa computadora.",
+            ),
         });
+        if (!token || signal?.aborted) return;
+
+        setEstadoSincronizacion("Sincronizando con la PC…");
+        const resultado = await sincronizarDatosMoviles(baseUrl, token);
+        setConflictosSincronizacion(resultado.conflicts);
+        const practicasActualizadas = await getDatos("practicas");
+        setPracticas(
+          practicasActualizadas.map((practica) => ({
+            ...practica,
+            preguntas: prepararPreguntasPractica(practica),
+          })),
+        );
+        const fecha = new Date().toISOString();
+        localStorage.setItem("examinator_ultima_sincronizacion", fecha);
+        setUltimaSincronizacion(fecha);
+        setEstadoSincronizacion(
+          resultado.conflicts.length
+            ? `Sincronización parcial: ${resultado.conflicts.length} conflicto(s) requieren tu decisión.`
+            : `Sincronizado. ${resultado.applied} cambio(s) enviados; ${resultado.downloaded} archivo(s), incluidas ${resultado.downloadedImages} imagen(es), disponibles en el teléfono.`,
+        );
+        if (manual) {
+          setMensaje({
+            tipo: resultado.conflicts.length ? "warning" : "success",
+            texto: resultado.conflicts.length
+              ? `Sincronización lista con ${resultado.conflicts.length} conflicto(s) pendientes de resolver.`
+              : `✅ Sincronización con la PC completada. ${resultado.downloadedImages} imagen(es) disponibles en el teléfono.`,
+          });
+        }
+      } catch (error) {
+        if (error.name === "AbortError") return;
+        if (error.code === "PAIRING_REJECTED") {
+          if (serverId) servidoresRechazadosRef.current.add(serverId);
+          setEstadoSincronizacion(
+            "La PC rechazó el emparejamiento. Puedes intentarlo de nuevo con “Sincronizar ahora”.",
+          );
+          if (manual) {
+            setMensaje({ tipo: "warning", texto: error.message });
+          }
+          return;
+        }
+        if (ES_APP_ANDROID && (error instanceof TypeError || !navigator.onLine)) {
+          activarModoOfflineAndroid();
+          setModoDatosOffline(true);
+        }
+        setEstadoSincronizacion(`No se pudo sincronizar: ${error.message}`);
+        if (manual) {
+          setMensaje({
+            tipo: "error",
+            texto: `No se pudo sincronizar con la PC: ${error.message}`,
+          });
+        }
+        console.error("Error sincronizando datos móviles:", error);
+      } finally {
+        sincronizacionEnCurso.current = false;
       }
-    } catch (error) {
-      if (ES_APP_ANDROID && (error instanceof TypeError || !navigator.onLine)) {
-        activarModoOfflineAndroid();
-        setModoDatosOffline(true);
-      }
-      setEstadoSincronizacion(`No se pudo sincronizar: ${error.message}`);
-      if (manual) {
-        setMensaje({
-          tipo: "error",
-          texto: `No se pudo sincronizar con la PC: ${error.message}`,
-        });
-      }
-      console.error("Error sincronizando datos móviles:", error);
-    } finally {
-      sincronizacionEnCurso.current = false;
-    }
-  };
+    },
+    [servidorDetectado],
+  );
 
   useEffect(() => {
     if (!ES_APP_ANDROID) return undefined;
@@ -597,85 +680,137 @@ function App() {
       .catch((error) =>
         console.error("No se pudieron leer conflictos de sincronización:", error),
       );
-    if (!SERVIDOR_PC_CONFIGURADO) return undefined;
-
-    const intentarSync = () => {
-      if (document.visibilityState === "visible" && navigator.onLine) {
-        void ejecutarSincronizacionMovil(false);
-      }
-    };
-    const alDesconectar = () => {
-      activarModoOfflineAndroid();
-      setModoDatosOffline(true);
-      setEstadoSincronizacion(
-        "Sin conexión con la red; los cambios se guardan en este teléfono.",
-      );
-    };
-    const inicio = window.setTimeout(intentarSync, 1500);
-    const intervalo = window.setInterval(intentarSync, 60_000);
-    window.addEventListener("online", intentarSync);
-    window.addEventListener("offline", alDesconectar);
-    document.addEventListener("visibilitychange", intentarSync);
     return () => {
       cancelado = true;
-      window.clearTimeout(inicio);
-      window.clearInterval(intervalo);
-      window.removeEventListener("online", intentarSync);
-      window.removeEventListener("offline", alDesconectar);
-      document.removeEventListener("visibilitychange", intentarSync);
     };
   }, []);
 
   useEffect(() => {
-    const reflejarModoOffline = () => setModoDatosOffline(true);
-    window.addEventListener(
-      EVENTO_MODO_OFFLINE_ANDROID,
-      reflejarModoOffline,
-    );
-
-    if (!ES_APP_ANDROID || !SERVIDOR_PC_CONFIGURADO) {
-      return () =>
-        window.removeEventListener(
-          EVENTO_MODO_OFFLINE_ANDROID,
-          reflejarModoOffline,
+    if (ES_APP_ANDROID) return undefined;
+    let cancelado = false;
+    let errorReportado = false;
+    const cargarSolicitudes = async () => {
+      try {
+        const response = await fetch(
+          "http://127.0.0.1:8000/api/mobile-sync/pair/pending",
+          { cache: "no-store" },
         );
-    }
-
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 5000);
-    fetch(`${API_URL_GLOBAL}/api/health`, {
-      signal: controller.signal,
-      cache: "no-store",
-    })
-      .then((response) => {
         if (!response.ok) {
-          throw new Error(`El servidor respondió ${response.status}.`);
+          throw new Error(`El servidor respondió HTTP ${response.status}.`);
         }
-      })
-      .catch((error) => {
-        if (controller.signal.aborted) return;
-        activarModoOfflineAndroid();
-        setApiConnectionStatus(
-          "Servidor de PC no disponible; se usarán los datos del teléfono.",
-        );
-        setMensaje({
-          tipo: "warning",
-          texto:
-            "No se pudo conectar con la PC. Puedes crear y abrir contenido guardado en este teléfono; las funciones que necesitan el servidor quedan disponibles al reconectar.",
-        });
-        console.error("Servidor de PC no disponible:", error);
-      })
-      .finally(() => window.clearTimeout(timeout));
-
+        const data = await response.json();
+        if (!cancelado) {
+          setSolicitudesEmparejamiento(
+            Array.isArray(data.requests) ? data.requests : [],
+          );
+        }
+        errorReportado = false;
+      } catch (error) {
+        if (!cancelado && !errorReportado) {
+          console.error("No se pudieron consultar solicitudes móviles:", error);
+          errorReportado = true;
+        }
+      }
+    };
+    void cargarSolicitudes();
+    const intervalo = window.setInterval(cargarSolicitudes, 2000);
     return () => {
-      window.clearTimeout(timeout);
-      controller.abort();
-      window.removeEventListener(
-        EVENTO_MODO_OFFLINE_ANDROID,
-        reflejarModoOffline,
-      );
+      cancelado = true;
+      window.clearInterval(intervalo);
     };
   }, []);
+
+  useEffect(() => {
+    if (!ES_APP_ANDROID) return undefined;
+    let cancelado = false;
+    const listeners = [];
+    const iniciarDescubrimiento = async () => {
+      try {
+        listeners.push(
+          await DescubrimientoServidor.addListener("serverFound", (info) => {
+            if (!info?.host || !info?.port) {
+              setEstadoSincronizacion(
+                "Se encontró Examinator, pero Android no pudo leer la dirección del servidor.",
+              );
+              return;
+            }
+            const host = String(info.host);
+            const urlHost = host.includes(":") ? `[${host}]` : host;
+            const baseUrl = new URL(`http://${urlHost}:${Number(info.port)}`).origin;
+            const servidor = {
+              name: info.name || "Examinator",
+              serverId: String(info.serverId || ""),
+              host,
+              port: Number(info.port),
+              baseUrl,
+            };
+            const actual = servidorDetectadoRef.current;
+            if (actual?.serverId === servidor.serverId) return;
+            if (actual && actual.serverId !== servidor.serverId) {
+              setEstadoSincronizacion(
+                "Se encontraron varias PC con Examinator; se mantiene la primera conexión detectada.",
+              );
+              return;
+            }
+            servidorDetectadoRef.current = servidor;
+            setServidorDetectado(servidor);
+            setApiBaseUrlDraft(baseUrl);
+            setEstadoSincronizacion("Examinator encontrado. Preparando sincronización…");
+          }),
+        );
+        listeners.push(
+          await DescubrimientoServidor.addListener("serverLost", (info) => {
+            if (servidorDetectadoRef.current?.name !== info?.name) return;
+            servidorDetectadoRef.current = null;
+            setServidorDetectado(null);
+            setEstadoSincronizacion(
+              "La PC ya no está en la red. Puedes seguir usando los datos de este teléfono.",
+            );
+          }),
+        );
+        listeners.push(
+          await DescubrimientoServidor.addListener(
+            "discoveryError",
+            ({ message }) =>
+              setEstadoSincronizacion(
+                message || "No se pudo buscar Examinator en la red local.",
+              ),
+          ),
+        );
+        await DescubrimientoServidor.startDiscovery();
+      } catch (error) {
+        if (!cancelado) {
+          setEstadoSincronizacion(
+            `No se pudo buscar la PC automáticamente: ${error.message}`,
+          );
+          console.error("Error iniciando descubrimiento local:", error);
+        }
+      }
+    };
+    void iniciarDescubrimiento();
+    return () => {
+      cancelado = true;
+      for (const listener of listeners) void listener.remove();
+      void DescubrimientoServidor.stopDiscovery();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!ES_APP_ANDROID || !servidorDetectado) return undefined;
+    const controller = new AbortController();
+    const sincronizarAutomaticamente = () =>
+      ejecutarSincronizacionMovil(false, servidorDetectado, controller.signal);
+    void sincronizarAutomaticamente();
+    const intervalo = window.setInterval(
+      sincronizarAutomaticamente,
+      60_000,
+    );
+    return () => {
+      controller.abort();
+      window.clearInterval(intervalo);
+    };
+  }, [ejecutarSincronizacionMovil, servidorDetectado]);
+
   const [estadoAutoInicio, setEstadoAutoInicio] = useState({
     cargando: true,
     habilitado: false,
@@ -847,6 +982,32 @@ function App() {
     setErrorSelectorCarpetaSesion("");
     setCarpetasSelectorSesion([]);
     try {
+      if (USAR_DATOS_OFFLINE) {
+        const [categorias, carpetasLocales] = await Promise.all([
+          Promise.all(
+            ["examenes", "practicas", "flashcards", "notas"].map((tipo) =>
+              leerDatoOffline(`datos:${tipo}`, []),
+            ),
+          ),
+          leerDatoOffline("carpetas:locales", []),
+        ]);
+        const itemsConCarpeta = categorias
+          .flatMap((categoria) => (Array.isArray(categoria) ? categoria : []))
+          .map((item) => ({
+            ruta: obtenerRutaCarpetaItemRepaso(item),
+          }))
+          .filter((item) => item.ruta);
+        setRutaSelectorCarpetaSesion(ruta);
+        setCarpetasSelectorSesion(
+          listarSubcarpetasOffline(
+            itemsConCarpeta,
+            ruta,
+            Array.isArray(carpetasLocales) ? carpetasLocales : [],
+          ),
+        );
+        return;
+      }
+
       const response = await fetch(
         `${API_URL}/api/carpetas?ruta=${encodeURIComponent(ruta)}`,
       );
@@ -916,6 +1077,10 @@ function App() {
 
   const [preguntasExamen, setPreguntasExamen] = useState([]);
   const [respuestasUsuario, setRespuestasUsuario] = useState({});
+  const [calificacionesMCQ, setCalificacionesMCQ] = useState({});
+  const [calificacionesCloze, setCalificacionesCloze] = useState({});
+  const [calificacionesVerdaderoFalso, setCalificacionesVerdaderoFalso] =
+    useState({});
   const [imagenesLocales, setImagenesLocales] = useState({}); // {preguntaIndex: base64String} para picture_description
   const [preguntasComprendidas, setPreguntasComprendidas] = useState({}); // {practicaId: {preguntaIndex: true}}
   const [resultadoExamen, setResultadoExamen] = useState(null);
@@ -6998,6 +7163,7 @@ function App() {
                   preguntaOriginal?.respuesta_usuario_inicial ||
                   preguntaOriginal?.respuesta_usuario ||
                   null,
+                historial_respuestas: historial,
                 historial_correcciones_latex:
                   resultado.historial_correcciones_latex ||
                   preguntaOriginal?.historial_correcciones_latex ||
@@ -9491,71 +9657,13 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
           `🤖 Tipo evaluado por IA (${errorActual.tipo}), omitiendo comparación MCQ`,
         );
       } else if (esCloze) {
-        // 🔥 LÓGICA ESPECIAL PARA CLOZE EN CORRIGIENDO ERRORES
-        // Obtener respuestas correctas como array
-        let respuestasCorrectasArray = [];
-        if (
-          errorActual.metadata?.answers &&
-          Array.isArray(errorActual.metadata.answers)
-        ) {
-          respuestasCorrectasArray = errorActual.metadata.answers;
-        } else if (
-          Array.isArray(errorActual.respuestas_correctas) &&
-          errorActual.respuestas_correctas.length > 0
-        ) {
-          if (
-            errorActual.respuestas_correctas.length === 1 &&
-            typeof errorActual.respuestas_correctas[0] === "string"
-          ) {
-            const primeraRespuesta = errorActual.respuestas_correctas[0];
-            if (
-              primeraRespuesta.includes(",") ||
-              primeraRespuesta.includes("|||")
-            ) {
-              respuestasCorrectasArray = primeraRespuesta
-                .split(/[,|]{1,3}/)
-                .map((r) => r.trim());
-            } else {
-              respuestasCorrectasArray = errorActual.respuestas_correctas;
-            }
-          } else {
-            respuestasCorrectasArray = errorActual.respuestas_correctas;
-          }
-        } else if (errorActual.respuesta_correcta) {
-          const rc = errorActual.respuesta_correcta;
-          if (rc.includes("|||")) {
-            respuestasCorrectasArray = rc.split("|||").map((r) => r.trim());
-          } else if (rc.includes(",")) {
-            respuestasCorrectasArray = rc.split(",").map((r) => r.trim());
-          } else {
-            respuestasCorrectasArray = [rc];
-          }
-        }
-
-        // Separar respuestas del usuario
-        const respuestasUsuario = respuestaErrorSeleccionada
-          .split("|||")
-          .map((r) => r.trim().toLowerCase());
-
-        // Comparar cada hueco
-        let huecosCorrectos = 0;
-        const totalHuecos = Math.max(
-          respuestasUsuario.length,
-          respuestasCorrectasArray.length,
+        const resultadoCloze = evaluarCloze(
+          errorActual,
+          respuestaErrorSeleccionada,
         );
-        for (let i = 0; i < totalHuecos; i++) {
-          if (
-            (respuestasUsuario[i] || "").toLowerCase() ===
-            (respuestasCorrectasArray[i] || "").toLowerCase()
-          ) {
-            huecosCorrectos++;
-          }
-        }
-
-        // 🔥 CAMBIO: Es correcta SOLO si TODOS los huecos están bien
-        esCorrecta = huecosCorrectos === totalHuecos;
+        esCorrecta = resultadoCloze?.correcta === true;
         console.log(
-          `🔍 Cloze error: ${huecosCorrectos}/${totalHuecos} huecos correctos → ${esCorrecta ? "✅" : "❌"}`,
+          `🔍 Cloze error: ${resultadoCloze?.correctas || 0}/${resultadoCloze?.total || 0} huecos correctos → ${esCorrecta ? "✅" : "❌"}`,
         );
       } else if (esVerdaderoFalso) {
         // V/F: normalizar y comparar
@@ -9849,7 +9957,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       const respuestaUsuarioActual =
         respuestaErrorSeleccionada ||
         respuestaTextual ||
-        respuestasClozeError?.join(", ") ||
+        respuestasClozeError?.join("|||") ||
         "";
 
       // Calcular días para próxima revisión
@@ -10218,71 +10326,13 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
           `🤖 Tipo evaluado por IA en aciertos (${aciertoActual.tipo}), omitiendo comparación MCQ`,
         );
       } else if (esCloze) {
-        // 🔥 LÓGICA ESPECIAL PARA CLOZE EN REPASO DE ACIERTOS
-        // Obtener respuestas correctas como array
-        let respuestasCorrectasArray = [];
-        if (
-          aciertoActual.metadata?.answers &&
-          Array.isArray(aciertoActual.metadata.answers)
-        ) {
-          respuestasCorrectasArray = aciertoActual.metadata.answers;
-        } else if (
-          Array.isArray(aciertoActual.respuestas_correctas) &&
-          aciertoActual.respuestas_correctas.length > 0
-        ) {
-          if (
-            aciertoActual.respuestas_correctas.length === 1 &&
-            typeof aciertoActual.respuestas_correctas[0] === "string"
-          ) {
-            const primeraRespuesta = aciertoActual.respuestas_correctas[0];
-            if (
-              primeraRespuesta.includes(",") ||
-              primeraRespuesta.includes("|||")
-            ) {
-              respuestasCorrectasArray = primeraRespuesta
-                .split(/[,|]{1,3}/)
-                .map((r) => r.trim());
-            } else {
-              respuestasCorrectasArray = aciertoActual.respuestas_correctas;
-            }
-          } else {
-            respuestasCorrectasArray = aciertoActual.respuestas_correctas;
-          }
-        } else if (aciertoActual.respuesta_correcta) {
-          const rc = aciertoActual.respuesta_correcta;
-          if (rc.includes("|||")) {
-            respuestasCorrectasArray = rc.split("|||").map((r) => r.trim());
-          } else if (rc.includes(",")) {
-            respuestasCorrectasArray = rc.split(",").map((r) => r.trim());
-          } else {
-            respuestasCorrectasArray = [rc];
-          }
-        }
-
-        // Separar respuestas del usuario
-        const respuestasUsuario = respuestaAciertoSeleccionada
-          .split("|||")
-          .map((r) => r.trim().toLowerCase());
-
-        // Comparar cada hueco
-        let huecosCorrectos = 0;
-        const totalHuecos = Math.max(
-          respuestasUsuario.length,
-          respuestasCorrectasArray.length,
+        const resultadoCloze = evaluarCloze(
+          aciertoActual,
+          respuestaAciertoSeleccionada,
         );
-        for (let i = 0; i < totalHuecos; i++) {
-          if (
-            (respuestasUsuario[i] || "").toLowerCase() ===
-            (respuestasCorrectasArray[i] || "").toLowerCase()
-          ) {
-            huecosCorrectos++;
-          }
-        }
-
-        // 🔥 CAMBIO: Es correcta SOLO si TODOS los huecos están bien
-        esCorrecta = huecosCorrectos === totalHuecos;
+        esCorrecta = resultadoCloze?.correcta === true;
         console.log(
-          `🔍 Cloze acierto: ${huecosCorrectos}/${totalHuecos} huecos correctos → ${esCorrecta ? "✅" : "❌"}`,
+          `🔍 Cloze acierto: ${resultadoCloze?.correctas || 0}/${resultadoCloze?.total || 0} huecos correctos → ${esCorrecta ? "✅" : "❌"}`,
         );
       } else if (esVerdaderoFalso) {
         const correctaEsVerdadero = ["verdadero", "v", "true"].includes(
@@ -10562,7 +10612,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       const respuestaUsuarioAcierto =
         respuestaAciertoSeleccionada ||
         respuestaTextualAcierto ||
-        respuestasClozeAcierto?.join(", ") ||
+        respuestasClozeAcierto?.join("|||") ||
         "";
       const entradaHistorialAcierto = {
         fecha: ahora.toISOString(),
@@ -12082,6 +12132,8 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     titulo,
     pregunta,
     solucion,
+    respuesta = "",
+    evaluacion = null,
   }) => {
     const carpeta = [rutaActual, carpetaPractica, rutaPracticasActual].find(
       (ruta) => typeof ruta === "string" && ruta.trim(),
@@ -12093,37 +12145,122 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     }
 
     const id = `pregunta_latex_${Date.now()}`;
+    const fechaActual = new Date();
+    const fechaRevision = new Date(fechaActual);
+    fechaRevision.setDate(fechaRevision.getDate() + 1);
+    const respuestaNormalizada = respuesta.trim();
+    const puntuacion = Number(
+      evaluacion?.puntuacion ?? evaluacion?.puntos ?? Number.NaN,
+    );
+    const puntosMaximos = Number(
+      evaluacion?.maximo ?? evaluacion?.puntos_maximos ?? 100,
+    );
+    const tieneEvaluacion =
+      Number.isFinite(puntuacion) &&
+      Number.isFinite(puntosMaximos) &&
+      puntosMaximos > 0;
+    const erroresEvaluacion = Array.isArray(evaluacion?.errores)
+      ? evaluacion.errores
+      : [];
+    const correcto =
+      typeof evaluacion?.correcto === "boolean"
+        ? evaluacion.correcto
+        : typeof evaluacion?.correcta === "boolean"
+          ? evaluacion.correcta
+          : tieneEvaluacion &&
+            puntuacion >= puntosMaximos &&
+            erroresEvaluacion.length === 0;
+    const resultadoEjercicio = tieneEvaluacion
+      ? {
+          ...evaluacion,
+          id: `${id}_1`,
+          tipo: "short_answer",
+          pregunta,
+          pregunta_latex: pregunta,
+          respuesta_usuario: respuestaNormalizada,
+          respuesta_usuario_inicial: respuestaNormalizada,
+          respuesta_correcta: solucion,
+          respuesta_esperada: solucion,
+          puntos: puntuacion,
+          puntos_maximos: puntosMaximos,
+          correcto,
+          esCorrecta: correcto,
+          estado_error: correcto ? undefined : "nuevo",
+          proximaRevision: correcto ? fechaRevision.toISOString() : undefined,
+          historial_respuestas: [
+            {
+              fecha: fechaActual.toISOString(),
+              respuesta: respuestaNormalizada,
+              correcto,
+              puntos: puntuacion,
+              puntos_maximos: puntosMaximos,
+            },
+          ],
+          metadata: { materia, latex: true },
+        }
+      : null;
+    const preguntaGuardada = {
+      id: `${id}_1`,
+      tipo: "short_answer",
+      pregunta,
+      pregunta_latex: pregunta,
+      respuesta_correcta: solucion,
+      respuesta_esperada: solucion,
+      respuesta_esperada_latex: solucion,
+      explicacion: `Ejercicio propio de ${materia}.`,
+      puntos: 100,
+      metadata: {
+        materia,
+        latex: true,
+        pregunta_latex: pregunta,
+        respuesta_esperada_latex: solucion,
+      },
+      ...(resultadoEjercicio
+        ? {
+            respuesta_usuario: respuestaNormalizada,
+            correcto,
+            historial_respuestas: resultadoEjercicio.historial_respuestas,
+          }
+        : {}),
+    };
     const practica = {
       id,
       titulo,
       tipo: "short_answer",
       es_practica: true,
-      completada: false,
-      fecha: new Date().toISOString(),
+      latex: true,
+      completada: Boolean(resultadoEjercicio),
+      estado: resultadoEjercicio ? "completada" : "pendiente",
+      fecha: fechaActual.toISOString(),
+      fecha_completada: resultadoEjercicio
+        ? fechaActual.toISOString()
+        : undefined,
       carpeta,
       carpeta_ruta: carpeta,
       carpeta_nombre: carpeta.split(/[\\/]/).filter(Boolean).at(-1) || carpeta,
       ruta: carpeta,
-      preguntas: [
-        {
-          id: `${id}_1`,
-          tipo: "short_answer",
-          pregunta,
-          respuesta_correcta: solucion,
-          respuesta_esperada: solucion,
-          explicacion: `Ejercicio propio de ${materia}.`,
-          puntos: 100,
-          metadata: { materia, latex: true },
-        },
-      ],
-      respuestas: {},
+      preguntas: [preguntaGuardada],
+      respuestas: respuestaNormalizada ? { 0: respuestaNormalizada } : {},
+      ...(resultadoEjercicio
+        ? {
+            resultado: {
+              puntos_obtenidos: puntuacion,
+              puntos_totales: puntosMaximos,
+              porcentaje: (puntuacion / puntosMaximos) * 100,
+              resultados: [resultadoEjercicio],
+            },
+          }
+        : {}),
       metadata: { materia, latex: true },
     };
 
-    await guardarPracticaEnCarpeta(practica);
-    setPracticas((actuales) => [
+    const practicaGuardada = await guardarPracticaIndividualNueva(
       practica,
-      ...actuales.filter((item) => item.id !== practica.id),
+      carpeta,
+    );
+    setPracticas((actuales) => [
+      practicaGuardada,
+      ...actuales.filter((item) => item.id !== practicaGuardada.id),
     ]);
     setMensaje({
       tipo: "success",
@@ -18110,12 +18247,204 @@ JSON:`;
       [indice]: respuesta,
     };
     setRespuestasUsuario(nuevasRespuestas);
+    setCalificacionesMCQ((actuales) => {
+      const actualizadas = { ...actuales };
+      delete actualizadas[indice];
+      return actualizadas;
+    });
+    setCalificacionesCloze((actuales) => {
+      const actualizadas = { ...actuales };
+      delete actualizadas[indice];
+      return actualizadas;
+    });
+    setCalificacionesVerdaderoFalso((actuales) => {
+      const actualizadas = { ...actuales };
+      delete actualizadas[indice];
+      return actualizadas;
+    });
 
-    // Guardar automáticamente en archivo local (mediante servidor)
-    if (examenActivo && preguntasExamen.length > 0) {
+    if (esPractica && examenActivo?.id) {
+      try {
+        guardarProgresoPractica(
+          globalThis.localStorage,
+          examenActivo.id,
+          nuevasRespuestas,
+        );
+        setExamenActivo((actual) =>
+          actual && typeof actual === "object"
+            ? { ...actual, respuestas: nuevasRespuestas }
+            : actual,
+        );
+      } catch (error) {
+        console.error("No se pudo guardar el progreso local de la práctica:", error);
+        setMensaje({
+          tipo: "error",
+          texto: `No se guardó el progreso de la práctica: ${error.message}`,
+        });
+      }
+    } else if (examenActivo && preguntasExamen.length > 0) {
       guardarExamenLocal(nuevasRespuestas);
     }
   };
+
+  useEffect(() => {
+    if (!esPractica || !examenActivo || typeof examenActivo !== "object") {
+      return;
+    }
+
+    try {
+      const respuestasGuardadas = leerProgresoPractica(
+        globalThis.localStorage,
+        examenActivo.id,
+      );
+      if (Object.keys(respuestasGuardadas).length > 0) {
+        setRespuestasUsuario({
+          ...(examenActivo.respuestas || {}),
+          ...respuestasGuardadas,
+        });
+      }
+    } catch (error) {
+      console.error("No se pudo recuperar el progreso local de la práctica:", error);
+      setMensaje({
+        tipo: "error",
+        texto: `No se pudo recuperar el progreso guardado: ${error.message}`,
+      });
+    }
+  }, [esPractica, examenActivo?.id]);
+
+  const obtenerCalificacionMCQActual = (indice, pregunta) => {
+    const calificacion = calificacionesMCQ[indice];
+    const idPregunta = String(pregunta.id ?? pregunta.pregunta ?? indice);
+    if (
+      !calificacion ||
+      calificacion.idPregunta !== idPregunta ||
+      calificacion.respuestaUsuario !== respuestasUsuario[indice]
+    ) {
+      return null;
+    }
+    return calificacion;
+  };
+
+  const calificarPreguntaMCQ = (indice) => {
+    const pregunta = preguntasExamen[indice];
+    const respuestaUsuario = respuestasUsuario[indice];
+    const evaluacion = calificarRespuestaMCQ(pregunta, respuestaUsuario);
+
+    if (!respuestaUsuario) {
+      setMensaje({
+        tipo: "warning",
+        texto: "Selecciona una opción antes de calificar la pregunta.",
+      });
+      return;
+    }
+
+    if (!evaluacion) {
+      setMensaje({
+        tipo: "error",
+        texto: "No se pudo calificar: revisa las opciones y respuesta_correcta del JSON.",
+      });
+      return;
+    }
+
+    const puntosMaximos =
+      Number(pregunta.puntos) > 0 ? Number(pregunta.puntos) : null;
+    setCalificacionesMCQ((actuales) => ({
+      ...actuales,
+      [indice]: {
+        idPregunta: String(pregunta.id ?? pregunta.pregunta ?? indice),
+        respuestaUsuario,
+        ...evaluacion,
+        puntosMaximos,
+      },
+    }));
+  };
+
+  const obtenerCalificacionClozeActual = (indice, pregunta) => {
+    const calificacion = calificacionesCloze[indice];
+    const idPregunta = `${examenActivo?.id || "sesion"}:${pregunta.id ?? pregunta.pregunta ?? indice}`;
+    if (
+      !calificacion ||
+      calificacion.idPregunta !== idPregunta ||
+      calificacion.respuestaUsuario !== respuestasUsuario[indice]
+    ) {
+      return null;
+    }
+    return calificacion;
+  };
+
+  const calificarPreguntaCloze = (indice, respuestaUsuario) => {
+    const pregunta = preguntasExamen[indice];
+    const resultado = evaluarCloze(pregunta, respuestaUsuario);
+    if (!resultado) {
+      setMensaje({
+        tipo: "error",
+        texto:
+          "No se pudo autocorregir: esta pregunta no tiene una clave de respuestas válida en metadata.answers o respuestas_correctas.",
+      });
+      return;
+    }
+
+    const idPregunta = `${examenActivo?.id || "sesion"}:${pregunta.id ?? pregunta.pregunta ?? indice}`;
+    setCalificacionesCloze((actuales) => ({
+      ...actuales,
+      [indice]: { idPregunta, respuestaUsuario, resultado },
+    }));
+    setMensaje({
+      tipo: resultado.correcta ? "success" : "info",
+      texto: resultado.correcta
+        ? `✅ Cloze correcto: ${resultado.correctas}/${resultado.total} huecos (${resultado.puntos}/${resultado.puntosMaximos} puntos).`
+        : `📊 Cloze calificado: ${resultado.correctas}/${resultado.total} huecos correctos (${resultado.puntos}/${resultado.puntosMaximos} puntos).`,
+    });
+  };
+
+  const obtenerCalificacionVerdaderoFalsoActual = (indice, pregunta) => {
+    const calificacion = calificacionesVerdaderoFalso[indice];
+    const idPregunta = `${examenActivo?.id || "sesion"}:${pregunta.id ?? pregunta.pregunta ?? indice}`;
+    if (
+      !calificacion ||
+      calificacion.idPregunta !== idPregunta ||
+      calificacion.respuestaUsuario !== respuestasUsuario[indice]
+    ) {
+      return null;
+    }
+    return calificacion;
+  };
+
+  const calificarPreguntaVerdaderoFalso = (indice, respuestaUsuario) => {
+    const pregunta = preguntasExamen[indice];
+    const resultado = evaluarVerdaderoFalso(pregunta, respuestaUsuario);
+    if (!resultado) {
+      setMensaje({
+        tipo: "error",
+        texto:
+          "No se pudo autocorregir: esta pregunta no incluye una respuesta_correcta válida.",
+      });
+      return;
+    }
+
+    const idPregunta = `${examenActivo?.id || "sesion"}:${pregunta.id ?? pregunta.pregunta ?? indice}`;
+    setCalificacionesVerdaderoFalso((actuales) => ({
+      ...actuales,
+      [indice]: { idPregunta, respuestaUsuario, resultado },
+    }));
+    setMensaje({
+      tipo: resultado.correcta ? "success" : "info",
+      texto: resultado.correcta
+        ? `✅ Correcta: ${resultado.puntos}/${resultado.puntosMaximos} puntos.`
+        : `❌ Incorrecta: 0/${resultado.puntosMaximos} puntos. Respuesta correcta: ${resultado.respuestaCorrecta}.`,
+    });
+  };
+
+  const todasPreguntasMCQAutoCalificables = () =>
+    preguntasExamen.length > 0 &&
+    preguntasExamen.every(
+      (pregunta) =>
+        ["mcq", "multiple"].includes(pregunta.tipo) &&
+        obtenerIndiceOpcionMCQ(
+          pregunta.respuesta_correcta,
+          pregunta.opciones,
+        ) >= 0,
+    );
 
   // Marcar pregunta como comprendida
   const marcarPreguntaComprendida = async (indicePregunta) => {
@@ -18181,6 +18510,15 @@ JSON:`;
     }
 
     try {
+      if (ES_APP_ANDROID) {
+        await guardarDatoOffline(CLAVE_EXAMEN_TEMPORAL_ANDROID, {
+          preguntas: preguntasExamen,
+          respuestas,
+          carpeta: carpetaExamen,
+        });
+        return;
+      }
+
       await fetch(`${API_URL}/api/examenes/guardar-temporal`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -18200,8 +18538,17 @@ JSON:`;
   // Cargar examen desde archivo local
   const cargarExamenLocal = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/examenes/cargar-temporal`);
-      const data = await response.json();
+      let data;
+      if (ES_APP_ANDROID) {
+        const examen = await leerDatoOffline(
+          CLAVE_EXAMEN_TEMPORAL_ANDROID,
+          null,
+        );
+        data = { success: Boolean(examen), examen };
+      } else {
+        const response = await fetch(`${API_URL}/api/examenes/cargar-temporal`);
+        data = await response.json();
+      }
 
       if (
         data.success &&
@@ -18250,6 +18597,11 @@ JSON:`;
   // Limpiar examen local
   const limpiarExamenLocal = async () => {
     try {
+      if (ES_APP_ANDROID) {
+        await guardarDatoOffline(CLAVE_EXAMEN_TEMPORAL_ANDROID, null);
+        return;
+      }
+
       await fetch(`${API_URL}/api/examenes/limpiar-temporal`, {
         method: "DELETE",
       });
@@ -18742,6 +19094,10 @@ JSON:`;
               imagenesLocales,
             );
             console.log("✅ Práctica guardada exitosamente");
+            limpiarProgresoPractica(
+              globalThis.localStorage,
+              practicas[practicaIndex].id,
+            );
           } catch (errorGuardar) {
             console.error(
               "❌ Error en guardarPracticaEnCarpeta:",
@@ -19173,6 +19529,7 @@ JSON:`;
           (archivoProgreso ? null : practicaBase.archivo || null),
       };
       await guardarPracticaEnCarpeta(practicaPausada);
+      limpiarProgresoPractica(globalThis.localStorage, id);
       setPracticas((actuales) => [
         practicaPausada,
         ...actuales.filter(
@@ -19254,6 +19611,12 @@ JSON:`;
         );
       }
       if (data.success) {
+        if (esPractica && examenActivo?.id) {
+          limpiarProgresoPractica(
+            globalThis.localStorage,
+            examenActivo.id,
+          );
+        }
         limpiarExamenLocal(); // Limpiar guardado local
 
         // Si es práctica, recargar prácticas ANTES de cerrar (cerrarExamen resetea esPractica)
@@ -19351,6 +19714,18 @@ JSON:`;
   // Reintentar examen completado
   const reintentarExamen = (examen) => {
     console.log("🔄 Reintentando examen:", examen);
+    if (examen.es_practica && examen.id) {
+      try {
+        limpiarProgresoPractica(globalThis.localStorage, examen.id);
+      } catch (error) {
+        console.error("No se pudo limpiar el progreso anterior:", error);
+        setMensaje({
+          tipo: "error",
+          texto: `No se pudo reiniciar el progreso guardado: ${error.message}`,
+        });
+        return;
+      }
+    }
 
     // Verificar que el examen tenga preguntas originales O resultados
     const tienePreguntas =
@@ -29895,6 +30270,114 @@ Generate an educational reading passage about this topic that would be suitable 
 
   return (
     <div className="app-container">
+      {!ES_APP_ANDROID &&
+        solicitudesEmparejamiento.map((solicitud) => (
+          <div
+            key={solicitud.id}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby={`titulo-emparejamiento-${solicitud.id}`}
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 10000,
+              display: "grid",
+              placeItems: "center",
+              padding: "1rem",
+              background: "rgba(2, 6, 23, 0.72)",
+            }}
+          >
+            <section
+              style={{
+                width: "min(100%, 28rem)",
+                padding: "1.5rem",
+                borderRadius: "1rem",
+                background: "var(--bg-secondary, #111827)",
+                color: "var(--text-primary, #f8fafc)",
+                boxShadow: "0 1.5rem 4rem rgba(0, 0, 0, 0.4)",
+              }}
+            >
+              <h2 id={`titulo-emparejamiento-${solicitud.id}`}>
+                Permitir sincronización con el teléfono
+              </h2>
+              <p>
+                {solicitud.deviceName} encontró este servidor en tu red y
+                solicita permiso para sincronizar los datos.
+              </p>
+              <div className="api-connection-actions">
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={solicitudEmparejamientoActiva === solicitud.id}
+                  onClick={async () => {
+                    setSolicitudEmparejamientoActiva(solicitud.id);
+                    try {
+                      const response = await fetch(
+                        `http://127.0.0.1:8000/api/mobile-sync/pair/pending/${encodeURIComponent(solicitud.id)}/approve`,
+                        { method: "POST" },
+                      );
+                      if (!response.ok) {
+                        throw new Error(
+                          `El servidor respondió HTTP ${response.status}.`,
+                        );
+                      }
+                      setSolicitudesEmparejamiento((actuales) =>
+                        actuales.filter((item) => item.id !== solicitud.id),
+                      );
+                      setMensaje({
+                        tipo: "success",
+                        texto: "Teléfono autorizado. La sincronización será automática en adelante.",
+                      });
+                    } catch (error) {
+                      console.error("No se pudo autorizar el teléfono:", error);
+                      setMensaje({
+                        tipo: "error",
+                        texto: `No se pudo autorizar el teléfono: ${error.message}`,
+                      });
+                    } finally {
+                      setSolicitudEmparejamientoActiva("");
+                    }
+                  }}
+                >
+                  Permitir
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={solicitudEmparejamientoActiva === solicitud.id}
+                  onClick={async () => {
+                    setSolicitudEmparejamientoActiva(solicitud.id);
+                    try {
+                      const response = await fetch(
+                        `http://127.0.0.1:8000/api/mobile-sync/pair/pending/${encodeURIComponent(solicitud.id)}/reject`,
+                        { method: "POST" },
+                      );
+                      if (!response.ok) {
+                        throw new Error(
+                          `El servidor respondió HTTP ${response.status}.`,
+                        );
+                      }
+                      setSolicitudesEmparejamiento((actuales) =>
+                        actuales.filter((item) => item.id !== solicitud.id),
+                      );
+                    } catch (error) {
+                      console.error("No se pudo rechazar el teléfono:", error);
+                      setMensaje({
+                        tipo: "error",
+                        texto: `No se pudo rechazar la solicitud: ${error.message}`,
+                      });
+                    } finally {
+                      setSolicitudEmparejamientoActiva("");
+                    }
+                  }}
+                >
+                  Rechazar
+                </button>
+              </div>
+            </section>
+          </div>
+        ))}
+
       {/* Botón menú móvil */}
       <button
         className="mobile-menu-btn"
@@ -30278,6 +30761,18 @@ Generate an educational reading passage about this topic that would be suitable 
           <div className={`mensaje ${mensaje.tipo}`}>
             {mensaje.texto}
             <button onClick={() => setMensaje(null)}>✕</button>
+          </div>
+        )}
+        {ES_APP_ANDROID && selectedMenu !== "configuracion" && (
+          <div className="sync-status-banner" role="status" aria-live="polite">
+            <span>🔄 {estadoSincronizacion}</span>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => setSelectedMenu("configuracion")}
+            >
+              Ver conexión
+            </button>
           </div>
         )}
 
@@ -31299,8 +31794,9 @@ Generate an educational reading passage about this topic that would be suitable 
                                 erroresActuales[indiceErrorActual]
                                   ?.estado_error || "nuevo";
                               const vecesFallada =
-                                erroresActuales[indiceErrorActual]
-                                  ?.veces_fallada || 0;
+                                obtenerResumenFallosRepaso(
+                                  erroresActuales[indiceErrorActual],
+                                ).cantidad;
                               const iconos = {
                                 nuevo: "🆕",
                                 fallo: "⚠️",
@@ -31381,30 +31877,50 @@ Generate an educational reading passage about this topic that would be suitable 
                                 Pregunta {indiceErrorActual + 1}
                               </span>
                             </div>
-                            <h3 className="question-text">
-                              {erroresActuales[indiceErrorActual]?.pregunta}
-                            </h3>
-                            <CorreccionLatexRepaso
-                              key={`${erroresActuales[indiceErrorActual]?.examen_id}:${erroresActuales[indiceErrorActual]?.id}:${erroresActuales[indiceErrorActual]?.indice_original}:${erroresActuales[indiceErrorActual]?.subindice}`}
-                              item={erroresActuales[indiceErrorActual]}
-                              contexto="corrigiendo_errores"
-                              onSaveEvaluation={guardarIntentoCorreccionLatex}
-                              onEvaluation={(respuesta, evaluacion) => {
-                                setRespuestaErrorSeleccionada(respuesta);
-                                setRespuestaTextual(respuesta);
-                                setRespuestaError(respuesta);
-                                setFeedbackIA({
-                                  feedback: evaluacion.feedback,
-                                  puntaje:
-                                    (evaluacion.puntos /
-                                      evaluacion.puntos_maximos) *
-                                    100,
-                                  esSuficiente: evaluacion.correcto,
-                                });
-                                setJsonCalificacionIA(evaluacion);
-                                setErrorYaRespondido(true);
-                              }}
+                            <EjercicioTimer
+                              key={`error-${erroresActuales[indiceErrorActual]?.examen_id}:${erroresActuales[indiceErrorActual]?.id}:${erroresActuales[indiceErrorActual]?.indice_original}:${erroresActuales[indiceErrorActual]?.subindice}:${indiceErrorActual}:${erroresActuales[indiceErrorActual]?.pregunta}`}
+                              contador={`Pregunta ${indiceErrorActual + 1} de ${erroresActuales.length}`}
+                              variante="error"
                             />
+                            <h3 className="question-text">
+                              {ejercicioRequiereCorreccionLatex(
+                                erroresActuales[indiceErrorActual],
+                              )
+                                ? renderMixedContent(
+                                    erroresActuales[indiceErrorActual]
+                                      ?.pregunta,
+                                  )
+                                : erroresActuales[indiceErrorActual]
+                                    ?.pregunta}
+                            </h3>
+                            <HistorialFallosRepaso
+                              item={erroresActuales[indiceErrorActual]}
+                            />
+                            {ejercicioRequiereCorreccionLatex(
+                              erroresActuales[indiceErrorActual],
+                            ) && (
+                              <CorreccionLatexRepaso
+                                key={`${erroresActuales[indiceErrorActual]?.examen_id}:${erroresActuales[indiceErrorActual]?.id}:${erroresActuales[indiceErrorActual]?.indice_original}:${erroresActuales[indiceErrorActual]?.subindice}`}
+                                item={erroresActuales[indiceErrorActual]}
+                                contexto="corrigiendo_errores"
+                                onSaveEvaluation={guardarIntentoCorreccionLatex}
+                                onEvaluation={(respuesta, evaluacion) => {
+                                  setRespuestaErrorSeleccionada(respuesta);
+                                  setRespuestaTextual(respuesta);
+                                  setRespuestaError(respuesta);
+                                  setFeedbackIA({
+                                    feedback: evaluacion.feedback,
+                                    puntaje:
+                                      (evaluacion.puntos /
+                                        evaluacion.puntos_maximos) *
+                                      100,
+                                    esSuficiente: evaluacion.correcto,
+                                  });
+                                  setJsonCalificacionIA(evaluacion);
+                                  setErrorYaRespondido(true);
+                                }}
+                              />
+                            )}
 
                             {/* 🔥 MOSTRAR PALABRAS CLAVE para sentence_builder_libre_item */}
                             {erroresActuales[indiceErrorActual]?.tipo ===
@@ -34496,6 +35012,12 @@ Generate an educational reading passage about this topic that would be suitable 
                                 /___\([^)]+\)___|___\([^)]+\)___|___\(\d+\)___|___|\{[^}]*\}/,
                               );
                               const numHuecos = partes.length - 1;
+                              const evaluacionClozeError = evaluarCloze(
+                                errorActual,
+                                respuestasClozeError,
+                              );
+                              const diagnosticoClozeError =
+                                diagnosticarClaveCloze(errorActual);
 
                               return (
                                 <div className="error-cloze-container">
@@ -34582,64 +35104,20 @@ Generate an educational reading passage about this topic that would be suitable 
                                           (errorYaRespondido ? (
                                             // Mostrar resultado
                                             <span
-                                              style={{
-                                                display: "inline-block",
-                                                padding: "4px 12px",
-                                                margin: "0 4px",
-                                                borderRadius: "6px",
-                                                fontWeight: "600",
-                                                background:
-                                                  (
-                                                    respuestasClozeError[i] ||
-                                                    ""
-                                                  )
-                                                    .trim()
-                                                    .toLowerCase() ===
-                                                  (respuestasCorrectas[i] || "")
-                                                    .trim()
-                                                    .toLowerCase()
-                                                    ? "rgba(34, 197, 94, 0.3)"
-                                                    : "rgba(239, 68, 68, 0.3)",
-                                                border:
-                                                  (
-                                                    respuestasClozeError[i] ||
-                                                    ""
-                                                  )
-                                                    .trim()
-                                                    .toLowerCase() ===
-                                                  (respuestasCorrectas[i] || "")
-                                                    .trim()
-                                                    .toLowerCase()
-                                                    ? "1px solid rgba(34, 197, 94, 0.5)"
-                                                    : "1px solid rgba(239, 68, 68, 0.5)",
-                                                color:
-                                                  (
-                                                    respuestasClozeError[i] ||
-                                                    ""
-                                                  )
-                                                    .trim()
-                                                    .toLowerCase() ===
-                                                  (respuestasCorrectas[i] || "")
-                                                    .trim()
-                                                    .toLowerCase()
-                                                    ? "#22c55e"
-                                                    : "#ef4444",
-                                              }}
+                                              className={`cloze-review-hueco ${evaluacionClozeError ? (evaluacionClozeError.porHueco[i]?.correcta ? "correcto" : "incorrecto") : "sin-calificar"}`}
                                             >
-                                              {respuestasClozeError[i] || "___"}
-                                              {(respuestasClozeError[i] || "")
-                                                .trim()
-                                                .toLowerCase() !==
-                                                (respuestasCorrectas[i] || "")
-                                                  .trim()
-                                                  .toLowerCase() && (
-                                                <span
-                                                  style={{
-                                                    marginLeft: "8px",
-                                                    color: "#22c55e",
-                                                  }}
-                                                >
-                                                  → {respuestasCorrectas[i]}
+                                              {respuestasClozeError[i] || "(vacío)"}
+                                              {evaluacionClozeError &&
+                                                !evaluacionClozeError.porHueco[
+                                                  i
+                                                ]?.correcta && (
+                                                <span className="cloze-review-esperada">
+                                                  →{" "}
+                                                  {evaluacionClozeError.porHueco[
+                                                    i
+                                                  ]?.respuestasAceptadas.join(
+                                                    " / ",
+                                                  ) || respuestasCorrectas[i]}
                                                 </span>
                                               )}
                                             </span>
@@ -34688,6 +35166,18 @@ Generate an educational reading passage about this topic that would be suitable 
                                       </React.Fragment>
                                     ))}
                                   </div>
+                                  {diagnosticoClozeError.cantidadIncompatible && (
+                                    <p className="cloze-calificacion-aviso">
+                                      No se pueden colorear estas respuestas:
+                                      el ejercicio tiene{" "}
+                                      {diagnosticoClozeError.totalHuecos}{" "}
+                                      espacios y la clave contiene{" "}
+                                      {diagnosticoClozeError.totalRespuestasEsperadas}{" "}
+                                      respuestas. Se conserva el orden escrito,
+                                      pero la clave de esta pregunta debe
+                                      corregirse.
+                                    </p>
+                                  )}
 
                                   {errorActual?.metadata?.hint && (
                                     <p
@@ -44246,91 +44736,31 @@ Devuelve SOLO este JSON:
                               let totalHuecos = 0;
 
                               if (esCloze && respuestaErrorSeleccionada) {
-                                // 🔥 LÓGICA ESPECIAL PARA CLOZE CON CRÉDITO PARCIAL
-                                // Obtener respuestas correctas como array
-                                let respuestasCorrectasArray = [];
-                                if (
-                                  Array.isArray(
-                                    errorActual?.respuestas_correctas,
-                                  ) &&
-                                  errorActual.respuestas_correctas.length > 0
-                                ) {
-                                  if (
-                                    errorActual.respuestas_correctas.length ===
-                                      1 &&
-                                    typeof errorActual
-                                      .respuestas_correctas[0] === "string"
-                                  ) {
-                                    const primeraRespuesta =
-                                      errorActual.respuestas_correctas[0];
-                                    if (
-                                      primeraRespuesta.includes(",") ||
-                                      primeraRespuesta.includes("|||")
-                                    ) {
-                                      respuestasCorrectasArray =
-                                        primeraRespuesta
-                                          .split(/[,|]{1,3}/)
-                                          .map((r) => r.trim());
-                                    } else {
-                                      respuestasCorrectasArray =
-                                        errorActual.respuestas_correctas;
-                                    }
-                                  } else {
-                                    respuestasCorrectasArray =
-                                      errorActual.respuestas_correctas;
-                                  }
-                                } else if (errorActual?.respuesta_correcta) {
-                                  const rc = errorActual.respuesta_correcta;
-                                  if (rc.includes("|||")) {
-                                    respuestasCorrectasArray = rc
-                                      .split("|||")
-                                      .map((r) => r.trim());
-                                  } else if (rc.includes(",")) {
-                                    respuestasCorrectasArray = rc
-                                      .split(",")
-                                      .map((r) => r.trim());
-                                  } else {
-                                    respuestasCorrectasArray = [rc];
-                                  }
-                                }
-
-                                // Separar respuestas del usuario
-                                const respuestasUsuario =
-                                  respuestaErrorSeleccionada
-                                    .split("|||")
-                                    .map((r) => r.trim());
-
-                                // 🔥 NUEVO: Comparar cada hueco y guardar estado individual
-                                totalHuecos = Math.max(
-                                  respuestasUsuario.length,
-                                  respuestasCorrectasArray.length,
+                                const resultadoCloze = evaluarCloze(
+                                  errorActual,
+                                  respuestaErrorSeleccionada,
                                 );
-                                for (let i = 0; i < totalHuecos; i++) {
-                                  const respUsuario =
-                                    respuestasUsuario[i] || "";
-                                  const respCorrecta =
-                                    respuestasCorrectasArray[i] || "";
-                                  const esHuecoCorrecto =
-                                    respUsuario.toLowerCase() ===
-                                    respCorrecta.toLowerCase();
-
-                                  estadosHuecos.push({
-                                    numero: i + 1,
-                                    usuario: respUsuario || "(vacío)",
-                                    correcta: respCorrecta,
-                                    esCorrecta: esHuecoCorrecto,
-                                  });
-
-                                  if (esHuecoCorrecto) {
-                                    huecosCorrectos++;
-                                  }
+                                if (resultadoCloze) {
+                                  totalHuecos = resultadoCloze.total;
+                                  huecosCorrectos = resultadoCloze.correctas;
+                                  estadosHuecos = resultadoCloze.porHueco.map(
+                                    (hueco) => ({
+                                      numero: hueco.indice + 1,
+                                      usuario: hueco.respuesta || "(vacío)",
+                                      correcta:
+                                        hueco.respuestasAceptadas.join(" / "),
+                                      esCorrecta: hueco.correcta,
+                                    }),
+                                  );
+                                  esRespuestaCorrecta =
+                                    resultadoCloze.correcta;
+                                  respuestaCorrectaFormateada =
+                                    resultadoCloze.porHueco
+                                      .map((hueco) =>
+                                        hueco.respuestasAceptadas.join(" / "),
+                                      )
+                                      .join(", ");
                                 }
-
-                                // 🔥 CAMBIO: Es correcta SOLO si TODOS los huecos están bien
-                                esRespuestaCorrecta =
-                                  huecosCorrectos === totalHuecos;
-                                respuestaCorrectaFormateada =
-                                  respuestasCorrectasArray.join(", ");
                               } else if (respuestaErrorSeleccionada) {
                                 if (esVerdaderoFalso) {
                                   const correctaEsVerdadero = [
@@ -45172,29 +45602,49 @@ Devuelve SOLO este JSON:
                                 Repaso {indiceAciertoActual + 1}
                               </span>
                             </div>
-                            <h3 className="question-text">
-                              {aciertosRepaso[indiceAciertoActual]?.pregunta}
-                            </h3>
-                            <CorreccionLatexRepaso
-                              key={`${aciertosRepaso[indiceAciertoActual]?.examen_id}:${aciertosRepaso[indiceAciertoActual]?.id}:${aciertosRepaso[indiceAciertoActual]?.indice_original}:${aciertosRepaso[indiceAciertoActual]?.subindice}`}
-                              item={aciertosRepaso[indiceAciertoActual]}
-                              contexto="repaso_aciertos"
-                              onSaveEvaluation={guardarIntentoCorreccionLatex}
-                              onEvaluation={(respuesta, evaluacion) => {
-                                setRespuestaAciertoSeleccionada(respuesta);
-                                setRespuestaTextualAcierto(respuesta);
-                                setFeedbackIAAcierto({
-                                  feedback: evaluacion.feedback,
-                                  puntaje:
-                                    (evaluacion.puntos /
-                                      evaluacion.puntos_maximos) *
-                                    100,
-                                  esSuficiente: evaluacion.correcto,
-                                });
-                                setJsonCalificacionIA(evaluacion);
-                                setAciertoYaRespondido(true);
-                              }}
+                            <EjercicioTimer
+                              key={`acierto-${aciertosRepaso[indiceAciertoActual]?.examen_id}:${aciertosRepaso[indiceAciertoActual]?.id}:${aciertosRepaso[indiceAciertoActual]?.indice_original}:${aciertosRepaso[indiceAciertoActual]?.subindice}:${indiceAciertoActual}:${aciertosRepaso[indiceAciertoActual]?.pregunta}`}
+                              contador={`Repaso ${indiceAciertoActual + 1} de ${aciertosRepaso.length}`}
+                              variante="acierto"
                             />
+                            <h3 className="question-text">
+                              {ejercicioRequiereCorreccionLatex(
+                                aciertosRepaso[indiceAciertoActual],
+                              )
+                                ? renderMixedContent(
+                                    aciertosRepaso[indiceAciertoActual]
+                                      ?.pregunta,
+                                  )
+                                : aciertosRepaso[indiceAciertoActual]
+                                    ?.pregunta}
+                            </h3>
+                            <HistorialFallosRepaso
+                              item={aciertosRepaso[indiceAciertoActual]}
+                            />
+                            {ejercicioRequiereCorreccionLatex(
+                              aciertosRepaso[indiceAciertoActual],
+                            ) && (
+                              <CorreccionLatexRepaso
+                                key={`${aciertosRepaso[indiceAciertoActual]?.examen_id}:${aciertosRepaso[indiceAciertoActual]?.id}:${aciertosRepaso[indiceAciertoActual]?.indice_original}:${aciertosRepaso[indiceAciertoActual]?.subindice}`}
+                                item={aciertosRepaso[indiceAciertoActual]}
+                                contexto="repaso_aciertos"
+                                onSaveEvaluation={guardarIntentoCorreccionLatex}
+                                onEvaluation={(respuesta, evaluacion) => {
+                                  setRespuestaAciertoSeleccionada(respuesta);
+                                  setRespuestaTextualAcierto(respuesta);
+                                  setFeedbackIAAcierto({
+                                    feedback: evaluacion.feedback,
+                                    puntaje:
+                                      (evaluacion.puntos /
+                                        evaluacion.puntos_maximos) *
+                                      100,
+                                    esSuficiente: evaluacion.correcto,
+                                  });
+                                  setJsonCalificacionIA(evaluacion);
+                                  setAciertoYaRespondido(true);
+                                }}
+                              />
+                            )}
 
                             {/* 🔥 MOSTRAR PALABRAS CLAVE para sentence_builder_libre_item */}
                             {aciertosRepaso[indiceAciertoActual]?.tipo ===
@@ -47156,6 +47606,12 @@ Devuelve SOLO este JSON:
                                 /___\([^)]+\)___|___\([^)]+\)___|___\(\d+\)___|___|\{[^}]*\}/,
                               );
                               const numHuecos = partes.length - 1;
+                              const evaluacionClozeAcierto = evaluarCloze(
+                                aciertoActual,
+                                respuestasClozeAcierto,
+                              );
+                              const diagnosticoClozeAcierto =
+                                diagnosticarClaveCloze(aciertoActual);
 
                               return (
                                 <div className="error-cloze-container">
@@ -47242,65 +47698,20 @@ Devuelve SOLO este JSON:
                                           (aciertoYaRespondido ? (
                                             // Mostrar resultado
                                             <span
-                                              style={{
-                                                display: "inline-block",
-                                                padding: "4px 12px",
-                                                margin: "0 4px",
-                                                borderRadius: "6px",
-                                                fontWeight: "600",
-                                                background:
-                                                  (
-                                                    respuestasClozeAcierto[i] ||
-                                                    ""
-                                                  )
-                                                    .trim()
-                                                    .toLowerCase() ===
-                                                  (respuestasCorrectas[i] || "")
-                                                    .trim()
-                                                    .toLowerCase()
-                                                    ? "rgba(34, 197, 94, 0.3)"
-                                                    : "rgba(239, 68, 68, 0.3)",
-                                                border:
-                                                  (
-                                                    respuestasClozeAcierto[i] ||
-                                                    ""
-                                                  )
-                                                    .trim()
-                                                    .toLowerCase() ===
-                                                  (respuestasCorrectas[i] || "")
-                                                    .trim()
-                                                    .toLowerCase()
-                                                    ? "1px solid rgba(34, 197, 94, 0.5)"
-                                                    : "1px solid rgba(239, 68, 68, 0.5)",
-                                                color:
-                                                  (
-                                                    respuestasClozeAcierto[i] ||
-                                                    ""
-                                                  )
-                                                    .trim()
-                                                    .toLowerCase() ===
-                                                  (respuestasCorrectas[i] || "")
-                                                    .trim()
-                                                    .toLowerCase()
-                                                    ? "#22c55e"
-                                                    : "#ef4444",
-                                              }}
+                                              className={`cloze-review-hueco ${evaluacionClozeAcierto ? (evaluacionClozeAcierto.porHueco[i]?.correcta ? "correcto" : "incorrecto") : "sin-calificar"}`}
                                             >
                                               {respuestasClozeAcierto[i] ||
-                                                "___"}
-                                              {(respuestasClozeAcierto[i] || "")
-                                                .trim()
-                                                .toLowerCase() !==
-                                                (respuestasCorrectas[i] || "")
-                                                  .trim()
-                                                  .toLowerCase() && (
-                                                <span
-                                                  style={{
-                                                    marginLeft: "8px",
-                                                    color: "#22c55e",
-                                                  }}
-                                                >
-                                                  → {respuestasCorrectas[i]}
+                                                "(vacío)"}
+                                              {evaluacionClozeAcierto &&
+                                                !evaluacionClozeAcierto
+                                                  .porHueco[i]?.correcta && (
+                                                <span className="cloze-review-esperada">
+                                                  →{" "}
+                                                  {evaluacionClozeAcierto.porHueco[
+                                                    i
+                                                  ]?.respuestasAceptadas.join(
+                                                    " / ",
+                                                  ) || respuestasCorrectas[i]}
                                                 </span>
                                               )}
                                             </span>
@@ -47349,6 +47760,18 @@ Devuelve SOLO este JSON:
                                       </React.Fragment>
                                     ))}
                                   </div>
+                                  {diagnosticoClozeAcierto.cantidadIncompatible && (
+                                    <p className="cloze-calificacion-aviso">
+                                      No se pueden colorear estas respuestas:
+                                      el ejercicio tiene{" "}
+                                      {diagnosticoClozeAcierto.totalHuecos}{" "}
+                                      espacios y la clave contiene{" "}
+                                      {diagnosticoClozeAcierto.totalRespuestasEsperadas}{" "}
+                                      respuestas. Se conserva el orden escrito,
+                                      pero la clave de esta pregunta debe
+                                      corregirse.
+                                    </p>
+                                  )}
 
                                   {aciertoActual?.metadata?.hint && (
                                     <p
@@ -56276,65 +56699,28 @@ Devuelve SOLO este JSON:
 
                               if (respuestaAciertoSeleccionada) {
                                 if (esCloze) {
-                                  // 🔥 LÓGICA ESPECIAL PARA CLOZE CON CRÉDITO PARCIAL
-                                  let respuestasCorrectasArray = [];
-                                  if (
-                                    aciertoActual.metadata?.answers &&
-                                    Array.isArray(
-                                      aciertoActual.metadata.answers,
-                                    )
-                                  ) {
-                                    respuestasCorrectasArray =
-                                      aciertoActual.metadata.answers;
-                                  } else if (aciertoActual.respuesta_correcta) {
-                                    const rc = aciertoActual.respuesta_correcta;
-                                    if (rc.includes("|||")) {
-                                      respuestasCorrectasArray = rc
-                                        .split("|||")
-                                        .map((r) => r.trim());
-                                    } else if (rc.includes(",")) {
-                                      respuestasCorrectasArray = rc
-                                        .split(",")
-                                        .map((r) => r.trim());
-                                    } else {
-                                      respuestasCorrectasArray = [rc];
-                                    }
-                                  }
-
-                                  const respuestasUsuario =
-                                    respuestaAciertoSeleccionada
-                                      .split("|||")
-                                      .map((r) => r.trim());
-
-                                  // 🔥 NUEVO: Comparar cada hueco y guardar estado individual
-                                  totalHuecos = Math.max(
-                                    respuestasUsuario.length,
-                                    respuestasCorrectasArray.length,
+                                  const resultadoCloze = evaluarCloze(
+                                    aciertoActual,
+                                    respuestaAciertoSeleccionada,
                                   );
-                                  for (let i = 0; i < totalHuecos; i++) {
-                                    const respUsuario =
-                                      respuestasUsuario[i] || "";
-                                    const respCorrecta =
-                                      respuestasCorrectasArray[i] || "";
-                                    const esHuecoCorrecto =
-                                      respUsuario.toLowerCase() ===
-                                      respCorrecta.toLowerCase();
-
-                                    estadosHuecos.push({
-                                      numero: i + 1,
-                                      usuario: respUsuario || "(vacío)",
-                                      correcta: respCorrecta,
-                                      esCorrecta: esHuecoCorrecto,
-                                    });
-
-                                    if (esHuecoCorrecto) {
-                                      huecosCorrectos++;
-                                    }
+                                  if (resultadoCloze) {
+                                    totalHuecos = resultadoCloze.total;
+                                    huecosCorrectos =
+                                      resultadoCloze.correctas;
+                                    estadosHuecos =
+                                      resultadoCloze.porHueco.map((hueco) => ({
+                                        numero: hueco.indice + 1,
+                                        usuario:
+                                          hueco.respuesta || "(vacío)",
+                                        correcta:
+                                          hueco.respuestasAceptadas.join(
+                                            " / ",
+                                          ),
+                                        esCorrecta: hueco.correcta,
+                                      }));
+                                    esRespuestaCorrecta =
+                                      resultadoCloze.correcta;
                                   }
-
-                                  // 🔥 CAMBIO: Es correcta SOLO si TODOS los huecos están bien
-                                  esRespuestaCorrecta =
-                                    huecosCorrectos === totalHuecos;
                                 } else if (esVerdaderoFalso) {
                                   const correctaEsVerdadero = [
                                     "verdadero",
@@ -68176,15 +68562,20 @@ Devuelve SOLO este JSON:
                               </div>
                             </div>
 
+                            <EjercicioTimer
+                              key={`practica-${practicaGenerada.id}-${preguntaActualPractica}`}
+                              contador={`Pregunta ${preguntaActualPractica + 1} de ${practicaGenerada.preguntas.length}`}
+                            />
+
                             {/* Pregunta actual */}
                             <div className="pregunta-container">
-                              <h3 className="pregunta-texto">
-                                {
+                              <div className="pregunta-texto">
+                                {renderMixedContent(
                                   practicaGenerada.preguntas[
                                     preguntaActualPractica
-                                  ]?.pregunta
-                                }
-                              </h3>
+                                  ]?.pregunta,
+                                )}
+                              </div>
 
                               {/* Opciones según tipo */}
                               {practicaGenerada.preguntas[
@@ -73253,6 +73644,22 @@ Devuelve SOLO este JSON:
                                   }
 
                                   // Reintentar práctica - limpiar respuestas
+                                  try {
+                                    limpiarProgresoPractica(
+                                      globalThis.localStorage,
+                                      practicaActual.id,
+                                    );
+                                  } catch (error) {
+                                    console.error(
+                                      "No se pudo limpiar el progreso previo:",
+                                      error,
+                                    );
+                                    setMensaje({
+                                      tipo: "error",
+                                      texto: `No se pudo reiniciar la práctica: ${error.message}`,
+                                    });
+                                    return;
+                                  }
                                   setPreguntasExamen(
                                     normalizarPreguntasCargadas(
                                       preguntasReanudadas,
@@ -76235,10 +76642,17 @@ Devuelve SOLO este JSON:
               <section className="config-section">
                 <h2>🔄 Sincronización PC ↔ teléfono</h2>
                 <p className="subtitle">
+                  Los datos se guardan en este teléfono. Examinator busca la PC
+                  en la misma red y sincroniza automáticamente después de que
+                  autorices este teléfono una sola vez en la PC.{" "}
                   {SERVIDOR_PC_CONFIGURADO
-                    ? "Los cambios se sincronizan automáticamente al abrir la app, al recuperar conexión y mientras Examinator permanece abierto (cada minuto). Pulsa “Sincronizar ahora” antes de viajar para descargar los datos y archivos de la PC."
-                    : "Exámenes, prácticas, flashcards, notas, carpetas y archivos se guardan en este teléfono. Configura la dirección de la PC para activar la sincronización automática."}{" "}
-                  La sincronización requiere que la PC esté encendida, Examinator iniciado y ambos dispositivos en la misma red. Se conserva el contenido de ambos lados si modificas el mismo elemento; aquí podrás elegir cuál versión usar.
+                    ? "También puedes iniciar una sincronización manual."
+                    : "Si la búsqueda automática no funciona, puedes configurar la dirección de la PC más abajo."}{" "}
+                  Si Windows pregunta por el acceso a la red, permite Examinator
+                  solo en redes privadas.{" "}
+                  La PC debe estar encendida y Examinator iniciado. Si editas
+                  el mismo elemento en ambos dispositivos, podrás elegir qué
+                  versión conservar.
                 </p>
                 <p role="status" aria-live="polite">
                   {estadoSincronizacion}
@@ -76252,8 +76666,13 @@ Devuelve SOLO este JSON:
                 <button
                   type="button"
                   className="btn-primary"
-                  disabled={!SERVIDOR_PC_CONFIGURADO || sincronizacionEnCurso.current}
-                  onClick={() => void ejecutarSincronizacionMovil(true)}
+                  disabled={
+                    (!SERVIDOR_PC_CONFIGURADO && !servidorDetectado) ||
+                    sincronizacionEnCurso.current
+                  }
+                  onClick={() =>
+                    void ejecutarSincronizacionMovil(true, servidorDetectado)
+                  }
                 >
                   🔄 Sincronizar ahora
                 </button>
@@ -76347,7 +76766,7 @@ Devuelve SOLO este JSON:
               </h2>
               <p className="subtitle">
                 {ES_APP_ANDROID
-                  ? "Inicia iniciar_android.ps1 en la PC, conecta ambos dispositivos a la misma Wi-Fi y escribe la IP local con el puerto 8000 (por ejemplo, http://192.168.1.20:8000). Al guardar la dirección, comenzará la sincronización."
+                  ? "La app busca la PC automáticamente cuando ambos dispositivos están en la misma Wi‑Fi. Si no la encuentra, puedes escribir la dirección manualmente como alternativa. La primera vez, aprueba la solicitud en la PC."
                   : "Escribe la dirección del servidor de Examinator para conectar esta aplicación."}
               </p>
               <label className="api-connection-label">
@@ -80870,6 +81289,12 @@ Devuelve SOLO este JSON:
                               </button>
                             </div>
 
+                            <EjercicioTimer
+                              key={`examen-pregunta-${pregunta.id || index}`}
+                              contador={`Pregunta ${index + 1} de ${preguntasExamen.length}`}
+                              autoStart={false}
+                            />
+
                             {/* 🧪 TEST: Renderizar DIRECTO para sentence_builder_libre */}
                             {pregunta.tipo === "sentence_builder_libre" && (
                               <div style={{ marginBottom: "1rem" }}>
@@ -83722,9 +84147,14 @@ Devuelve SOLO este JSON:
 
                             {/* Para otros tipos, mostrar pregunta normal */}
                             {pregunta.tipo !== "case_study" && (
-                              <p className="pregunta-texto">
-                                {pregunta.pregunta}
-                              </p>
+                              <div className="pregunta-texto">
+                                {pregunta.metadata?.latex ||
+                                /\\[a-zA-Z]+|\$\$?/.test(
+                                  pregunta.pregunta || "",
+                                )
+                                  ? renderMixedContent(pregunta.pregunta)
+                                  : pregunta.pregunta}
+                              </div>
                             )}
 
                             {/* Descripción adicional para casos de estudio (legacy - por si el modelo no usa la nueva estructura) */}
@@ -84090,26 +84520,47 @@ Devuelve SOLO este JSON:
                               <div className="opciones-multiple">
                                 {pregunta.opciones &&
                                 pregunta.opciones.length > 0 ? (
-                                  pregunta.opciones.map((opcion, i) => (
-                                    <label key={i} className="opcion-radio">
-                                      <input
-                                        type="radio"
-                                        name={`pregunta-${index}`}
-                                        value={String.fromCharCode(65 + i)}
-                                        checked={
-                                          respuestasUsuario[index] ===
-                                          String.fromCharCode(65 + i)
-                                        }
-                                        onChange={(e) =>
-                                          actualizarRespuesta(
-                                            index,
-                                            e.target.value,
-                                          )
-                                        }
-                                      />
-                                      <span>{opcion}</span>
-                                    </label>
-                                  ))
+                                  pregunta.opciones.map((opcion, i) => {
+                                    const letra = String.fromCharCode(65 + i);
+                                    const calificacion =
+                                      obtenerCalificacionMCQActual(
+                                        index,
+                                        pregunta,
+                                      );
+                                    const opcionCorrecta =
+                                      calificacion &&
+                                      calificarRespuestaMCQ(pregunta, letra)
+                                        ?.correcta;
+                                    const respuestaIncorrecta =
+                                      calificacion &&
+                                      respuestasUsuario[index] === letra &&
+                                      !calificacion.correcta;
+
+                                    return (
+                                      <label
+                                        key={i}
+                                        className={`opcion-radio${opcionCorrecta ? " mcq-opcion-correcta" : ""}${respuestaIncorrecta ? " mcq-opcion-incorrecta" : ""}`}
+                                      >
+                                        <input
+                                          type="radio"
+                                          name={`pregunta-${index}`}
+                                          value={letra}
+                                          checked={
+                                            respuestasUsuario[index] === letra
+                                          }
+                                          onChange={(e) =>
+                                            actualizarRespuesta(
+                                              index,
+                                              e.target.value,
+                                            )
+                                          }
+                                        />
+                                        <span>
+                                          {obtenerTextoOpcionMCQ(opcion)}
+                                        </span>
+                                      </label>
+                                    );
+                                  })
                                 ) : (
                                   <div className="opciones-no-disponibles">
                                     ⚠️ Las opciones no están disponibles para
@@ -84119,52 +84570,121 @@ Devuelve SOLO este JSON:
                                 )}
                               </div>
                             )}
+                            {(pregunta.tipo === "multiple" ||
+                              pregunta.tipo === "mcq") &&
+                              obtenerIndiceOpcionMCQ(
+                                pregunta.respuesta_correcta,
+                                pregunta.opciones,
+                              ) >= 0 && (
+                                <div className="mcq-calificacion-individual">
+                                  {(() => {
+                                    const calificacion =
+                                      obtenerCalificacionMCQActual(
+                                        index,
+                                        pregunta,
+                                      );
+                                    if (calificacion) {
+                                      return (
+                                        <p
+                                          className={`mcq-resultado-individual ${calificacion.correcta ? "correcto" : "incorrecto"}`}
+                                          role="status"
+                                        >
+                                          {calificacion.correcta
+                                            ? `✅ Correcta${calificacion.puntosMaximos ? ` · ${calificacion.puntosMaximos} puntos` : ""}`
+                                            : `❌ Incorrecta${calificacion.puntosMaximos ? ` · 0/${calificacion.puntosMaximos} puntos` : ""}. Respuesta correcta: ${String.fromCharCode(65 + calificacion.indiceCorrecto)}`}
+                                        </p>
+                                      );
+                                    }
+
+                                    return (
+                                      <button
+                                        type="button"
+                                        className="mcq-calificar-individual"
+                                        disabled={!respuestasUsuario[index]}
+                                        onClick={() =>
+                                          calificarPreguntaMCQ(index)
+                                        }
+                                      >
+                                        ✓ Calificar esta pregunta
+                                      </button>
+                                    );
+                                  })()}
+                                </div>
+                              )}
 
                             {/* Verdadero/Falso */}
                             {(pregunta.tipo === "verdadero_falso" ||
                               pregunta.tipo === "verdadero-falso" ||
                               pregunta.tipo === "true_false") && (
-                              <div className="opciones-verdadero-falso">
-                                <label className="opcion-vf">
-                                  <input
-                                    type="radio"
-                                    name={`pregunta-${index}`}
-                                    value="verdadero"
-                                    checked={
-                                      respuestasUsuario[index] ===
-                                        "verdadero" ||
-                                      respuestasUsuario[index] === "true"
-                                    }
-                                    onChange={(e) =>
-                                      actualizarRespuesta(index, e.target.value)
-                                    }
-                                  />
-                                  <span className="texto-vf verdadero">
-                                    ✓ Verdadero
-                                  </span>
-                                </label>
-                                <label className="opcion-vf">
-                                  <input
-                                    type="radio"
-                                    name={`pregunta-${index}`}
-                                    value="falso"
-                                    checked={
-                                      respuestasUsuario[index] === "falso" ||
-                                      respuestasUsuario[index] === "false"
-                                    }
-                                    onChange={(e) =>
-                                      actualizarRespuesta(index, e.target.value)
-                                    }
-                                  />
-                                  <span className="texto-vf falso">
-                                    ✗ Falso
-                                  </span>
-                                </label>
+                              <div>
+                                <div className="opciones-verdadero-falso">
+                                  <label className="opcion-vf">
+                                    <input
+                                      type="radio"
+                                      name={`pregunta-${index}`}
+                                      value="verdadero"
+                                      checked={
+                                        respuestasUsuario[index] ===
+                                          "verdadero" ||
+                                        respuestasUsuario[index] === "true"
+                                      }
+                                      onChange={(e) =>
+                                        actualizarRespuesta(
+                                          index,
+                                          e.target.value,
+                                        )
+                                      }
+                                    />
+                                    <span className="texto-vf verdadero">
+                                      ✓ Verdadero
+                                    </span>
+                                  </label>
+                                  <label className="opcion-vf">
+                                    <input
+                                      type="radio"
+                                      name={`pregunta-${index}`}
+                                      value="falso"
+                                      checked={
+                                        respuestasUsuario[index] === "falso" ||
+                                        respuestasUsuario[index] === "false"
+                                      }
+                                      onChange={(e) =>
+                                        actualizarRespuesta(
+                                          index,
+                                          e.target.value,
+                                        )
+                                      }
+                                    />
+                                    <span className="texto-vf falso">
+                                      ✗ Falso
+                                    </span>
+                                  </label>
+                                </div>
+                                <CalificacionVerdaderoFalso
+                                  respuestaUsuario={respuestasUsuario[index]}
+                                  respuestaCorrectaDisponible={Boolean(
+                                    evaluarVerdaderoFalso(
+                                      pregunta,
+                                      "verdadero",
+                                    ),
+                                  )}
+                                  calificacion={obtenerCalificacionVerdaderoFalsoActual(
+                                    index,
+                                    pregunta,
+                                  )}
+                                  onCalificar={(respuesta) =>
+                                    calificarPreguntaVerdaderoFalso(
+                                      index,
+                                      respuesta,
+                                    )
+                                  }
+                                />
                               </div>
                             )}
 
                             {/* Cloze Test - Relleno de huecos */}
-                            {pregunta.tipo === "cloze" && (
+                            {(pregunta.tipo === "cloze" ||
+                              pregunta.tipo === "reading_cloze") && (
                               <div className="respuesta-cloze">
                                 <div className="cloze-text-interactivo">
                                   {(() => {
@@ -84185,6 +84705,11 @@ Devuelve SOLO este JSON:
                                     const respuestas = (
                                       respuestasUsuario[index] || ""
                                     ).split("|||");
+                                    const resultadoCloze =
+                                      obtenerCalificacionClozeActual(
+                                        index,
+                                        pregunta,
+                                      )?.resultado;
 
                                     return partes.map((parte, i) => (
                                       <React.Fragment key={i}>
@@ -84192,7 +84717,7 @@ Devuelve SOLO este JSON:
                                         {i < partes.length - 1 && (
                                           <input
                                             type="text"
-                                            className="cloze-input"
+                                            className={`cloze-input ${resultadoCloze?.porHueco[i] ? (resultadoCloze.porHueco[i].correcta ? "correcto" : "incorrecto") : ""}`}
                                             placeholder="..."
                                             value={respuestas[i] || ""}
                                             onChange={(e) => {
@@ -84230,6 +84755,17 @@ Devuelve SOLO este JSON:
                                     💡 {pregunta.metadata.hint}
                                   </p>
                                 )}
+                                <CalificacionCloze
+                                  pregunta={pregunta}
+                                  respuestaUsuario={respuestasUsuario[index] || ""}
+                                  calificacion={obtenerCalificacionClozeActual(
+                                    index,
+                                    pregunta,
+                                  )}
+                                  onCalificar={(respuesta) =>
+                                    calificarPreguntaCloze(index, respuesta)
+                                  }
+                                />
                               </div>
                             )}
 
@@ -91794,22 +92330,28 @@ Devuelve SOLO este JSON:
                       >
                         {generandoExamen
                           ? "⏳ Calificando..."
-                          : "✅ Enviar Examen"}
+                          : todasPreguntasMCQAutoCalificables()
+                            ? "✅ Calificar práctica"
+                            : "✅ Enviar Examen"}
                       </button>
-                      <button
-                        onClick={() => {
-                          setModalCalificarChatGPTAbierto(true);
-                          setPasoCalificacionChatGPT(1);
-                        }}
-                        className="btn-pausar-examen"
-                        style={{
-                          background:
-                            "linear-gradient(135deg, #667eea 0%, #764ba2 100%)",
-                        }}
-                        disabled={Object.keys(respuestasUsuario).length === 0}
-                      >
-                        🤖 Calificar con IA
-                      </button>
+                      {!todasPreguntasMCQAutoCalificables() && (
+                        <button
+                          onClick={() => {
+                            setModalCalificarChatGPTAbierto(true);
+                            setPasoCalificacionChatGPT(1);
+                          }}
+                          className="btn-pausar-examen"
+                          style={{
+                            background:
+                              "linear-gradient(135deg, #667eea 0%, #764ba2 100%)",
+                          }}
+                          disabled={
+                            Object.keys(respuestasUsuario).length === 0
+                          }
+                        >
+                          🤖 Calificar con IA
+                        </button>
+                      )}
                       <button
                         onClick={pausarExamen}
                         className="btn-pausar-examen"
@@ -92607,14 +93149,49 @@ Devuelve SOLO este JSON:
                             );
                           })()}
 
-                          <p className="resultado-pregunta-texto">
-                            {resultado.pregunta}
-                          </p>
+                          <div className="resultado-pregunta-texto">
+                            {renderMixedContent(
+                              resultado.pregunta ||
+                                preguntasExamen[index]?.pregunta_latex ||
+                                preguntasExamen[index]?.pregunta,
+                            )}
+                          </div>
+
+                          {(resultado.tipo === "mcq" ||
+                            resultado.tipo === "multiple" ||
+                            preguntasExamen[index]?.tipo === "mcq" ||
+                            preguntasExamen[index]?.tipo === "multiple") && (
+                            <ResultadoOpcionesMCQ
+                              opciones={
+                                resultado.opciones ||
+                                preguntasExamen[index]?.opciones
+                              }
+                              respuestaCorrecta={
+                                resultado.respuesta_correcta ??
+                                preguntasExamen[index]?.respuesta_correcta
+                              }
+                              respuestaUsuario={resultado.respuesta_usuario}
+                            />
+                          )}
 
                           <div className="resultado-respuesta">
                             <strong>Tu respuesta:</strong>
                             {/* Para oraciones_propias, mostrar cada oración en su línea */}
-                            {resultado.tipo === "oraciones_propias" ? (
+                            {["cloze", "reading_cloze"].includes(
+                              resultado.tipo || preguntasExamen[index]?.tipo,
+                            ) ? (
+                              <ClozeRespuestaResultado
+                                pregunta={{
+                                  ...(preguntasExamen[index] || {}),
+                                  ...resultado,
+                                }}
+                                respuesta={
+                                  resultado.respuesta_usuario ||
+                                  respuestasUsuario[index] ||
+                                  ""
+                                }
+                              />
+                            ) : resultado.tipo === "oraciones_propias" ? (
                               <div style={{ marginTop: "0.5rem" }}>
                                 {(resultado.respuesta_usuario || "")
                                   .split("|||")
@@ -92685,20 +93262,40 @@ Devuelve SOLO este JSON:
                                   ))}
                               </div>
                             ) : (
-                              <p>
+                              <div>
                                 {resultado.respuesta_usuario ||
-                                  "(Sin respuesta)"}
-                              </p>
+                                resultado.respuesta_usuario_inicial ||
+                                preguntasExamen[index]?.respuesta_usuario ||
+                                preguntasExamen[index]?.respuesta_usuario_inicial ||
+                                examenActivo?.respuestas?.[index] ? (
+                                  renderMixedContent(
+                                    resultado.respuesta_usuario ||
+                                      resultado.respuesta_usuario_inicial ||
+                                      preguntasExamen[index]
+                                        ?.respuesta_usuario ||
+                                      preguntasExamen[index]
+                                        ?.respuesta_usuario_inicial ||
+                                      examenActivo?.respuestas?.[index],
+                                  )
+                                ) : (
+                                  <p>(Sin respuesta guardada)</p>
+                                )}
+                              </div>
                             )}
                           </div>
 
-                          {resultado.respuesta_correcta && (
+                          {(resultado.respuesta_correcta ||
+                            resultado.respuesta_esperada_latex ||
+                            preguntasExamen[index]?.respuesta_esperada_latex ||
+                            preguntasExamen[index]?.respuesta_esperada ||
+                            preguntasExamen[index]?.respuesta_correcta) && (
                             <div className="resultado-respuesta-correcta">
-                              <strong>Respuesta correcta:</strong>
+                              <strong>Respuesta esperada:</strong>
                               {/* Para reading_cloze, mostrar cada respuesta claramente */}
                               {resultado.tipo === "reading_cloze" ? (
                                 <div style={{ marginTop: "0.5rem" }}>
-                                  {resultado.respuesta_correcta
+                                  {(resultado.respuesta_correcta ||
+                                    preguntasExamen[index]?.respuesta_correcta)
                                     .split(", ")
                                     .map((resp, idx) => (
                                       <span
@@ -92719,7 +93316,18 @@ Devuelve SOLO este JSON:
                                     ))}
                                 </div>
                               ) : (
-                                <p>{resultado.respuesta_correcta}</p>
+                                <div>
+                                  {renderMixedContent(
+                                    resultado.respuesta_correcta ||
+                                      resultado.respuesta_esperada_latex ||
+                                      preguntasExamen[index]
+                                        ?.respuesta_esperada_latex ||
+                                      preguntasExamen[index]
+                                        ?.respuesta_esperada ||
+                                      preguntasExamen[index]
+                                        ?.respuesta_correcta,
+                                  )}
+                                </div>
                               )}
                             </div>
                           )}
@@ -92824,8 +93432,14 @@ Devuelve SOLO este JSON:
                             }}
                           >
                             <strong>Retroalimentación:</strong>
-                            <p>{resultado.feedback}</p>
+                            <div>
+                              {renderMixedContent(resultado.feedback || "")}
+                            </div>
                           </div>
+                          <ResultadoLatexEvaluacion
+                            resultado={resultado}
+                            preguntaOriginal={preguntasExamen[index]}
+                          />
                         </div>
                       ))}
                     </div>
@@ -93331,21 +93945,86 @@ Devuelve SOLO este JSON:
                           );
                         })()}
 
-                        <p className="resultado-pregunta-texto">
-                          {resultado.pregunta}
-                        </p>
+                        <div className="resultado-pregunta-texto">
+                          {renderMixedContent(
+                            resultado.pregunta ||
+                              viendoExamen.preguntas?.[index]?.pregunta_latex ||
+                              viendoExamen.preguntas?.[index]?.pregunta,
+                          )}
+                        </div>
+
+                        {(resultado.tipo === "mcq" ||
+                          resultado.tipo === "multiple" ||
+                          viendoExamen.preguntas?.[index]?.tipo === "mcq" ||
+                          viendoExamen.preguntas?.[index]?.tipo ===
+                            "multiple") && (
+                          <ResultadoOpcionesMCQ
+                            opciones={
+                              resultado.opciones ||
+                              viendoExamen.preguntas?.[index]?.opciones
+                            }
+                            respuestaCorrecta={
+                              resultado.respuesta_correcta ??
+                              viendoExamen.preguntas?.[index]?.respuesta_correcta
+                            }
+                            respuestaUsuario={resultado.respuesta_usuario}
+                          />
+                        )}
 
                         <div className="resultado-respuesta">
                           <strong>Tu respuesta:</strong>
-                          <p>
-                            {resultado.respuesta_usuario || "(Sin respuesta)"}
-                          </p>
+                          {["cloze", "reading_cloze"].includes(
+                            resultado.tipo ||
+                              viendoExamen.preguntas?.[index]?.tipo,
+                          ) ? (
+                            <ClozeRespuestaResultado
+                              pregunta={{
+                                ...(viendoExamen.preguntas?.[index] || {}),
+                                ...resultado,
+                              }}
+                              respuesta={
+                                resultado.respuesta_usuario ||
+                                resultado.respuesta_usuario_inicial ||
+                                viendoExamen.preguntas?.[index]
+                                  ?.respuesta_usuario ||
+                                viendoExamen.respuestas?.[index] ||
+                                ""
+                              }
+                            />
+                          ) : (
+                            <div>
+                              {renderMixedContent(
+                                resultado.respuesta_usuario ||
+                                  resultado.respuesta_usuario_inicial ||
+                                  viendoExamen.preguntas?.[index]
+                                    ?.respuesta_usuario ||
+                                  viendoExamen.respuestas?.[index] ||
+                                  "(Sin respuesta guardada)",
+                              )}
+                            </div>
+                          )}
                         </div>
 
-                        {resultado.respuesta_correcta && (
+                        {(resultado.respuesta_correcta ||
+                          resultado.respuesta_esperada_latex ||
+                          viendoExamen.preguntas?.[index]
+                            ?.respuesta_esperada_latex ||
+                          viendoExamen.preguntas?.[index]?.respuesta_esperada ||
+                          viendoExamen.preguntas?.[index]?.respuesta_correcta) && (
                           <div className="resultado-respuesta-correcta">
-                            <strong>Respuesta correcta:</strong>
-                            <p>{resultado.respuesta_correcta}</p>
+                            <strong>Respuesta esperada:</strong>
+                            <div>
+                              {renderMixedContent(
+                                resultado.respuesta_correcta ||
+                                  resultado.respuesta_esperada_latex ||
+                                  viendoExamen.preguntas?.[index]
+                                    ?.respuesta_esperada_latex ||
+                                  viendoExamen.preguntas?.[index]
+                                    ?.respuesta_esperada ||
+                                  viendoExamen.preguntas?.[index]
+                                    ?.respuesta_correcta,
+                              )}
+                            </div>
                           </div>
                         )}
 
@@ -93361,8 +94040,12 @@ Devuelve SOLO este JSON:
                           }}
                         >
                           <strong>Retroalimentación:</strong>
-                          <p>{resultado.feedback}</p>
+                          <div>{renderMixedContent(resultado.feedback || "")}</div>
                         </div>
+                        <ResultadoLatexEvaluacion
+                          resultado={resultado}
+                          preguntaOriginal={viendoExamen.preguntas?.[index]}
+                        />
 
                         {/* ⚖️ Botón de Apelar si no tiene puntos máximos */}
                         {resultado.puntos < resultado.puntos_maximos &&

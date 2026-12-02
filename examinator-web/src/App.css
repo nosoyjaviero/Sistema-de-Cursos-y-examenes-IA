@@ -5048,6 +5048,24 @@
   border-color: #646cff;
 }
 
+.opcion-radio.mcq-opcion-correcta {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.7);
+}
+
+.opcion-radio.mcq-opcion-correcta span {
+  color: #86efac;
+}
+
+.opcion-radio.mcq-opcion-incorrecta {
+  background: rgba(239, 68, 68, 0.14);
+  border-color: rgba(239, 68, 68, 0.7);
+}
+
+.opcion-radio.mcq-opcion-incorrecta span {
+  color: #fca5a5;
+}
+
 .opcion-radio input[type="radio"] {
   width: 18px;
   height: 18px;
@@ -5057,6 +5075,38 @@
 .opcion-radio span {
   color: #e0e0e0;
   font-size: 0.95rem;
+}
+
+.mcq-calificacion-individual {
+  margin-top: 0.75rem;
+}
+
+.mcq-calificar-individual {
+  padding: 0.55rem 0.9rem;
+  border: 1px solid rgba(99, 102, 241, 0.55);
+  border-radius: 8px;
+  background: rgba(99, 102, 241, 0.14);
+  color: #c7d2fe;
+  cursor: pointer;
+  font: inherit;
+}
+
+.mcq-calificar-individual:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.mcq-resultado-individual {
+  margin: 0;
+  font-weight: 600;
+}
+
+.mcq-resultado-individual.correcto {
+  color: #86efac;
+}
+
+.mcq-resultado-individual.incorrecto {
+  color: #fca5a5;
 }
 
 .opciones-no-disponibles {
@@ -11573,6 +11623,20 @@
   margin-top: 1rem;
 }
 
+.sync-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #2a2a3e;
+  border-radius: 0.75rem;
+  background: #161b2a;
+  color: #e2e8f0;
+  font-size: 0.9rem;
+}
+
 @media (max-width: 500px) {
   .api-connection-actions {
     flex-direction: column;
@@ -11581,6 +11645,11 @@
   .api-connection-actions button {
     width: 100%;
     min-height: 44px;
+  }
+
+  .sync-status-banner {
+    align-items: stretch;
+    flex-direction: column;
   }
 }
 

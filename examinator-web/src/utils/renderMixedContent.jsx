@@ -354,7 +354,10 @@ export const renderMixedContent = (text) => {
     text.includes("\\ce{") ||
     text.includes("\\quad") ||
     text.includes("\\leftarrow") ||
-    text.includes("\\rightarrow");
+    text.includes("\\rightarrow") ||
+    /\\(?:cdot|times|pm|mp|approx|sim|neq|leq|geq|sum|prod|int|sqrt|pi|alpha|beta|gamma|theta|lambda|mu|omega|sin|cos|tan|log|ln|lim|partial|nabla|infty|overline|underline|vec|mathbf|mathrm|dots|ldots|cdots)\b/.test(
+      text,
+    );
 
   const tieneDelimitadores =
     text.includes("$$") || /(?<!\$)\$(?!\$)/.test(text); // $ pero no $$

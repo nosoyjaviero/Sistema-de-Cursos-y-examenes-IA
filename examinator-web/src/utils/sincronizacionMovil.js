@@ -159,13 +159,16 @@ export async function resolverConflictoSincronizacion(
   });
 }
 
-async function solicitarSnapshot(baseUrl, baseline) {
+async function solicitarSnapshot(baseUrl, baseline, token) {
   const knownFileVersions = Object.fromEntries(
     (baseline?.files || []).map((file) => [file.path, file.version]),
   );
   const response = await fetch(`${baseUrl}/api/mobile-sync/snapshot`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     cache: "no-store",
     body: JSON.stringify({ knownFileVersions }),
   });
@@ -178,12 +181,12 @@ async function solicitarSnapshot(baseUrl, baseline) {
   return response.json();
 }
 
-export async function sincronizarDatosMoviles(apiBaseUrl) {
+export async function sincronizarDatosMoviles(apiBaseUrl, token = "") {
   const baseUrl = String(apiBaseUrl || "").replace(/\/+$/, "");
   const baseline = await leerDatoOffline(CLAVE_BASELINE, null);
   const decisions = await leerDatoOffline(CLAVE_DECISIONES, {});
   const [remote, ...localData] = await Promise.all([
-    solicitarSnapshot(baseUrl, baseline),
+    solicitarSnapshot(baseUrl, baseline, token),
     ...CATEGORIAS.map((category) =>
       leerDatoOffline(`datos:${category}`, []),
     ),
@@ -578,7 +581,10 @@ export async function sincronizarDatosMoviles(apiBaseUrl) {
   ) {
     const applyResponse = await fetch(`${baseUrl}/api/mobile-sync/apply`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
       body: JSON.stringify({ changes }),
     });
     const applyResult = await applyResponse.json().catch(() => ({}));
@@ -592,7 +598,10 @@ export async function sincronizarDatosMoviles(apiBaseUrl) {
 
   const latestResponse = await fetch(`${baseUrl}/api/mobile-sync/snapshot`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
     cache: "no-store",
     body: JSON.stringify({
       knownFileVersions: Object.fromEntries(

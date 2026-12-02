@@ -389,6 +389,18 @@ set "PYTHON_VENV=%CD%\venv\Scripts\python.exe"
 set "API_SERVER=%CD%\api_server.py"
 set "FRONTEND_DIR=%CD%\examinator-web"
 
+REM Asegurar la dependencia de descubrimiento local del servidor
+"%PYTHON_VENV%" -c "import zeroconf" >nul 2>&1
+if errorlevel 1 (
+    echo Instalando dependencia para detectar Examinator en la red local...
+    "%PYTHON_VENV%" -m pip install "zeroconf>=0.131.0"
+    if errorlevel 1 (
+        echo ERROR: No se pudo instalar zeroconf. Revisa la conexion e intenta de nuevo.
+        pause
+        exit /b 1
+    )
+)
+
 REM Iniciar servidor backend
 echo [4/7]  Iniciando servidor Backend (Python/FastAPI)...
 start "Examinator Backend" /D "%CD%" cmd /k ""%PYTHON_VENV%" "%API_SERVER%""

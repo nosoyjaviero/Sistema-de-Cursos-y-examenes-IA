@@ -93,6 +93,17 @@ if not exist "venv\Scripts\activate.bat" (
 set PYTHON_EXE=venv\Scripts\python.exe
 echo       ✅ Entorno virtual listo
 
+"%PYTHON_EXE%" -c "import zeroconf" >nul 2>&1
+if errorlevel 1 (
+    echo       📥 Instalando descubrimiento automático de Examinator...
+    "%PYTHON_EXE%" -m pip install "zeroconf>=0.131.0"
+    if errorlevel 1 (
+        echo       ❌ No se pudo instalar zeroconf.
+        pause
+        exit /b 1
+    )
+)
+
 :: Instalar la dependencia nativa faltante sin detener el servidor con ImportError
 "%PYTHON_EXE%" -c "import llama_cpp" >nul 2>&1
 if errorlevel 1 (
@@ -118,13 +129,13 @@ echo       ✅ llama-cpp-python verificado
 :: INICIAR SERVIDOR
 :: ============================================================================
 
-echo [3/3] 🚀 Iniciando servidor en http://127.0.0.1:8000 ...
+echo [3/3] 🚀 Iniciando servidor en la red local (puerto 8000) ...
 echo.
 echo ════════════════════════════════════════════════════════════════
 echo    ✅ SERVIDOR ACTIVO - Presiona Ctrl+C para detener
 echo ════════════════════════════════════════════════════════════════
 echo.
 
-"%PYTHON_EXE%" -m uvicorn api_server:app --host 127.0.0.1 --port 8000 --log-level info
+"%PYTHON_EXE%" -m uvicorn api_server:app --host 0.0.0.0 --port 8000 --log-level info
 
 pause

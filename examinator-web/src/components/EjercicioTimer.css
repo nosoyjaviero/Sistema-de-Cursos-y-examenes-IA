@@ -1,0 +1,156 @@
+.ejercicio-timer {
+  margin: 0.9rem 0 1.1rem;
+  padding: 0.85rem 1rem;
+  color: #e2e8f0;
+  background: linear-gradient(135deg, rgba(15, 23, 42, 0.92), rgba(30, 41, 59, 0.82));
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 14px;
+  box-shadow: 0 8px 22px rgba(2, 6, 23, 0.16);
+}
+
+.ejercicio-timer-cabecera,
+.ejercicio-timer-controles,
+.ejercicio-timer-ajustes,
+.ejercicio-timer-alerta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.ejercicio-timer-cabecera {
+  margin-bottom: 0.7rem;
+}
+
+.ejercicio-timer-titulo {
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.ejercicio-timer-contador,
+.ejercicio-timer-etiqueta {
+  color: #a5b4fc;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.ejercicio-timer-controles {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+
+.ejercicio-timer-reloj {
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  gap: 0.25rem 0.65rem;
+  min-width: 190px;
+  padding: 0.55rem 0.7rem;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  border-radius: 10px;
+}
+
+.ejercicio-timer-reloj strong {
+  color: #f8fafc;
+  font-size: 1.12rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.ejercicio-timer-reloj .ejercicio-timer-boton {
+  grid-column: 1 / -1;
+  justify-self: start;
+}
+
+.ejercicio-timer-reloj.cuenta-regresiva {
+  min-width: 280px;
+}
+
+.ejercicio-timer-reloj.cuenta-regresiva strong {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.ejercicio-timer-ajustes {
+  grid-column: 1 / -1;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  margin-top: 0.15rem;
+  color: #cbd5e1;
+  font-size: 0.78rem;
+}
+
+.ejercicio-timer-ajustes input {
+  width: 3.6rem;
+  padding: 0.35rem 0.4rem;
+  color: #f8fafc;
+  background: #0f172a;
+  border: 1px solid #475569;
+  border-radius: 7px;
+  font: inherit;
+}
+
+.ejercicio-timer-boton {
+  padding: 0.38rem 0.62rem;
+  color: white;
+  background: linear-gradient(135deg, #4f46e5, #7c3aed);
+  border: 1px solid rgba(167, 139, 250, 0.42);
+  border-radius: 7px;
+  font: inherit;
+  font-size: 0.76rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition:
+    transform 0.16s ease,
+    filter 0.16s ease;
+}
+
+.ejercicio-timer-boton:hover {
+  filter: brightness(1.12);
+  transform: translateY(-1px);
+}
+
+.ejercicio-timer-boton.secundario {
+  color: #cbd5e1;
+  background: rgba(51, 65, 85, 0.7);
+  border-color: rgba(148, 163, 184, 0.3);
+}
+
+.ejercicio-timer .tiempo-casi-agotado {
+  color: #fbbf24;
+}
+
+.ejercicio-timer-alerta {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  margin-top: 0.75rem;
+  padding: 0.65rem 0.75rem;
+  color: #fecaca;
+  background: rgba(127, 29, 29, 0.35);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  border-radius: 9px;
+  font-size: 0.86rem;
+  font-weight: 650;
+}
+
+@media (max-width: 600px) {
+  .ejercicio-timer {
+    padding: 0.75rem;
+  }
+
+  .ejercicio-timer-cabecera {
+    align-items: flex-start;
+  }
+
+  .ejercicio-timer-controles {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .ejercicio-timer-reloj,
+  .ejercicio-timer-reloj.cuenta-regresiva {
+    min-width: 0;
+    width: 100%;
+  }
+}

@@ -29,7 +29,7 @@ if __name__ == "__main__":
         sys.executable,
         "-m", "uvicorn",
         "api_server:app",
-        "--host", os.environ.get("EXAMINATOR_HOST", "127.0.0.1"),
+        "--host", os.environ.get("EXAMINATOR_HOST", "0.0.0.0"),
         "--port", "8000",
         "--log-level", "info",
         "--timeout-keep-alive", "30",

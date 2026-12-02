@@ -25,5 +25,14 @@ if (-not (Test-Path $pythonExe)) {
 
 Write-Host "Usando Python: $pythonExe" -ForegroundColor Cyan
 
+& $pythonExe -c "import zeroconf" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Instalando descubrimiento automático de Examinator..." -ForegroundColor Yellow
+    & $pythonExe -m pip install "zeroconf>=0.131.0"
+    if ($LASTEXITCODE -ne 0) {
+        throw "No se pudo instalar zeroconf."
+    }
+}
+
 # Iniciar el servidor
-& $pythonExe -m uvicorn api_server:app --host 127.0.0.1 --port 8000 --log-level info
+& $pythonExe -m uvicorn api_server:app --host 0.0.0.0 --port 8000 --log-level info

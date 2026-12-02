@@ -21,6 +21,14 @@ test("enables LaTeX correction only for explicitly configured exercises", () => 
     }),
     false,
   );
+  assert.equal(
+    ejercicioRequiereCorreccionLatex({
+      tipo: "short_answer",
+      pregunta: "Pregunta normal",
+      respuesta_esperada_latex: "\\frac{1}{2}",
+    }),
+    false,
+  );
 });
 
 test("appends corrections without replacing the original answer or solution", () => {

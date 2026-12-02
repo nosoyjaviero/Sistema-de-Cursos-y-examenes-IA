@@ -8,6 +8,7 @@ from pathlib import Path, PurePosixPath
 from typing import List, Optional
 import base64
 import hashlib
+import ipaddress
 import json
 import mimetypes
 import shutil
@@ -30,6 +31,8 @@ from mobile_sync import (
     sync_entity_key,
     sync_version,
 )
+from mobile_sync_pairing import MobilePairingStore, PairingLimitError
+from examinator_discovery import ExaminatorDiscovery
 
 from examinator import obtener_texto
 from generador_dos_pasos import GeneradorDosPasos, PreguntaExamen
@@ -38,6 +41,7 @@ from generador_examenes import guardar_examen
 from cursos_db import CursosDatabase
 from busqueda_web import buscar_y_resumir
 from fastapi.staticfiles import StaticFiles
+from zeroconf import EventLoopBlocked
 
 # ============================================================
 # CONFIGURACIÓN DE TIMEOUTS PARA GENERACIÓN CON IA
@@ -50,6 +54,58 @@ TIMEOUT_EVALUACION = 3600         # 5 minutos - evaluación de respuestas
 # ============================================================
 
 app = FastAPI(title="Examinator API", docs_url="/api/docs", openapi_url="/api/openapi.json")
+MOBILE_PAIRING_STORE = None
+MOBILE_DISCOVERY = ExaminatorDiscovery()
+
+
+def _mobile_pairings():
+    global MOBILE_PAIRING_STORE
+    if MOBILE_PAIRING_STORE is None:
+        MOBILE_PAIRING_STORE = MobilePairingStore(
+            Path("datos_persistentes") / "mobile_sync_pairings.json"
+        )
+    return MOBILE_PAIRING_STORE
+
+
+def _request_is_local(request):
+    client = request.client
+    if client is None:
+        return False
+    if client.host == "testclient":
+        return True
+    try:
+        return ipaddress.ip_address(client.host).is_loopback
+    except ValueError:
+        return False
+
+
+@app.middleware("http")
+async def require_pairing_for_lan_requests(request: Request, call_next):
+    path = request.url.path
+    is_pairing_handshake = (
+        path == "/api/mobile-sync/pair/request"
+        or path.startswith("/api/mobile-sync/pair/status/")
+    )
+    if (
+        request.method == "OPTIONS"
+        or path == "/api/health"
+        or _request_is_local(request)
+        or is_pairing_handshake
+    ):
+        return await call_next(request)
+
+    authorization = request.headers.get("authorization", "")
+    token = (
+        authorization[7:].strip()
+        if authorization.lower().startswith("bearer ")
+        else ""
+    )
+    if token and _mobile_pairings().is_authorized(token):
+        return await call_next(request)
+    return JSONResponse(
+        status_code=401,
+        content={"detail": "Empareja este dispositivo con Examinator para sincronizar."},
+    )
 
 # Inicializar gestor de carpetas
 try:
@@ -489,6 +545,18 @@ async def startup_event():
     print("\n" + "="*60)
     print("🚀 INICIANDO EXAMINATOR API SERVER")
     print("="*60)
+
+    try:
+        await asyncio.to_thread(
+            MOBILE_DISCOVERY.start,
+            _mobile_pairings().server_id,
+        )
+        print("📡 Examinator se anuncia para sincronización automática en la red local.")
+    except (EventLoopBlocked, OSError, RuntimeError, ValueError) as error:
+        print(
+            "⚠️ No se pudo anunciar Examinator en la red local; "
+            f"el servidor seguirá disponible para conexión manual: {error!r}"
+        )
     
     # Verificar y arrancar Ollama automáticamente
     verificar_y_arrancar_ollama()
@@ -499,6 +567,11 @@ async def startup_event():
     print("="*60)
     print("✅ Servidor listo en http://localhost:8000")
     print("="*60 + "\n")
+
+
+@app.on_event("shutdown")
+async def shutdown_discovery():
+    await asyncio.to_thread(MOBILE_DISCOVERY.stop)
 
 
 @app.get("/api/prompt-template")
@@ -845,7 +918,7 @@ async def obtener_estado_auto_inicio():
 
 @app.get("/api/health")
 async def health_check():
-    return {"status": "ok"}
+    return {"status": "ok", "serverId": _mobile_pairings().server_id}
 
 
 @app.post("/api/auto-inicio")
@@ -9277,6 +9350,76 @@ def _mobile_sync_path(relative_path):
     return relative, target
 
 
+@app.post("/api/mobile-sync/pair/request")
+async def request_mobile_pairing(request: Request):
+    try:
+        payload = await request.json()
+    except (ValueError, TypeError) as error:
+        raise HTTPException(
+            status_code=400,
+            detail="La solicitud de emparejamiento no es válida.",
+        ) from error
+    if not isinstance(payload, dict):
+        raise HTTPException(
+            status_code=400,
+            detail="La solicitud de emparejamiento no es válida.",
+        )
+    try:
+        return _mobile_pairings().create_request(
+            payload.get("deviceName"),
+            payload.get("requestSecret"),
+        )
+    except PairingLimitError as error:
+        raise HTTPException(status_code=429, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(
+            status_code=400,
+            detail=str(error),
+        ) from error
+
+
+@app.get("/api/mobile-sync/pair/status/{request_id}")
+async def mobile_pairing_status(request_id: str, request: Request):
+    authorization = request.headers.get("authorization", "")
+    secret = (
+        authorization[7:].strip()
+        if authorization.lower().startswith("bearer ")
+        else ""
+    )
+    status = _mobile_pairings().request_status(request_id, secret)
+    if status is None:
+        raise HTTPException(
+            status_code=404,
+            detail="La solicitud de emparejamiento ya no existe o expiró.",
+        )
+    return status
+
+
+@app.get("/api/mobile-sync/pair/pending")
+async def pending_mobile_pairings(request: Request):
+    if not _request_is_local(request):
+        raise HTTPException(status_code=403, detail="Acceso solo desde esta PC.")
+    return {"requests": _mobile_pairings().pending_requests()}
+
+
+@app.post("/api/mobile-sync/pair/pending/{request_id}/approve")
+async def approve_mobile_pairing(request_id: str, request: Request):
+    if not _request_is_local(request):
+        raise HTTPException(status_code=403, detail="Acceso solo desde esta PC.")
+    if not _mobile_pairings().approve(request_id):
+        raise HTTPException(status_code=404, detail="La solicitud ya expiró.")
+    return {"ok": True}
+
+
+@app.post("/api/mobile-sync/pair/pending/{request_id}/reject")
+async def reject_mobile_pairing(request_id: str, request: Request):
+    if not _request_is_local(request):
+        raise HTTPException(status_code=403, detail="Acceso solo desde esta PC.")
+    if not _mobile_pairings().reject(request_id):
+        raise HTTPException(status_code=404, detail="La solicitud ya expiró.")
+    return {"ok": True}
+
+
 def _mobile_sync_find_category_files(category):
     if category == "examenes":
         yield from EXTRACCIONES_PATH.rglob("examen_*.json")
@@ -9672,7 +9815,7 @@ if __name__ == "__main__":
     import uvicorn
     uvicorn.run(
         app,
-        host=os.environ.get("EXAMINATOR_HOST", "127.0.0.1"),
+        host=os.environ.get("EXAMINATOR_HOST", "0.0.0.0"),
         port=8000,
         log_level="info",
     )

@@ -48,20 +48,171 @@ export const normalizarSaltosLineaLatex = (latex) => {
 export const normalizarTextoLatexDesdeJson = (valor) => {
   if (typeof valor !== "string") return "";
   return valor
-    .replace(/\\r\\n/g, "\n")
-    .replace(/\\n/g, "\n")
-    .replace(/\\r/g, "\n")
+    .replace(/\\n(?=(?:\\[a-zA-Z]+|[a-zA-Z]\s*[=<>≤≥]|\d))/g, "\n")
     .replace(/\r\n?/g, "\n")
     .trim();
 };
 
-export const leerTranscripcionLatex = (texto) => {
-  const limpio = texto
+const limpiarBloqueJson = (texto) =>
+  texto
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/, "");
-  let datos = JSON.parse(limpio);
-  if (typeof datos === "string") datos = JSON.parse(datos);
+
+const contieneComandoLatexCorrompido = (valor) => {
+  if (typeof valor === "string") {
+    return /[\t\n\r\b\f](?:ext|egin|frac|ight|eft|quad|cdot|times|sqrt|sum|prod|alpha|beta|gamma|Delta|theta|mu|pi|infty|mathrm|mathbf|ewcommand|abla|ot|u|eq)\b/.test(
+      valor,
+    );
+  }
+  if (Array.isArray(valor)) return valor.some(contieneComandoLatexCorrompido);
+  if (valor && typeof valor === "object") {
+    return Object.values(valor).some(contieneComandoLatexCorrompido);
+  }
+  return false;
+};
+
+const decodificarCadenaJsonTolerante = (
+  contenido,
+  normalizarParesEscapados,
+) => {
+  let salida = "";
+  for (let indice = 0; indice < contenido.length; indice += 1) {
+    const caracter = contenido[indice];
+    if (caracter !== "\\") {
+      salida += caracter;
+      continue;
+    }
+
+    const siguiente = contenido[indice + 1];
+    if (siguiente === undefined) {
+      salida += "\\";
+      continue;
+    }
+
+    if (siguiente === "\\") {
+      salida += normalizarParesEscapados ? "\\" : "\\\\";
+      indice += 1;
+      continue;
+    }
+
+    if (siguiente === '"') {
+      salida += '"';
+      indice += 1;
+      continue;
+    }
+
+    const comandoProbable =
+      (siguiente === "t" && contenido.slice(indice + 1).startsWith("text")) ||
+      (siguiente === "b" && contenido.slice(indice + 1).startsWith("begin")) ||
+      (siguiente === "f" && contenido.slice(indice + 1).startsWith("frac")) ||
+      (siguiente === "r" && contenido.slice(indice + 1).startsWith("right")) ||
+      (siguiente === "n" &&
+        /^(?:nabla|newcommand|not|nu|neq|newline)\b/.test(
+          contenido.slice(indice + 1),
+        ));
+    if (comandoProbable) {
+      salida += `\\${siguiente}`;
+      indice += 1;
+      continue;
+    }
+
+    const escapesJson = {
+      b: "\b",
+      f: "\f",
+      n: "\n",
+      r: "\r",
+      t: "\t",
+      "/": "/",
+    };
+    if (Object.hasOwn(escapesJson, siguiente)) {
+      salida += escapesJson[siguiente];
+      indice += 1;
+      continue;
+    }
+
+    salida += `\\${siguiente}`;
+    indice += 1;
+  }
+  return salida;
+};
+
+const recuperarObjetoJsonConLatex = (texto) => {
+  const tieneComandosLatexSinEscapar =
+    /(?<!\\)\\(?:[A-Za-z]{2,}|[%#$&_{}])/.test(
+      texto,
+    );
+  const normalizarParesEscapados =
+    !tieneComandosLatexSinEscapar &&
+    /(?<!\\)(?:\\\\)+(?=[A-Za-z])/.test(texto);
+  const propiedades = [];
+  const patronPropiedad = /"((?:\\.|[^"\\])*)"\s*:\s*/g;
+  let coincidencia;
+  while ((coincidencia = patronPropiedad.exec(texto))) {
+    const anterior = texto.slice(0, coincidencia.index).trimEnd().at(-1);
+    if (anterior === "{" || anterior === ",") {
+      propiedades.push({
+        clave: coincidencia[1],
+        inicioValor: patronPropiedad.lastIndex,
+        inicioPropiedad: coincidencia.index,
+      });
+    }
+  }
+  if (propiedades.length === 0) {
+    throw new Error("No se encontraron propiedades JSON para recuperar.");
+  }
+
+  const objeto = {};
+  propiedades.forEach((propiedad, indice) => {
+    const siguiente = propiedades[indice + 1];
+    let finValor = siguiente?.inicioPropiedad ?? texto.length;
+    let bruto = texto.slice(propiedad.inicioValor, finValor).trim();
+    if (siguiente) {
+      bruto = bruto.replace(/,\s*$/, "").trim();
+    } else {
+      bruto = bruto.replace(/\s*}\s*$/, "").trim();
+    }
+
+    if (bruto.startsWith('"')) {
+      bruto = bruto.slice(1);
+      if (bruto.endsWith('"')) bruto = bruto.slice(0, -1);
+      objeto[propiedad.clave] = decodificarCadenaJsonTolerante(
+        bruto,
+        normalizarParesEscapados,
+      );
+      return;
+    }
+
+    try {
+      objeto[propiedad.clave] = JSON.parse(bruto);
+    } catch {
+      objeto[propiedad.clave] = bruto;
+    }
+  });
+  return objeto;
+};
+
+export const parsearJsonConLatex = (texto) => {
+  const limpio = limpiarBloqueJson(texto);
+  let errorJson;
+  try {
+    const datos = JSON.parse(limpio);
+    if (typeof datos === "string") return parsearJsonConLatex(datos);
+    if (!contieneComandoLatexCorrompido(datos)) return datos;
+  } catch (error) {
+    errorJson = error;
+  }
+
+  try {
+    return recuperarObjetoJsonConLatex(limpio);
+  } catch {
+    if (errorJson) throw errorJson;
+    throw new Error("No se pudo interpretar el JSON.");
+  }
+};
+
+export const leerTranscripcionLatex = (texto) => {
+  const datos = parsearJsonConLatex(texto);
   const fuente =
     datos?.resultado && typeof datos.resultado === "object"
       ? datos.resultado

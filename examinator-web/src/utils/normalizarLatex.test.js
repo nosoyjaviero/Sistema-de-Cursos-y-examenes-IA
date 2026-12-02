@@ -5,6 +5,8 @@ import {
   esDesarrolloLatexMultilinea,
   leerTranscripcionLatex,
   normalizarSaltosLineaLatex,
+  normalizarTextoLatexDesdeJson,
+  parsearJsonConLatex,
 } from "./normalizarLatex.js";
 
 test("turns plain newline-separated expressions into visible aligned rows", () => {
@@ -29,11 +31,42 @@ test("does not duplicate explicit row separators", () => {
 
 test("converts JSON-escaped line endings to real editor lines", () => {
   const transcripcion = leerTranscripcionLatex(
-    '```json\n{"pregunta_latex":"f\\\\(x\\\\)","respuesta_esperada_latex":"x=1\\\\nx=2","materia":"Matemáticas"}\n```',
+    '```json\n{"pregunta_latex":"f\\\\(x\\\\)","respuesta_esperada_latex":"x=1\\nx=2","materia":"Matemáticas"}\n```',
   );
   assert.equal(transcripcion.pregunta, "f\\(x\\)");
   assert.equal(transcripcion.solucion, "x=1\nx=2");
   assert.equal(transcripcion.materia, "Matemáticas");
+});
+
+test("recovers raw LaTeX commands and unescaped quotes from pasted JSON", () => {
+  const transcripcion = leerTranscripcionLatex(
+    String.raw`{"materia":"Matemáticas","pregunta_latex":"\text{Fracciones de "lo que queda"}\\\frac{1}{3}","respuesta_esperada_latex":"\begin{aligned}x &= \frac{1}{3}\\y &= 2\end{aligned}","explicacion":"Procedimiento paso a paso."}`,
+  );
+
+  assert.equal(
+    transcripcion.pregunta,
+    String.raw`\text{Fracciones de "lo que queda"}\\\frac{1}{3}`,
+  );
+  assert.equal(
+    transcripcion.solucion,
+    String.raw`\begin{aligned}x &= \frac{1}{3}\\y &= 2\end{aligned}`,
+  );
+});
+
+test("recovers LaTeX strings in pasted evaluation JSON", () => {
+  const resultado = parsearJsonConLatex(
+    String.raw`{"puntuacion":75,"feedback":"\text{Bien planteado}","solucion":"\frac{3}{4}"}`,
+  );
+
+  assert.equal(resultado.puntuacion, 75);
+  assert.equal(resultado.feedback, String.raw`\text{Bien planteado}`);
+  assert.equal(resultado.solucion, String.raw`\frac{3}{4}`);
+});
+
+test("does not mistake LaTeX commands beginning with n, r, or t for newlines", () => {
+  const latex = String.raw`\nabla f + \newcommand{\R}{\mathbb{R}} + \right)`;
+  assert.equal(normalizarTextoLatexDesdeJson(latex), latex);
+  assert.equal(normalizarTextoLatexDesdeJson(String.raw`x=1\nx=2`), "x=1\nx=2");
 });
 
 test("accepts common alternate JSON field names and nested response objects", () => {

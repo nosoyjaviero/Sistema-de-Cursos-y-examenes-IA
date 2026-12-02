@@ -1,0 +1,102 @@
+.cloze-calificacion {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.75rem;
+}
+
+.cloze-resultado-hueco {
+  padding: 0.55rem 0.7rem;
+  border: 1px solid;
+  border-radius: 7px;
+  overflow-wrap: anywhere;
+}
+
+.cloze-resultado-hueco.correcto,
+.cloze-resumen.correcto {
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.cloze-resultado-hueco.incorrecto,
+.cloze-resumen.incorrecto {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.cloze-resumen {
+  margin: 0;
+  padding: 0.65rem 0.75rem;
+  border: 1px solid;
+  border-radius: 7px;
+  font-weight: 700;
+}
+
+.cloze-calificacion-aviso {
+  margin: 0;
+  color: #cbd5e1;
+  font-size: 0.9rem;
+}
+
+.cloze-calificar-individual {
+  justify-self: start;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid rgba(59, 130, 246, 0.55);
+  border-radius: 7px;
+  color: #dbeafe;
+  background: rgba(37, 99, 235, 0.2);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cloze-calificar-individual:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cloze-review-hueco {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 4px 10px;
+  margin: 0 4px;
+  border: 1px solid;
+  border-radius: 6px;
+  font-weight: 700;
+}
+
+.cloze-review-hueco.correcto {
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.6);
+  background: rgba(34, 197, 94, 0.2);
+}
+
+.cloze-review-hueco.incorrecto {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.65);
+  background: rgba(239, 68, 68, 0.2);
+}
+
+.cloze-review-hueco.sin-calificar {
+  color: #e2e8f0;
+  border-color: rgba(148, 163, 184, 0.55);
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.cloze-review-esperada {
+  color: #86efac;
+  font-size: 0.9em;
+}
+
+.cloze-input.correcto {
+  border-color: #22c55e !important;
+  background: rgba(34, 197, 94, 0.16) !important;
+  color: #86efac !important;
+}
+
+.cloze-input.incorrecto {
+  border-color: #ef4444 !important;
+  background: rgba(239, 68, 68, 0.16) !important;
+  color: #fca5a5 !important;
+}

@@ -1,0 +1,62 @@
+.resultado-mcq-opciones {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0.75rem 0 1rem;
+}
+
+.resultado-mcq-opciones > strong {
+  margin-bottom: 0.15rem;
+  color: #cbd5e1;
+  font-size: 0.9rem;
+}
+
+.resultado-mcq-opcion {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.65rem 0.75rem;
+  color: #e2e8f0;
+  background: rgba(51, 65, 85, 0.38);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 8px;
+  line-height: 1.45;
+}
+
+.resultado-mcq-opcion.correcta {
+  color: #bbf7d0;
+  background: rgba(22, 101, 52, 0.24);
+  border-color: rgba(74, 222, 128, 0.55);
+}
+
+.resultado-mcq-opcion.incorrecta {
+  color: #fecaca;
+  background: rgba(127, 29, 29, 0.28);
+  border-color: rgba(248, 113, 113, 0.58);
+}
+
+.resultado-mcq-letra {
+  min-width: 1.4rem;
+  font-weight: 750;
+}
+
+.resultado-mcq-insignia {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 0.1rem 0.45rem;
+  color: #dcfce7;
+  background: rgba(22, 101, 52, 0.55);
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.resultado-mcq-opcion.incorrecta .resultado-mcq-insignia {
+  color: #fee2e2;
+  background: rgba(153, 27, 27, 0.62);
+}
+
+@media (max-width: 600px) {
+  .resultado-mcq-opcion {
+    flex-wrap: wrap;
+  }
+}

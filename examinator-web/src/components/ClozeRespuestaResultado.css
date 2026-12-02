@@ -1,0 +1,74 @@
+.cloze-respuesta-resultado {
+  margin-top: 0.6rem;
+  padding: 0.75rem;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.45);
+}
+
+.cloze-respuesta-frase {
+  margin: 0;
+  line-height: 2.4;
+  overflow-wrap: anywhere;
+}
+
+.cloze-respuesta-hueco {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0 0.2rem;
+  padding: 0.12rem 0.5rem;
+  border: 1px solid;
+  border-radius: 6px;
+  font-weight: 700;
+}
+
+.cloze-respuesta-hueco.correcto {
+  color: #86efac;
+  border-color: rgba(34, 197, 94, 0.65);
+  background: rgba(34, 197, 94, 0.16);
+}
+
+.cloze-respuesta-hueco.incorrecto {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.7);
+  background: rgba(239, 68, 68, 0.16);
+}
+
+.cloze-respuesta-hueco.sin-calificar {
+  color: #e2e8f0;
+  border-color: rgba(148, 163, 184, 0.55);
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.cloze-respuesta-esperada {
+  color: #86efac;
+  font-size: 0.9em;
+}
+
+.cloze-respuesta-resumen {
+  margin: 0.3rem 0 0;
+  color: #cbd5e1;
+  font-size: 0.85rem;
+}
+
+.cloze-respuesta-aviso {
+  margin: 0.4rem 0 0;
+  color: #fbbf24;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
+.cloze-respuesta-resultado.compacta {
+  margin-top: 0.4rem;
+  padding: 0.45rem 0.6rem;
+}
+
+.cloze-respuesta-resultado.compacta .cloze-respuesta-frase {
+  line-height: 2;
+  font-size: 0.9rem;
+}
+
+.cloze-respuesta-resultado.compacta .cloze-respuesta-hueco {
+  padding: 0.08rem 0.35rem;
+}

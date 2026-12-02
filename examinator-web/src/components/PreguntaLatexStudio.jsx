@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import MathEditor from "./MathEditor";
 import MathToolbar from "./MathToolbar";
+import EjercicioTimer from "./EjercicioTimer";
 import { renderMixedContent } from "../utils/renderMixedContent";
 import {
   leerTranscripcionLatex,
+  parsearJsonConLatex,
 } from "../utils/normalizarLatex";
 
 const materias = [
@@ -154,7 +156,7 @@ export default function PreguntaLatexStudio({
   const [editorDestino, setEditorDestino] = useState("pregunta");
   const [mensaje, setMensaje] = useState("");
   const [guardando, setGuardando] = useState(false);
-  const promptFoto = `Analiza la imagen adjunta y transcribe fielmente el ejercicio. No inventes ni corrijas el enunciado. Usa LaTeX válido para todas las expresiones, unidades, símbolos y tablas. Si algo es ilegible, marca \\text{[ilegible]}. Identifica la materia. Calcula también una solución esperada paso a paso y criterios de evaluación, comprobando el resultado. En el enunciado y la solución, conserva cada paso en su propio renglón; para desarrollos matemáticos usa \\begin{aligned}...\\end{aligned} o \\begin{gathered}...\\end{gathered} y separa los renglones con \\\\. Devuelve únicamente este JSON válido, sin Markdown. Escapa cada barra invertida de LaTeX como \\\\ dentro de las cadenas JSON:
+  const promptFoto = `Analiza la imagen adjunta y transcribe fielmente el ejercicio. No inventes ni corrijas el enunciado. Usa LaTeX válido para todas las expresiones, unidades, símbolos y tablas. Si algo es ilegible, marca \\text{[ilegible]}. Identifica la materia. Calcula también una solución esperada paso a paso y criterios de evaluación, comprobando el resultado. En el enunciado y la solución, conserva cada paso en su propio renglón; para desarrollos matemáticos usa \\begin{aligned}...\\end{aligned} o \\begin{gathered}...\\end{gathered} y separa los renglones con \\\\. Devuelve únicamente este JSON válido, sin Markdown. En las cadenas JSON, escribe cada barra invertida de LaTeX como doble barra invertida y escapa las comillas dobles internas como \\". Por ejemplo: {"pregunta_latex":"\\\\text{La \\"fracción\\"}","respuesta_esperada_latex":"\\\\frac{1}{3}"}:
 {"materia":"${materia}","pregunta_latex":"Enunciado completo transcrito en LaTeX","respuesta_esperada_latex":"Solución esperada desarrollada paso a paso en LaTeX","explicacion":"Respuesta final y criterios de evaluación"}`;
   const promptTranscripcion = `Transcribe exactamente a código LaTeX la respuesta manuscrita de la imagen adjunta. Conserva el orden, las operaciones, unidades y pasos. No la corrijas ni la resuelvas. Si un símbolo no es legible, indícalo como \\text{[ilegible]}. Mantén cada paso en un renglón separado; usa \\begin{aligned}...\\end{aligned} cuando aplique y separa los renglones con \\\\. Devuelve únicamente el código LaTeX, sin Markdown ni bloques de código, para pegarlo directamente en el editor.`;
 
@@ -259,7 +261,7 @@ export default function PreguntaLatexStudio({
         .trim()
         .replace(/^```(?:json)?\s*/i, "")
         .replace(/\s*```$/, "");
-      const resultado = JSON.parse(limpio);
+      const resultado = parsearJsonConLatex(limpio);
       if (
         typeof resultado.puntuacion !== "number" ||
         typeof resultado.feedback !== "string"
@@ -300,6 +302,8 @@ export default function PreguntaLatexStudio({
         titulo: titulo.trim() || `${materia}: ejercicio propio`,
         pregunta: pregunta.trim(),
         solucion: solucion.trim(),
+        respuesta: respuestaLatex.trim(),
+        evaluacion: resultadoEvaluacion,
       });
       onClose();
     } catch (error) {
@@ -570,7 +574,10 @@ export default function PreguntaLatexStudio({
                 <MathEditor
                   ref={preguntaEditorRef}
                   value={pregunta}
-                  onChange={setPregunta}
+                  onChange={(value) => {
+                    setPregunta(value);
+                    setResultadoEvaluacion(null);
+                  }}
                   initialMode="codigo"
                   placeholder="Pega aquí el enunciado convertido por ChatGPT..."
                 />
@@ -587,7 +594,10 @@ export default function PreguntaLatexStudio({
                 <MathEditor
                   ref={solucionEditorRef}
                   value={solucion}
-                  onChange={setSolucion}
+                  onChange={(value) => {
+                    setSolucion(value);
+                    setResultadoEvaluacion(null);
+                  }}
                   initialMode="codigo"
                   placeholder="Pega la solución paso a paso y los criterios..."
                 />
@@ -599,13 +609,14 @@ export default function PreguntaLatexStudio({
               )}
             </div>
           </div>
-          <button type="button" onClick={guardarPractica} disabled={guardando}>
-            {guardando ? "Guardando..." : "💾 Guardar ejercicio en la carpeta del curso"}
-          </button>
         </section>
 
         <section style={{ marginTop: "1.5rem" }}>
           <h3>3. Resuélvelo con lápiz y transcribe tu escritura</h3>
+          <EjercicioTimer
+            contador="Ejercicio individual"
+            autoStart={false}
+          />
           <canvas
             ref={canvasRef}
             width={1200}
@@ -649,7 +660,10 @@ export default function PreguntaLatexStudio({
             <MathEditor
               ref={respuestaEditorRef}
               value={respuestaLatex}
-              onChange={setRespuestaLatex}
+              onChange={(value) => {
+                setRespuestaLatex(value);
+                setResultadoEvaluacion(null);
+              }}
               initialMode="codigo"
               placeholder="La respuesta manuscrita convertida a LaTeX..."
             />
@@ -686,7 +700,10 @@ export default function PreguntaLatexStudio({
           </details>
           <textarea
             value={evaluacionPegada}
-            onChange={(event) => setEvaluacionPegada(event.target.value)}
+            onChange={(event) => {
+              setEvaluacionPegada(event.target.value);
+              setResultadoEvaluacion(null);
+            }}
             rows={5}
             placeholder="Pega aquí el JSON de evaluación que devuelva ChatGPT..."
             style={{ display: "block", width: "100%", marginTop: "0.75rem" }}
@@ -802,6 +819,41 @@ export default function PreguntaLatexStudio({
             </div>
           )}
         </section>
+
+        <div
+          style={{
+            position: "sticky",
+            bottom: 0,
+            zIndex: 2,
+            display: "flex",
+            justifyContent: "flex-end",
+            marginTop: "1rem",
+            padding: "1rem 0 0.25rem",
+            background:
+              "linear-gradient(180deg, rgba(15, 23, 42, 0), #0f172a 24%)",
+          }}
+        >
+          <button
+            type="button"
+            onClick={guardarPractica}
+            disabled={guardando || !pregunta.trim() || !solucion.trim()}
+            style={{
+              padding: "0.8rem 1.2rem",
+              border: "1px solid rgba(34, 197, 94, 0.55)",
+              borderRadius: "10px",
+              background: "linear-gradient(135deg, #15803d, #166534)",
+              color: "white",
+              fontWeight: 700,
+              cursor: guardando ? "wait" : "pointer",
+            }}
+          >
+            {guardando
+              ? "Guardando..."
+              : resultadoEvaluacion
+                ? "💾 Guardar ejercicio y calificación"
+                : "💾 Guardar ejercicio"}
+          </button>
+        </div>
 
         {mensaje && (
           <p role="status" style={{ color: "#bfdbfe", marginTop: "1rem" }}>

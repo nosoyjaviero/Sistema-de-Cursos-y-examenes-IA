@@ -14,11 +14,7 @@ export const ejercicioRequiereCorreccionLatex = (item) => {
       (typeof candidato.pregunta_latex === "string" &&
         candidato.pregunta_latex.trim().length > 0) ||
       (typeof candidato.enunciado_latex === "string" &&
-        candidato.enunciado_latex.trim().length > 0) ||
-      (typeof candidato.respuesta_esperada_latex === "string" &&
-        candidato.respuesta_esperada_latex.trim().length > 0) ||
-      (typeof candidato.solucion_esperada_latex === "string" &&
-        candidato.solucion_esperada_latex.trim().length > 0),
+        candidato.enunciado_latex.trim().length > 0),
   );
 };
 

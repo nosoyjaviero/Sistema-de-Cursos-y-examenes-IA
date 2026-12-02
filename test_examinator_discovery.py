@@ -1,0 +1,34 @@
+import socket
+import unittest
+from unittest.mock import patch
+
+from zeroconf import IPVersion
+
+from examinator_discovery import ExaminatorDiscovery
+
+
+class ExaminatorDiscoveryTests(unittest.TestCase):
+    @patch("examinator_discovery._lan_ipv4_address")
+    @patch("examinator_discovery.Zeroconf")
+    def test_announces_only_on_the_selected_lan_interface(
+        self, zeroconf_class, lan_address
+    ):
+        address = "192.168.0.9"
+        lan_address.return_value = socket.inet_aton(address)
+        discovery = ExaminatorDiscovery()
+
+        discovery.start("server-id")
+
+        zeroconf_class.assert_called_once_with(
+            interfaces=[address],
+            ip_version=IPVersion.V4Only,
+        )
+        zeroconf_class.return_value.register_service.assert_called_once()
+
+        discovery.stop()
+        zeroconf_class.return_value.unregister_service.assert_called_once()
+        zeroconf_class.return_value.close.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
