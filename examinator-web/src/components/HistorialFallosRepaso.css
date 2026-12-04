@@ -8,6 +8,16 @@
   background: rgba(127, 29, 29, 0.2);
 }
 
+.historial-fallos-repaso summary {
+  color: #fca5a5;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.historial-fallos-repaso-contenido {
+  padding-top: 0.55rem;
+}
+
 .historial-fallos-repaso h4 {
   margin: 0;
   color: #fca5a5;
@@ -28,6 +38,11 @@
 
 .historial-fallos-repaso li strong {
   color: #f87171;
+}
+
+.historial-fallo-retroalimentacion {
+  margin: 0.35rem 0;
+  color: #fecaca;
 }
 
 .historial-fallos-repaso time {

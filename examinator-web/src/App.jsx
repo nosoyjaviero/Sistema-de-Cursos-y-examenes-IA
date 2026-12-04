@@ -92,6 +92,11 @@ import {
   diagnosticarClaveCloze,
   evaluarCloze,
 } from "./utils/evaluacionCloze";
+import {
+  eliminarImagenesPracticaNoReferenciadas,
+  moverImagenesPracticaOffline,
+  quitarReferenciaImagenPractica,
+} from "./utils/imagenesPractica";
 import { evaluarVerdaderoFalso } from "./utils/evaluacionVerdaderoFalso";
 import {
   guardarProgresoPractica,
@@ -151,6 +156,85 @@ import { obtenerTokenEmparejado } from "./utils/emparejamientoMovil";
 const API_URL_GLOBAL = getApiBaseUrl();
 const ES_APP_ANDROID = Capacitor.getPlatform() === "android";
 const CLAVE_EXAMEN_TEMPORAL_ANDROID = "examenes:temporal";
+const REGLAS_VALIDACION_CLOZE_PROMPT = `Antes de entregar cada ejercicio cloze, cuenta los marcadores de hueco del texto ({}, ___ o ___(n)___) y verifica que exista exactamente una respuesta por marcador, en el mismo orden. Si las cantidades no coinciden, corrige el texto o la clave conservando el sentido del ejercicio y vuelve a contar. No incluyas ningún ejercicio con cantidades diferentes.`;
+const TIPOS_PRACTICA_IMAGEN_CONFIG = [
+  { tipo: "mcq", etiqueta: "Opción múltiple", claves: ["mcq"] },
+  { tipo: "true_false", etiqueta: "Verdadero/Falso", claves: ["true_false"] },
+  { tipo: "cloze", etiqueta: "Relleno de huecos", claves: ["cloze"] },
+  { tipo: "short_answer", etiqueta: "Respuesta corta", claves: ["short_answer"] },
+  { tipo: "open_question", etiqueta: "Explicación detallada", claves: ["open_question"] },
+  {
+    tipo: "case_study",
+    etiqueta: "Caso de estudio",
+    claves: ["case_study", "experimental_caso_descriptivo"],
+  },
+  { tipo: "reading_comprehension", etiqueta: "Comprensión lectora", claves: ["reading_comprehension"] },
+  { tipo: "reading_written", etiqueta: "Comprensión escrita", claves: ["reading_written"] },
+  { tipo: "reading_true_false", etiqueta: "Lectura: Verdadero/Falso", claves: ["reading_true_false"] },
+  { tipo: "reading_cloze", etiqueta: "Lectura: completar texto", claves: ["reading_cloze"] },
+  { tipo: "reading_skill", etiqueta: "Habilidades de lectura", claves: ["reading_skill"] },
+  { tipo: "reading_matching", etiqueta: "Relacionar ideas", claves: ["reading_matching"] },
+  { tipo: "reading_sequence", etiqueta: "Ordenar secuencia", claves: ["reading_sequence"] },
+  { tipo: "writing_short", etiqueta: "Respuesta corta escrita", claves: ["writing_short"] },
+  { tipo: "writing_paraphrase", etiqueta: "Parafraseo", claves: ["writing_paraphrase"] },
+  { tipo: "writing_correction", etiqueta: "Corrección de errores", claves: ["writing_correction"] },
+  { tipo: "writing_transformation", etiqueta: "Transformación gramatical", claves: ["writing_transformation"] },
+  { tipo: "writing_essay", etiqueta: "Mini-ensayo", claves: ["writing_essay"] },
+  { tipo: "sentence_builder", etiqueta: "Constructor de oraciones", claves: ["sentence_builder"] },
+  { tipo: "formal_email", etiqueta: "Email/carta formal", claves: ["formal_email"] },
+  { tipo: "picture_description", etiqueta: "Descripción de imagen", claves: ["picture_description"] },
+  { tipo: "writing_short_libre", etiqueta: "Respuesta corta libre", claves: ["writing_short_libre"] },
+  { tipo: "writing_paraphrase_libre", etiqueta: "Parafraseo libre", claves: ["writing_paraphrase_libre"] },
+  { tipo: "writing_correction_libre", etiqueta: "Corrección libre", claves: ["writing_correction_libre"] },
+  { tipo: "writing_transformation_libre", etiqueta: "Transformación libre", claves: ["writing_transformation_libre"] },
+  { tipo: "sentence_builder_libre", etiqueta: "Constructor libre", claves: ["sentence_builder_libre"] },
+  { tipo: "picture_description_libre", etiqueta: "Descripción de imagen libre", claves: ["picture_description_libre"] },
+  { tipo: "oraciones_propias", etiqueta: "Oraciones propias", claves: ["oraciones_propias"] },
+  { tipo: "constructor_oraciones", etiqueta: "Constructor de oraciones con palabras", claves: ["constructor_oraciones"] },
+  { tipo: "code_mcq", etiqueta: "Programación: opción múltiple", claves: ["codigo_mcq"] },
+  { tipo: "code_como_ejemplo", etiqueta: "Programación: como el ejemplo", claves: ["codigo_como_ejemplo"] },
+  { tipo: "code_encontrar_error", etiqueta: "Programación: encontrar error", claves: ["codigo_encontrar_error"] },
+  { tipo: "code_que_pasa_si", etiqueta: "Programación: ¿qué pasa si...?", claves: ["codigo_que_pasa_si"] },
+  { tipo: "code_industria", etiqueta: "Programación: industria", claves: ["codigo_industria"] },
+  { tipo: "code_error_industria", etiqueta: "Programación: error en industria", claves: ["codigo_error_industria"] },
+];
+
+const obtenerTiposPracticaImagenConfigurables = (config) => {
+  const tipos = TIPOS_PRACTICA_IMAGEN_CONFIG.filter(({ claves }) =>
+    claves.some((clave) => Number(config[clave]) > 0),
+  ).map(({ tipo, etiqueta, claves }) => ({
+    tipo,
+    etiqueta,
+    cantidad: claves.reduce(
+      (total, clave) => total + (Number(config[clave]) || 0),
+      0,
+    ),
+  }));
+  if (
+    config.idioma_tipo &&
+    !tipos.some(({ tipo }) => tipo === config.idioma_tipo)
+  ) {
+    tipos.push({
+      tipo: config.idioma_tipo,
+      etiqueta: `Ejercicio de idioma: ${config.idioma_tipo}`,
+      cantidad: 1,
+    });
+  }
+  return tipos;
+};
+
+const leerImagenComoBase64 = (archivo) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      typeof reader.result === "string"
+        ? resolve(reader.result)
+        : reject(new Error("No se pudo leer la imagen seleccionada."));
+    reader.onerror = () =>
+      reject(new Error("No se pudo leer la imagen seleccionada."));
+    reader.readAsDataURL(archivo);
+  });
+
 const SERVIDOR_PC_CONFIGURADO =
   ES_APP_ANDROID &&
   (() => {
@@ -6426,6 +6510,20 @@ function App() {
               oracionDefConstr = orcList[resultado.subindice] || null;
             }
 
+            const metadataError =
+              preguntaOriginal?.metadata ||
+              preguntaPadre?.metadata ||
+              resultado.metadata ||
+              null;
+            const imagenMetadataError =
+              resultado.metadata?.imagen ??
+              preguntaOriginal?.metadata?.imagen ??
+              preguntaPadre?.metadata?.imagen;
+            const imagenMetadataUrlError =
+              resultado.metadata?.imagen_url ??
+              preguntaOriginal?.metadata?.imagen_url ??
+              preguntaPadre?.metadata?.imagen_url;
+
             errores.push({
               ...resultado,
               // 🔥 INCLUIR PREGUNTA ORIGINAL COMPLETA para tipos complejos (reading, writing, etc.)
@@ -6451,6 +6549,10 @@ function App() {
                 resultado.tipo ||
                 preguntaOriginal?.tipo ||
                 examen.tipo_pregunta,
+              imagen_url:
+                resultado.imagen_url ??
+                preguntaOriginal?.imagen_url ??
+                preguntaPadre?.imagen_url,
               tipo_padre: preguntaPadre?.tipo || null, // 🔥 Tipo de la pregunta padre para subpreguntas
               opciones: opcionesFinales,
               respuesta_correcta: resultado.respuesta_correcta,
@@ -6530,11 +6632,17 @@ function App() {
               feedback:
                 resultado.feedback || preguntaOriginal?.feedback || null,
               // 🔥 METADATA COMPLETA para criterios de evaluación - también de la pregunta padre
-              metadata:
-                preguntaOriginal?.metadata ||
-                preguntaPadre?.metadata ||
-                resultado.metadata ||
-                null,
+              metadata: metadataError
+                ? {
+                    ...metadataError,
+                    ...(imagenMetadataError !== undefined
+                      ? { imagen: imagenMetadataError }
+                      : {}),
+                    ...(imagenMetadataUrlError !== undefined
+                      ? { imagen_url: imagenMetadataUrlError }
+                      : {}),
+                  }
+                : null,
               historial_respuestas:
                 resultado.historial_respuestas ||
                 preguntaOriginal?.historial_respuestas ||
@@ -6691,9 +6799,11 @@ function App() {
                 null,
               // 🔥 CAMPOS PARA PICTURE_DESCRIPTION
               imagen:
-                resultado.imagen ||
-                preguntaOriginal?.imagen ||
-                preguntaOriginal?.metadata?.imagen ||
+                resultado.imagen ??
+                preguntaOriginal?.imagen ??
+                preguntaPadre?.imagen ??
+                preguntaOriginal?.metadata?.imagen ??
+                preguntaPadre?.metadata?.imagen ??
                 null,
               que_describir:
                 resultado.que_describir ||
@@ -7128,8 +7238,38 @@ function App() {
                 oracionDefConstr = orcList[resultado.subindice] || null;
               }
 
+              const imagen =
+                resultado.imagen ??
+                preguntaOriginal?.imagen ??
+                preguntaPadre?.imagen;
+              const imagenUrl =
+                resultado.imagen_url ??
+                preguntaOriginal?.imagen_url ??
+                preguntaPadre?.imagen_url;
+              const imagenMetadata =
+                resultado.metadata?.imagen ??
+                preguntaOriginal?.metadata?.imagen ??
+                preguntaPadre?.metadata?.imagen;
+              const imagenMetadataUrl =
+                resultado.metadata?.imagen_url ??
+                preguntaOriginal?.metadata?.imagen_url ??
+                preguntaPadre?.metadata?.imagen_url;
+              const metadataAcierto = {
+                ...(preguntaPadre?.metadata || {}),
+                ...(preguntaOriginal?.metadata || {}),
+                ...(resultado.metadata || {}),
+                ...(imagenMetadata !== undefined
+                  ? { imagen: imagenMetadata }
+                  : {}),
+                ...(imagenMetadataUrl !== undefined
+                  ? { imagen_url: imagenMetadataUrl }
+                  : {}),
+              };
+
               aciertos.push({
                 ...resultado,
+                ...(imagen !== undefined ? { imagen } : {}),
+                ...(imagenUrl !== undefined ? { imagen_url: imagenUrl } : {}),
                 examen_id: examen.id,
                 archivo: examen.archivo,
                 carpeta_ruta:
@@ -7246,10 +7386,9 @@ function App() {
                   null,
                 // 🔥 METADATA COMPLETA para criterios de evaluación
                 metadata:
-                  resultado.metadata ||
-                  preguntaOriginal?.metadata ||
-                  preguntaPadre?.metadata ||
-                  null,
+                  Object.keys(metadataAcierto).length > 0
+                    ? metadataAcierto
+                    : null,
                 // Campos de repetición espaciada
                 intervalo: resultado.intervalo || 1,
                 repeticiones: resultado.repeticiones || 0,
@@ -7894,7 +8033,9 @@ Responde SOLO con JSON válido:
       "puntos": 2
     }
   ]
-}`,
+}
+
+${REGLAS_VALIDACION_CLOZE_PROMPT}`,
 
       short_answer: `Genera ${config.cantidad || 1} pregunta(s) de respuesta corta.
 Responde SOLO con JSON válido:
@@ -7999,7 +8140,9 @@ Responde SOLO con JSON válido:
       "puntos": 2
     }
   ]
-}`,
+}
+
+${REGLAS_VALIDACION_CLOZE_PROMPT}`,
 
       reading_skill: `Genera ${config.cantidad || 1} ejercicio(s) de habilidades de lectura en ${langName}.
 Responde SOLO con JSON válido:
@@ -9700,6 +9843,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       }
       if (esCorrecta) console.log("✅ Respuesta MCQ/V/F/CLOZE CORRECTA");
     } else if (
+      !esCloze &&
       feedbackIA &&
       (feedbackIA.esSuficiente || feedbackIA.puntaje >= 70)
     ) {
@@ -9721,7 +9865,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       jsonCalificacionSentenceBuilderError ||
       jsonCalificacionSentenceBuilderLibreError ||
       (jsonCalificacionOracionesPropError?.find?.((x) => x) ?? null);
-    if (calificacionIAActiva) {
+    if (calificacionIAActiva && !esCloze) {
       esCorrecta = calificacionIAActiva.correcto;
       console.log(
         `🤖 Calificación externa de IA: correcto=${esCorrecta}, puntos=${calificacionIAActiva.puntos_obtenidos || calificacionIAActiva.puntos}`,
@@ -10365,6 +10509,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
         );
       }
     } else if (
+      !esCloze &&
       feedbackIAAcierto &&
       (feedbackIAAcierto.esSuficiente || feedbackIAAcierto.puntaje >= 70)
     ) {
@@ -10379,7 +10524,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       jsonCalificacionEmailAcierto ||
       jsonCalificacionWritingAcierto ||
       (jsonCalificacionOracionesPropAcierto?.find?.((x) => x) ?? null);
-    if (calificacionIAActivaAcierto) {
+    if (calificacionIAActivaAcierto && !esCloze) {
       esCorrecta = calificacionIAActivaAcierto.correcto;
       console.log(
         `🤖 Calificación externa de IA (aciertos): correcto=${esCorrecta}, puntos=${calificacionIAActivaAcierto.puntos_obtenidos || calificacionIAActivaAcierto.puntos}`,
@@ -11572,26 +11717,134 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     }
   };
 
+  const obtenerRutaImagenGuardada = (pregunta) => {
+    const referencias = [
+      pregunta?.metadata?.imagen,
+      pregunta?.metadata?.imagen_url,
+      pregunta?.metadata?.imagen_archivo,
+      pregunta?.imagen,
+      pregunta?.imagen_url,
+      pregunta?.imagen_archivo,
+    ];
+    for (const referencia of referencias) {
+      const ruta =
+        typeof referencia === "string" ? referencia : referencia?.url;
+      if (typeof ruta === "string" && ruta.trim()) return ruta;
+    }
+    return null;
+  };
+
+  const obtenerUrlImagenPregunta = (pregunta) => {
+    const url = obtenerRutaImagenGuardada(pregunta);
+    if (!url || typeof url !== "string") return null;
+    if (/^(https?:|data:|blob:)/i.test(url)) return url;
+    return `${API_URL}/${url.replace(/\\/g, "/").replace(/^\/+/, "")}`;
+  };
+
+  const quitarImagenPregunta = async (preguntaIndex, pregunta) => {
+    try {
+      const rutaImagen = obtenerRutaImagenGuardada(pregunta);
+      const preguntasActualizadas = [...preguntasExamen];
+      const preguntaActualizada = {
+        ...preguntasActualizadas[preguntaIndex],
+        metadata: { ...(preguntasActualizadas[preguntaIndex]?.metadata || {}) },
+      };
+      if (typeof preguntaActualizada.metadata.imagen === "object") {
+        preguntaActualizada.metadata.imagen = {
+          ...preguntaActualizada.metadata.imagen,
+        };
+        delete preguntaActualizada.metadata.imagen.url;
+      } else {
+        preguntaActualizada.metadata.imagen = null;
+      }
+      delete preguntaActualizada.metadata.imagen_archivo;
+      delete preguntaActualizada.metadata.imagen_url;
+      delete preguntaActualizada.metadata.image_url;
+      if (typeof preguntaActualizada.imagen === "object") {
+        preguntaActualizada.imagen = { ...preguntaActualizada.imagen };
+        delete preguntaActualizada.imagen.url;
+      } else {
+        preguntaActualizada.imagen = null;
+      }
+      delete preguntaActualizada.imagen_archivo;
+      delete preguntaActualizada.imagen_url;
+      delete preguntaActualizada.image_url;
+      preguntasActualizadas[preguntaIndex] = preguntaActualizada;
+
+      const practicaActualizada = quitarReferenciaImagenPractica(
+        { ...examenActivo, preguntas: preguntasActualizadas },
+        rutaImagen,
+      );
+      await guardarPracticaEnCarpeta(practicaActualizada, {});
+      setPreguntasExamen(practicaActualizada.preguntas);
+      setExamenActivo(practicaActualizada);
+
+      if (
+        USAR_DATOS_OFFLINE &&
+        typeof rutaImagen === "string" &&
+        rutaImagen
+      ) {
+        await limpiarImagenesOffline({
+          metadata: { imagen: { url: rutaImagen } },
+        });
+      } else if (
+        typeof rutaImagen === "string" &&
+        rutaImagen.includes("extracciones/")
+      ) {
+        const response = await fetch(
+          `${API_URL}/api/eliminar-imagen-practica`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ruta: rutaImagen }),
+          },
+        );
+        if (!response.ok) {
+          throw new Error(
+            `No se pudo borrar el archivo de imagen (${response.status}).`,
+          );
+        }
+      }
+
+      setMensaje({ tipo: "exito", texto: "✅ Imagen eliminada" });
+    } catch (error) {
+      console.error("Error quitando imagen de la pregunta:", error);
+      setMensaje({
+        tipo: "error",
+        texto: `No se pudo eliminar la imagen: ${error.message}`,
+      });
+    }
+  };
+
   // 🖼️ FUNCIÓN PARA GUARDAR IMAGEN INMEDIATAMENTE AL CARGAR
-  // Esta función se llama cuando el usuario carga una imagen en picture_description
+  // Guarda una imagen asociada a cualquier tipo de pregunta.
   const guardarImagenInmediata = async (
     base64Data,
     preguntaIndex,
     pregunta,
+    nombreArchivoOriginal = "",
   ) => {
+    const rutaImagenAnterior = obtenerRutaImagenGuardada(pregunta);
+
     if (USAR_DATOS_OFFLINE) {
       const preguntasActualizadas = [...preguntasExamen];
       const preguntaActualizada = {
         ...preguntasActualizadas[preguntaIndex],
       };
+      const imagenAnterior =
+        typeof preguntaActualizada.metadata?.imagen === "object"
+          ? preguntaActualizada.metadata.imagen
+          : {};
       preguntaActualizada.imagen = {
-        ...(preguntaActualizada.imagen || {}),
+        ...(typeof preguntaActualizada.imagen === "object"
+          ? preguntaActualizada.imagen
+          : {}),
         url: base64Data,
       };
       preguntaActualizada.metadata = {
         ...(preguntaActualizada.metadata || {}),
         imagen: {
-          ...(preguntaActualizada.metadata?.imagen || {}),
+          ...imagenAnterior,
           url: base64Data,
         },
       };
@@ -11599,10 +11852,20 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       setPreguntasExamen(preguntasActualizadas);
 
       if (examenActivo) {
-        await guardarPracticaEnCarpeta(
+        const practicaActualizada = quitarReferenciaImagenPractica(
           { ...examenActivo, preguntas: preguntasActualizadas },
+          rutaImagenAnterior,
+        );
+        await guardarPracticaEnCarpeta(
+          practicaActualizada,
           { [preguntaIndex]: base64Data },
         );
+        if (rutaImagenAnterior && rutaImagenAnterior !== base64Data) {
+          await limpiarImagenesOffline({
+            metadata: { imagen: { url: rutaImagenAnterior } },
+          });
+        }
+        setExamenActivo(practicaActualizada);
       }
       return base64Data;
     }
@@ -11610,9 +11873,10 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     try {
       // Obtener la carpeta de la práctica actual
       const carpeta =
+        examenActivo?.carpeta_ruta ||
         examenActivo?.carpeta ||
-        carpetaSeleccionada?.nombre ||
-        practicas[practicaIndex]?.carpeta ||
+        carpetaExamen?.ruta ||
+        carpetaPractica ||
         "Sin carpeta";
 
       console.log(`📸 Guardando imagen inmediatamente...`);
@@ -11620,10 +11884,26 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       console.log(`   Pregunta index: ${preguntaIndex}`);
 
       // Obtener nombre del archivo
-      const nombreArchivo =
-        pregunta?.metadata?.imagen?.nombre_archivo_sugerido ||
-        pregunta?.imagen?.nombre_archivo_sugerido ||
-        `imagen_pregunta_${preguntaIndex}.png`;
+      const extensionArchivo = nombreArchivoOriginal.match(/\.([a-z0-9]+)$/i)?.[1];
+      const extensionMime = base64Data.match(/^data:image\/([a-z0-9]+)/i)?.[1];
+      const extension = (extensionArchivo || extensionMime || "png")
+        .toLowerCase()
+        .replace("jpeg", "jpg");
+      const extensionSegura = [
+        "avif",
+        "bmp",
+        "gif",
+        "jpg",
+        "png",
+        "svg",
+        "webp",
+      ].includes(extension)
+        ? extension
+        : "png";
+      const idArchivo = String(examenActivo?.id || "practica")
+        .replace(/[^a-zA-Z0-9_-]/g, "_")
+        .slice(0, 40);
+      const nombreArchivo = `imagen_practica_${idArchivo}_${preguntaIndex}_${Date.now()}.${extensionSegura}`;
 
       console.log(`   Nombre archivo: ${nombreArchivo}`);
 
@@ -11648,23 +11928,58 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
           if (!preguntasActualizadas[preguntaIndex].metadata) {
             preguntasActualizadas[preguntaIndex].metadata = {};
           }
-          if (!preguntasActualizadas[preguntaIndex].metadata.imagen) {
-            preguntasActualizadas[preguntaIndex].metadata.imagen = {};
+          const imagenAnterior =
+            typeof preguntasActualizadas[preguntaIndex].metadata.imagen ===
+            "object"
+              ? preguntasActualizadas[preguntaIndex].metadata.imagen
+              : {};
+          preguntasActualizadas[preguntaIndex].metadata.imagen = {
+            ...imagenAnterior,
+            url: datos.ruta,
+          };
+          if (preguntasActualizadas[preguntaIndex].imagen) {
+            const imagenRaiz = preguntasActualizadas[preguntaIndex].imagen;
+            preguntasActualizadas[preguntaIndex].imagen = {
+              ...(typeof imagenRaiz === "object" ? imagenRaiz : {}),
+              url: datos.ruta,
+            };
           }
-          preguntasActualizadas[preguntaIndex].metadata.imagen.url = datos.ruta;
           setPreguntasExamen(preguntasActualizadas);
 
           // También actualizar en la práctica si está disponible
           if (examenActivo && examenActivo.preguntas) {
-            const practicaActualizada = {
-              ...examenActivo,
-              preguntas: preguntasActualizadas,
-            };
+            const practicaActualizada = quitarReferenciaImagenPractica(
+              { ...examenActivo, preguntas: preguntasActualizadas },
+              rutaImagenAnterior,
+            );
             // Guardar la práctica actualizada
             await guardarPracticaEnCarpeta(practicaActualizada, {
               [preguntaIndex]: base64Data,
             });
+            setExamenActivo(practicaActualizada);
             console.log(`✅ Práctica actualizada con la nueva imagen`);
+          }
+        }
+
+        if (
+          rutaImagenAnterior &&
+          rutaImagenAnterior !== datos.ruta &&
+          rutaImagenAnterior.includes("extracciones/")
+        ) {
+          const responseEliminar = await fetch(
+            `${API_URL}/api/eliminar-imagen-practica`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ruta: rutaImagenAnterior }),
+            },
+          );
+          if (!responseEliminar.ok) {
+            setMensaje({
+              tipo: "warning",
+              texto:
+                "La nueva imagen se guardó, pero no se pudo borrar el archivo anterior.",
+            });
           }
         }
 
@@ -11678,6 +11993,50 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     } catch (error) {
       console.error("❌ Error al guardar imagen inmediata:", error);
       return null;
+    }
+  };
+
+  const pegarImagenEnPregunta = async (
+    event,
+    preguntaIndex,
+    pregunta,
+    configuracion,
+  ) => {
+    const items = Array.from(event.clipboardData?.items || []);
+    const itemImagen = items.find((item) => item.type.startsWith("image/"));
+    const archivo =
+      itemImagen?.getAsFile() ||
+      Array.from(event.clipboardData?.files || []).find((file) =>
+        file.type.startsWith("image/"),
+      );
+    if (!archivo) return;
+
+    event.preventDefault();
+    if (!configuracion.adjuntar) {
+      setMensaje({
+        tipo: "warning",
+        texto: "Activa «Adjuntar imagen» para este tipo de pregunta.",
+      });
+      return;
+    }
+
+    try {
+      const base64 = await leerImagenComoBase64(archivo);
+      const ruta = await guardarImagenInmediata(
+        base64,
+        preguntaIndex,
+        pregunta,
+        archivo.name,
+      );
+      if (!ruta) {
+        throw new Error("No se pudo guardar la imagen pegada.");
+      }
+      setMensaje({ tipo: "exito", texto: "✅ Imagen pegada en la pregunta" });
+    } catch (error) {
+      setMensaje({
+        tipo: "error",
+        texto: `No se pudo pegar la imagen: ${error.message}`,
+      });
     }
   };
 
@@ -11932,9 +12291,31 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     );
   };
 
+  const limpiarImagenesOffline = async (referencia) => {
+    const categorias = ["examenes", "practicas", "flashcards", "notas"];
+    const [itemsPorCategoria, archivos] = await Promise.all([
+      Promise.all(
+        categorias.map((categoria) =>
+          leerDatoOffline(`datos:${categoria}`, []),
+        ),
+      ),
+      leerDatoOffline("archivos:locales", []),
+    ]);
+    const itemsRestantes = itemsPorCategoria.flat();
+    const archivosActualizados = eliminarImagenesPracticaNoReferenciadas(
+      archivos,
+      referencia,
+      itemsRestantes,
+    );
+    if (archivosActualizados.length !== archivos.length) {
+      await guardarDatoOffline("archivos:locales", archivosActualizados);
+    }
+  };
+
   const eliminarPracticaPersistida = async (practica) => {
     if (USAR_DATOS_OFFLINE) {
       await eliminarPracticaDeCache(practica.id);
+      await limpiarImagenesOffline(practica);
       return { offline: true };
     }
 
@@ -12124,6 +12505,43 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       }
       console.error("Error guardando práctica en carpeta:", error);
       throw error;
+    }
+  };
+
+  const cambiarIndicacionesPromptImagen = (preguntaIndex, valor) => {
+    const preguntasActualizadas = preguntasExamen.map((pregunta, index) =>
+      index === preguntaIndex
+        ? {
+            ...pregunta,
+            metadata: {
+              ...(pregunta.metadata || {}),
+              instrucciones_adicionales_imagen: valor,
+            },
+          }
+        : pregunta,
+    );
+    const practicaActualizada = examenActivo
+      ? { ...examenActivo, preguntas: preguntasActualizadas }
+      : null;
+    setPreguntasExamen(preguntasActualizadas);
+    if (practicaActualizada) setExamenActivo(practicaActualizada);
+    return practicaActualizada;
+  };
+
+  const guardarIndicacionesPromptImagen = async (preguntaIndex, valor) => {
+    const practicaActualizada = cambiarIndicacionesPromptImagen(
+      preguntaIndex,
+      valor,
+    );
+    if (!practicaActualizada) return;
+
+    try {
+      await guardarPracticaEnCarpeta(practicaActualizada, {});
+    } catch (error) {
+      setMensaje({
+        tipo: "error",
+        texto: `No se pudieron guardar las indicaciones del prompt: ${error.message}`,
+      });
     }
   };
 
@@ -20003,7 +20421,7 @@ JSON:`;
     // Sección Experimental
     experimental_caso_descriptivo: 0,
     experimental_tipo_caso: "descriptivo",
-    experimental_incluir_imagen: false,
+    imagenes_por_tipo: {},
     // Idiomas con cantidad
     reading_comprehension: 0, // Comprensión lectora (texto + MCQ)
     reading_comprehension_lang: "ingles",
@@ -20360,6 +20778,19 @@ JSON:`;
     setModalPracticaAbierto(true);
   };
 
+  const actualizarPreferenciaImagenTipo = (tipo, preferencia, valor) => {
+    setPreguntasPropiasConfig((configActual) => ({
+      ...configActual,
+      imagenes_por_tipo: {
+        ...configActual.imagenes_por_tipo,
+        [tipo]: {
+          ...(configActual.imagenes_por_tipo?.[tipo] || {}),
+          [preferencia]: valor,
+        },
+      },
+    }));
+  };
+
   // 🎯 Generar instrucciones para ChatGPT
   const generarInstruccionesChatGPT = () => {
     const {
@@ -20372,7 +20803,6 @@ JSON:`;
       tipo_caso,
       experimental_caso_descriptivo,
       experimental_tipo_caso,
-      experimental_incluir_imagen,
       reading_comprehension,
       reading_comprehension_lang,
       reading_comprehension_preguntas,
@@ -20525,6 +20955,16 @@ JSON:`;
       preguntasPropiasConfig.sentence_builder_libre > 0 ||
       preguntasPropiasConfig.picture_description_libre > 0 ||
       preguntasPropiasConfig.oraciones_propias > 0;
+    const tiposConPromptImagen = obtenerTiposPracticaImagenConfigurables(
+      preguntasPropiasConfig,
+    ).filter(
+      ({ tipo }) =>
+        preguntasPropiasConfig.imagenes_por_tipo?.[tipo]?.solicitar_prompt,
+    );
+    const incluirPromptImagenPorTipo = (tipo) =>
+      Boolean(
+        preguntasPropiasConfig.imagenes_por_tipo?.[tipo]?.solicitar_prompt,
+      );
 
     let instrucciones = `GENERA ejercicios en formato JSON para un sistema de práctica.
 
@@ -20541,6 +20981,17 @@ ${
 - Si el idioma es "frances", TODO el contenido debe ser en FRANCÉS
 - NO mezcles español con el idioma objetivo
 - El campo "pregunta" principal puede estar en español (son instrucciones), pero "texto_lectura", "oraciones", "respuestas" etc. deben estar en el idioma objetivo
+`
+    : ""
+}
+${
+  tiposConPromptImagen.length > 0
+    ? `
+🖼️ PROMPTS DE IMAGEN SOLICITADOS SOLO PARA ESTOS TIPOS:
+- Tipos habilitados: ${tiposConPromptImagen.map(({ tipo }) => `"${tipo}"`).join(", ")}.
+- Solo para esos tipos, decide si una imagen ayuda a resolver el ejercicio y, si sí, agrega en "metadata" el campo "prompt_generador_imagen".
+- El prompt debe describir la imagen pertinente al ejercicio, sin revelar la respuesta ni incluir conclusiones. Omite el campo cuando no aporte valor.
+- Para los demás tipos, no generes prompts ni campos de imagen.
 `
     : ""
 }
@@ -20641,7 +21092,7 @@ FORMATO REQUERIDO (los // son solo anotaciones explicativas, NO los incluyas en 
 
     // 🔬 EXPERIMENTAL - Estudio de Casos
     if (experimental_caso_descriptivo > 0) {
-      instrucciones += `  // ${experimental_caso_descriptivo} ESTUDIO(S) DE CASOS EXPERIMENTAL(ES) (tipo: "case_study", subtipo: "${experimental_tipo_caso}")${experimental_incluir_imagen ? " + IMÁGENES (TÚ DECIDES CUÁNTAS: 0-5)" : ""}:
+      instrucciones += `  // ${experimental_caso_descriptivo} ESTUDIO(S) DE CASOS EXPERIMENTAL(ES) (tipo: "case_study", subtipo: "${experimental_tipo_caso}")${incluirPromptImagenPorTipo("case_study") ? " + PROMPTS DE IMAGEN SOLO SI SON ÚTILES" : ""}:
   // Tipo seleccionado: ${tiposCasoDescripcion[experimental_tipo_caso]}
   {
     "tipo": "case_study",
@@ -20654,7 +21105,7 @@ FORMATO REQUERIDO (los // son solo anotaciones explicativas, NO los incluyas en 
       "scenario": "Escenario específico con hechos observables",
       "datos_clave": ["Dato relevante 1", "Dato relevante 2", "Dato relevante 3", "Dato relevante 4"],
       "actores_involucrados": ["Actor 1", "Actor 2", "Actor 3"]${
-        experimental_incluir_imagen
+        incluirPromptImagenPorTipo("case_study")
           ? `,
       "prompts_imagen": [
         {
@@ -22280,8 +22731,12 @@ ${transformacionesEjemplo.join(",\n")}
     "imagen": {
       "url": "",
       "descripcion_escena": "<<GENERA una descripción CONCRETA de la escena en ${langName}>>",
-      "elementos_clave": ["<<Elemento 1>>, "<<Elemento 2>>", "<<Elemento 3>>"],
-      "prompt_generador_imagen": "<<GENERA un prompt COMPLETO para DALL-E 3. Mínimo 50 palabras.>>"
+      "elementos_clave": ["<<Elemento 1>>, "<<Elemento 2>>", "<<Elemento 3>>"]${
+        incluirPromptImagenPorTipo("picture_description")
+          ? `,
+      "prompt_generador_imagen": "<<GENERA un prompt COMPLETO para DALL-E 3. Mínimo 50 palabras.>>"`
+          : ""
+      }
     },
     "que_describir": ${JSON.stringify(config.que_describir)},
     "vocabulario_esperado": ${JSON.stringify(config.vocabulario_esperado)},
@@ -22521,7 +22976,11 @@ ${transformacionesEjemplo.join(",\n")}
     "metadata": {
       "idioma": "${picture_description_libre_lang}",
       "es_libre": true,
-      "prompt_generador_imagen": "<<GENERA UN PROMPT DETALLADO Y ÚNICO PARA DALL-E/MIDJOURNEY (Escena ${i + 1}/${picture_description_libre}): Describe una escena específica DIFERENTE con personas, objetos, lugar, acciones, colores, iluminación. Mínimo 50 palabras. Debe ser completamente diferente a otras escenas.>>",
+      ${
+        incluirPromptImagenPorTipo("picture_description_libre")
+          ? `"prompt_generador_imagen": "<<GENERA UN PROMPT DETALLADO Y ÚNICO PARA DALL-E/MIDJOURNEY (Escena ${i + 1}/${picture_description_libre}): Describe una escena específica DIFERENTE con personas, objetos, lugar, acciones, colores, iluminación. Mínimo 50 palabras. Debe ser completamente diferente a otras escenas.>>",`
+          : ""
+      }
       "descripcion_escena": "<<Descripción breve de la escena ${i + 1} en ${langName}>>",
       "elementos_requeridos": ["<<Elemento en ${langName}>>", "<<Elemento en ${langName}>>", "<<Elemento en ${langName}>>"],
       "vocabulario_sugerido": ["<<Palabra en ${langName.toUpperCase()}>>", "<<Palabra en ${langName.toUpperCase()}>>", "<<Palabra en ${langName.toUpperCase()}>>"],
@@ -22762,7 +23221,7 @@ ${ejerciciosPDL.join(",\n")},
       );
     if (experimental_caso_descriptivo > 0)
       cantidades.push(
-        `${experimental_caso_descriptivo} tipo "case_study" EXPERIMENTAL (subtipo: ${experimental_tipo_caso})${experimental_incluir_imagen ? " + IMÁGENES" : ""}`,
+        `${experimental_caso_descriptivo} tipo "case_study" EXPERIMENTAL (subtipo: ${experimental_tipo_caso})${preguntasPropiasConfig.imagenes_por_tipo?.case_study?.adjuntar ? " + IMAGEN" : ""}${incluirPromptImagenPorTipo("case_study") ? " + PROMPT" : ""}`,
       );
     if (reading_comprehension > 0)
       cantidades.push(
@@ -22823,7 +23282,7 @@ ${ejerciciosPDL.join(",\n")},
       );
     if (picture_description > 0)
       cantidades.push(
-        `${picture_description} tipo "picture_description" en ${idiomasNombre[picture_description_lang]} (${picture_description_oraciones || 5} oraciones, nivel ${picture_description_nivel || "B1"}) ⚠️ INCLUYE PROMPT PARA GENERAR IMAGEN`,
+        `${picture_description} tipo "picture_description" en ${idiomasNombre[picture_description_lang]} (${picture_description_oraciones || 5} oraciones, nivel ${picture_description_nivel || "B1"})${incluirPromptImagenPorTipo("picture_description") ? " + PROMPT PARA GENERAR IMAGEN" : ""}`,
       );
     if (idioma_tipo)
       cantidades.push(
@@ -22872,7 +23331,10 @@ ${ejerciciosPDL.join(",\n")},
       );
 
     let reglasAdicionales = "";
-    if (experimental_caso_descriptivo > 0 && experimental_incluir_imagen) {
+    if (
+      experimental_caso_descriptivo > 0 &&
+      incluirPromptImagenPorTipo("case_study")
+    ) {
       reglasAdicionales = `
 10. ⚠️ GENERAR PROMPTS PARA IMÁGENES DEL CASO DE ESTUDIO:
     TÚ DECIDES CUÁNTAS IMÁGENES NECESITA EL EJERCICIO (0-5 imágenes según lo que el caso requiera).
@@ -22919,7 +23381,7 @@ REGLAS:
    - Las propiedades del JSON DEBEN usar comillas dobles: "tipo", "pregunta", etc.
    - DENTRO del contenido de texto, usa comillas simples: "texto": "I said 'hello'"
    - NUNCA: "texto": "I said "hello""  ← Esto rompe el JSON
-4. Para cloze: usa {} para cada hueco, y "answers" debe tener el mismo número de elementos
+4. Para cloze y reading_cloze: valida la cantidad y el orden de los marcadores y las respuestas con estas reglas: ${REGLAS_VALIDACION_CLOZE_PROMPT}
 5. Para mcq: respuesta_correcta debe ser "A", "B", "C" o "D"
 6. Para true_false: respuesta_correcta debe ser "verdadero" o "falso"
 7. Para short_answer: incluye palabras_clave para evaluar la respuesta
@@ -24045,6 +24507,11 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
           };
         }
 
+        preguntaNorm.metadata = {
+          ...(p.metadata || {}),
+          ...(preguntaNorm.metadata || {}),
+        };
+
         return preguntaNorm;
       });
 
@@ -24099,6 +24566,9 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
         carpeta: carpetaNombre,
         carpeta_ruta: carpetaNombre,
         preguntas: preguntasNormalizadas,
+        configuracion_imagenes: {
+          por_tipo: preguntasPropiasConfig.imagenes_por_tipo || {},
+        },
         respuestas: {},
         fecha: new Date().toISOString(),
         completada: false,
@@ -25032,22 +25502,26 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
             });
           });
         }
-        // Si es reading_cloze con respuestas, formatear respuesta correcta
+        // Guardar el texto y la clave para calificar Cloze de forma determinista.
         else if (
-          pregunta.tipo === "reading_cloze" &&
-          pregunta.metadata?.respuestas
+          pregunta.tipo === "cloze" ||
+          pregunta.tipo === "reading_cloze"
         ) {
-          const respuestasCorrectasTexto = pregunta.metadata.respuestas
-            .map((r, i) => `${i + 1}. ${r}`)
-            .join(", ");
           preguntasDesglosadas.push({
             pregunta: pregunta.pregunta,
             tipo: pregunta.tipo,
             respuesta_usuario: respuestaUsuarioCompleta,
-            respuesta_correcta: respuestasCorrectasTexto,
-            texto_con_huecos: pregunta.metadata.texto_con_huecos,
-            respuestas_array: pregunta.metadata.respuestas,
-            puntos: pregunta.puntos || 3,
+            respuesta_correcta: pregunta.respuesta_correcta || "",
+            texto_con_huecos:
+              pregunta.texto_con_huecos ||
+              pregunta.metadata?.texto_con_huecos,
+            text_with_gaps:
+              pregunta.text_with_gaps || pregunta.metadata?.text_with_gaps,
+            answers: pregunta.answers,
+            respuestas_correctas: pregunta.respuestas_correctas,
+            metadata: pregunta.metadata || {},
+            puntos:
+              pregunta.puntos || (pregunta.tipo === "reading_cloze" ? 3 : 2),
             indice_original: index,
             es_subpregunta: false,
           });
@@ -25418,20 +25892,49 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
       // Normalizar resultados usando el mapeo desglosado
       const resultadosNormalizados = calificacion.resultados.map((r, index) => {
         const preguntaDesglosada = preguntasDesglosadas[index] || {};
-        const puntosObtenidos = r.puntos || 0;
-        const puntosMaximos =
+        let puntosObtenidos = r.puntos || 0;
+        let puntosMaximos =
           r.puntos_maximos || preguntaDesglosada.puntos || 2;
-        const porcentajePregunta =
+        let porcentajePregunta =
           puntosMaximos > 0 ? (puntosObtenidos / puntosMaximos) * 100 : 0;
+
+        // Verificar Cloze localmente para no confiar en el umbral de la IA.
+        const esCloze =
+          preguntaDesglosada.tipo === "cloze" ||
+          preguntaDesglosada.tipo === "reading_cloze";
+        let feedbackCloze = null;
+        let esCorrectoVerificado =
+          r.correcto ?? puntosObtenidos >= puntosMaximos * 0.5;
+
+        if (esCloze) {
+          const resultadoCloze = evaluarCloze(
+            preguntaDesglosada,
+            preguntaDesglosada.respuesta_usuario,
+          );
+          if (resultadoCloze) {
+            puntosObtenidos = resultadoCloze.puntos;
+            puntosMaximos = resultadoCloze.puntosMaximos;
+            porcentajePregunta =
+              (resultadoCloze.correctas / resultadoCloze.total) * 100;
+            esCorrectoVerificado =
+              resultadoCloze.correcta && porcentajePregunta === 100;
+          } else {
+            const diagnostico = diagnosticarClaveCloze(preguntaDesglosada);
+            puntosObtenidos = 0;
+            porcentajePregunta = 0;
+            esCorrectoVerificado = false;
+            feedbackCloze = diagnostico.cantidadIncompatible
+              ? `No se puede autocorregir: hay ${diagnostico.totalHuecos} espacios y ${diagnostico.totalRespuestasEsperadas} respuestas en la clave.`
+              : "No se puede autocorregir: revisa que esta pregunta tenga texto con huecos y una clave de respuestas válida.";
+          }
+        }
 
         // 🔥 VERIFICACIÓN AUTOMÁTICA PARA MCQ: Si es comprehension_mcq, skill_mcq, etc.
         // Verificar que la respuesta del usuario coincida con la correcta
         // Esto previene que la IA marque como correcto algo que no lo es
-        let esCorrectoVerificado =
-          r.correcto ?? puntosObtenidos >= puntosMaximos * 0.5;
         const tipoMCQ = ["comprehension_mcq", "skill_mcq", "mcq", "multiple"];
 
-        if (tipoMCQ.includes(preguntaDesglosada.tipo)) {
+        if (!esCloze && tipoMCQ.includes(preguntaDesglosada.tipo)) {
           const respUsuario = (preguntaDesglosada.respuesta_usuario || "")
             .toString()
             .trim()
@@ -25499,6 +26002,7 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
           puntos_maximos: puntosMaximos,
           porcentaje: porcentajePregunta,
           feedback:
+            feedbackCloze ||
             r.feedback ||
             r.retroalimentacion ||
             (esCorrectoVerificado
@@ -25506,6 +26010,7 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
               : `Incorrecto. La respuesta correcta es: ${preguntaDesglosada.respuesta_correcta || ""}`),
           respuesta_usuario: preguntaDesglosada.respuesta_usuario || "",
           respuesta_correcta: preguntaDesglosada.respuesta_correcta || "",
+          ...(esCloze ? { metadata: preguntaDesglosada.metadata } : {}),
           // Campos de repetición espaciada
           proximaRevision: proximaRevision.toISOString(),
           ultimaRevision: ahora.toISOString(),
@@ -26226,6 +26731,7 @@ Ejemplo 3 - Aprendizaje:
 - Cada ejercicio debe tener 2-4 huecos
 - Cada hueco = frase de 3-8 palabras, NUNCA una palabra sola
 - El array "answers" debe coincidir en número y orden con los {}
+- ${REGLAS_VALIDACION_CLOZE_PROMPT}
 - NO repitas estructuras entre ejercicios
 - VARÍA los contextos: trabajo, familia, estudios, relaciones, decisiones
 
@@ -26249,6 +26755,7 @@ Ejemplo 3 - Aprendizaje:
 - Cada hueco debe corresponder a una palabra o frase corta clave
 - El array "answers" debe tener el MISMO número de elementos que huecos {}
 - Las respuestas deben estar en el MISMO ORDEN que aparecen los huecos
+- ${REGLAS_VALIDACION_CLOZE_PROMPT}
 - El texto debe ser educativo y basado en el contenido del documento
 
 Ejemplo correcto:
@@ -26372,7 +26879,9 @@ Ejemplo correcto:
   "answers": ["decided", "opened"],
   "hint": "Use past simple tense",
   "context": "Short text about business expansion (opcional)"
-}\n\n`;
+}
+
+${REGLAS_VALIDACION_CLOZE_PROMPT}\n\n`;
       }
 
       if (numReadingSkill > 0) {
@@ -27724,40 +28233,92 @@ Generate an educational reading passage about this topic that would be suitable 
 
   const moverPractica = async (practicaId, nuevaRuta) => {
     try {
-    const practicas = await getDatos("practicas");
-    const practica = practicas.find(
-      (item) => String(item.id) === String(practicaId),
-    );
-    if (!practica) {
-      throw new Error("No se encontró la práctica que quieres mover.");
-    }
-    const practicaMovida = {
-      ...practica,
-      carpeta: nuevaRuta,
-      carpeta_ruta: nuevaRuta,
-      ruta: nuevaRuta,
-    };
+      const practicas = await getDatos("practicas");
+      const practica = practicas.find(
+        (item) => String(item.id) === String(practicaId),
+      );
+      if (!practica) {
+        throw new Error("No se encontró la práctica que quieres mover.");
+      }
 
-    await guardarPracticaEnCarpeta(practicaMovida, imagenesLocales);
-    setPracticas([
-      practicaMovida,
-      ...practicas.filter(
-        (item) => String(item.id) !== String(practicaId),
-      ),
-    ]);
-    setMensaje({
-      tipo: "success",
-      texto: USAR_DATOS_OFFLINE
-        ? "✅ Práctica movida en este teléfono. Se sincronizará con la PC."
-        : "✅ Práctica movida correctamente",
-    });
-    setModalMoverPractica(false);
+      let practicaMovida = practica;
+      let archivosOriginalesMovimiento = null;
+      let movimientoImagenesOffline = null;
+      if (USAR_DATOS_OFFLINE) {
+        const categorias = ["examenes", "practicas", "flashcards", "notas"];
+        const [itemsPorCategoria, archivosOriginales] = await Promise.all([
+          Promise.all(
+            categorias.map((categoria) =>
+              leerDatoOffline(`datos:${categoria}`, []),
+            ),
+          ),
+          leerDatoOffline("archivos:locales", []),
+        ]);
+        archivosOriginalesMovimiento = archivosOriginales;
+        const otrosItems = itemsPorCategoria.flatMap((items, index) =>
+          items.filter(
+            (item) =>
+              index !== 1 || String(item.id) !== String(practicaId),
+          ),
+        );
+        movimientoImagenesOffline = moverImagenesPracticaOffline(
+          practica,
+          practica.carpeta_ruta || practica.carpeta || practica.ruta,
+          nuevaRuta,
+          archivosOriginales,
+          otrosItems,
+        );
+        practicaMovida = movimientoImagenesOffline.practica;
+      }
+      practicaMovida = {
+        ...practicaMovida,
+        carpeta: nuevaRuta,
+        carpeta_ruta: nuevaRuta,
+        ruta: nuevaRuta,
+      };
+
+      let resultadoMovimiento;
+      try {
+        if (movimientoImagenesOffline?.cantidad > 0) {
+          await guardarDatoOffline(
+            "archivos:locales",
+            movimientoImagenesOffline.archivos,
+          );
+        }
+        resultadoMovimiento = await guardarPracticaEnCarpeta(
+          practicaMovida,
+          USAR_DATOS_OFFLINE ? {} : imagenesLocales,
+        );
+      } catch (error) {
+        if (USAR_DATOS_OFFLINE && archivosOriginalesMovimiento) {
+          await guardarDatoOffline(
+            "archivos:locales",
+            archivosOriginalesMovimiento,
+          );
+        }
+        throw error;
+      }
+      const practicaGuardada = resultadoMovimiento?.practica || practicaMovida;
+      setPracticas([
+        practicaGuardada,
+        ...practicas.filter(
+          (item) => String(item.id) !== String(practicaId),
+        ),
+      ]);
+      const imagenesMovidas = resultadoMovimiento?.imagenes_movidas;
+      setMensaje({
+        tipo: "success",
+        texto: USAR_DATOS_OFFLINE
+          ? "✅ Práctica e imágenes movidas en este teléfono. Se sincronizarán con la PC."
+          : `✅ Práctica movida correctamente${Number.isInteger(imagenesMovidas) ? `; ${imagenesMovidas} imagen(es) trasladada(s)` : ""}`,
+      });
+      setModalMoverPractica(false);
     } catch (error) {
-    console.error("Error moviendo práctica:", error);
-    setMensaje({
-      tipo: "error",
-      texto: `❌ No se pudo mover la práctica: ${error.message}`,
-    });
+      console.error("Error moviendo práctica:", error);
+      setMensaje({
+        tipo: "error",
+        texto: `❌ No se pudo mover la práctica: ${error.message}`,
+      });
     }
   };
 
@@ -31893,6 +32454,26 @@ Generate an educational reading passage about this topic that would be suitable 
                                 : erroresActuales[indiceErrorActual]
                                     ?.pregunta}
                             </h3>
+                            {obtenerUrlImagenPregunta(
+                              erroresActuales[indiceErrorActual],
+                            ) && (
+                              <ImagenFlashcard
+                                imagen={encodeURI(
+                                  obtenerUrlImagenPregunta(
+                                    erroresActuales[indiceErrorActual],
+                                  ),
+                                )}
+                                alt="Imagen del ejercicio"
+                                style={{
+                                  display: "block",
+                                  maxWidth: "100%",
+                                  maxHeight: "360px",
+                                  objectFit: "contain",
+                                  borderRadius: "10px",
+                                  margin: "0.75rem 0",
+                                }}
+                              />
+                            )}
                             <HistorialFallosRepaso
                               item={erroresActuales[indiceErrorActual]}
                             />
@@ -45618,6 +46199,26 @@ Devuelve SOLO este JSON:
                                 : aciertosRepaso[indiceAciertoActual]
                                     ?.pregunta}
                             </h3>
+                            {obtenerUrlImagenPregunta(
+                              aciertosRepaso[indiceAciertoActual],
+                            ) && (
+                              <ImagenFlashcard
+                                imagen={encodeURI(
+                                  obtenerUrlImagenPregunta(
+                                    aciertosRepaso[indiceAciertoActual],
+                                  ),
+                                )}
+                                alt="Imagen del ejercicio"
+                                style={{
+                                  display: "block",
+                                  maxWidth: "100%",
+                                  maxHeight: "360px",
+                                  objectFit: "contain",
+                                  borderRadius: "10px",
+                                  margin: "0.75rem 0",
+                                }}
+                              />
+                            )}
                             <HistorialFallosRepaso
                               item={aciertosRepaso[indiceAciertoActual]}
                             />
@@ -69331,7 +69932,7 @@ Devuelve SOLO este JSON:
                       tipo_caso: "descriptivo",
                       experimental_caso_descriptivo: 0,
                       experimental_tipo_caso: "descriptivo",
-                      experimental_incluir_imagen: false,
+                      imagenes_por_tipo: {},
                       reading_true_false: 0,
                       reading_true_false_lang: "ingles",
                       idioma_tipo: "",
@@ -81069,8 +81670,37 @@ Devuelve SOLO este JSON:
 
                     <div className="preguntas-lista">
                       {preguntasExamen.map((pregunta, index) => {
+                        const configuracionImagenPregunta =
+                          examenActivo?.configuracion_imagenes?.por_tipo?.[
+                            pregunta.tipo
+                          ] || {};
+                        const promptImagen =
+                          pregunta.metadata?.prompt_generador_imagen ||
+                          pregunta.prompt_generador_imagen ||
+                          "";
+                        const instruccionesAdicionalesImagen =
+                          pregunta.metadata?.instrucciones_adicionales_imagen ||
+                          "";
+                        const tienePreferenciaImagen =
+                          Object.prototype.hasOwnProperty.call(
+                            examenActivo?.configuracion_imagenes?.por_tipo ||
+                              {},
+                            pregunta.tipo,
+                          );
                         return (
-                          <div key={index} className="pregunta-card">
+                          <div
+                            key={index}
+                            className="pregunta-card"
+                            tabIndex={0}
+                            onPaste={(event) =>
+                              pegarImagenEnPregunta(
+                                event,
+                                index,
+                                pregunta,
+                                configuracionImagenPregunta,
+                              )
+                            }
+                          >
                             <div className="pregunta-header">
                               <span className="pregunta-numero">
                                 Pregunta {index + 1}
@@ -81288,6 +81918,224 @@ Devuelve SOLO este JSON:
                                 🗑️
                               </button>
                             </div>
+
+                            {(configuracionImagenPregunta.adjuntar ||
+                              configuracionImagenPregunta.solicitar_prompt) && (
+                              <div
+                                style={{
+                                  margin: "0.75rem 0 1rem",
+                                  padding: "0.85rem",
+                                  borderRadius: "10px",
+                                  background: "rgba(14, 165, 233, 0.08)",
+                                  border: "1px solid rgba(14, 165, 233, 0.25)",
+                                }}
+                              >
+                                {configuracionImagenPregunta.solicitar_prompt &&
+                                  promptImagen && (
+                                    <details
+                                      style={{ marginBottom: "0.75rem" }}
+                                    >
+                                      <summary
+                                        style={{
+                                          color: "#7dd3fc",
+                                          cursor: "pointer",
+                                          fontWeight: "600",
+                                          marginBottom: "0.5rem",
+                                        }}
+                                      >
+                                        🖼️ Prompt para generar una imagen
+                                      </summary>
+                                      <p
+                                        style={{
+                                          color: "#cbd5e1",
+                                          margin: "0 0 0.75rem",
+                                        }}
+                                      >
+                                        {promptImagen}
+                                      </p>
+                                      <label
+                                        style={{
+                                          display: "block",
+                                          color: "#cbd5e1",
+                                          fontSize: "0.85rem",
+                                          marginBottom: "0.5rem",
+                                        }}
+                                      >
+                                        ¿Qué necesitas que incluya la imagen?
+                                        <textarea
+                                          value={
+                                            instruccionesAdicionalesImagen
+                                          }
+                                          onChange={(event) =>
+                                            cambiarIndicacionesPromptImagen(
+                                              index,
+                                              event.target.value,
+                                            )
+                                          }
+                                          onBlur={(event) =>
+                                            guardarIndicacionesPromptImagen(
+                                              index,
+                                              event.target.value,
+                                            )
+                                          }
+                                          placeholder="Añade detalles o restricciones para el generador..."
+                                          rows={2}
+                                          style={{
+                                            display: "block",
+                                            width: "100%",
+                                            marginTop: "0.35rem",
+                                            padding: "0.5rem",
+                                            borderRadius: "6px",
+                                            border:
+                                              "1px solid rgba(14, 165, 233, 0.35)",
+                                            background: "rgba(15, 23, 42, 0.8)",
+                                            color: "#e2e8f0",
+                                          }}
+                                        />
+                                      </label>
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const promptCompleto =
+                                            instruccionesAdicionalesImagen.trim()
+                                              ? `${promptImagen}\n\nIndicaciones adicionales del usuario: ${instruccionesAdicionalesImagen.trim()}`
+                                              : promptImagen;
+                                          try {
+                                            await navigator.clipboard.writeText(
+                                              promptCompleto,
+                                            );
+                                            setMensaje({
+                                              tipo: "exito",
+                                              texto:
+                                                "📋 Prompt completo copiado",
+                                            });
+                                          } catch (error) {
+                                            setMensaje({
+                                              tipo: "error",
+                                              texto: `No se pudo copiar el prompt: ${error.message}`,
+                                            });
+                                          }
+                                        }}
+                                        style={{
+                                          padding: "0.35rem 0.65rem",
+                                          background:
+                                            "rgba(14, 165, 233, 0.18)",
+                                          border:
+                                            "1px solid rgba(14, 165, 233, 0.35)",
+                                          borderRadius: "6px",
+                                          color: "#7dd3fc",
+                                          cursor: "pointer",
+                                        }}
+                                      >
+                                        📋 Copiar prompt completo
+                                      </button>
+                                    </details>
+                                  )}
+                                {obtenerUrlImagenPregunta(pregunta) && (
+                                  <>
+                                    <ImagenFlashcard
+                                      imagen={encodeURI(
+                                        obtenerUrlImagenPregunta(pregunta),
+                                      )}
+                                      alt={`Imagen de la pregunta ${index + 1}`}
+                                      style={{
+                                        display: "block",
+                                        maxWidth: "100%",
+                                        maxHeight: "320px",
+                                        borderRadius: "8px",
+                                        marginBottom: "0.75rem",
+                                      }}
+                                    />
+                                    {configuracionImagenPregunta.adjuntar && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          quitarImagenPregunta(index, pregunta)
+                                        }
+                                        style={{
+                                          marginBottom: "0.75rem",
+                                          padding: "0.35rem 0.65rem",
+                                          background:
+                                            "rgba(239, 68, 68, 0.15)",
+                                          border:
+                                            "1px solid rgba(239, 68, 68, 0.35)",
+                                          borderRadius: "6px",
+                                          color: "#fca5a5",
+                                          cursor: "pointer",
+                                        }}
+                                      >
+                                        🗑️ Quitar imagen
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                                {configuracionImagenPregunta.adjuntar && (
+                                  <label
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: "0.5rem",
+                                    padding: "0.5rem 0.8rem",
+                                    background: "rgba(14, 165, 233, 0.2)",
+                                    border: "1px solid rgba(14, 165, 233, 0.4)",
+                                    borderRadius: "7px",
+                                    color: "#bae6fd",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  🖼️{" "}
+                                  {obtenerUrlImagenPregunta(pregunta)
+                                    ? "Cambiar imagen"
+                                    : "Adjuntar imagen"}
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    hidden
+                                    onChange={async (e) => {
+                                      const file = e.target.files?.[0];
+                                      if (!file) return;
+                                      try {
+                                        const base64 =
+                                          await leerImagenComoBase64(file);
+                                        const ruta = await guardarImagenInmediata(
+                                          base64,
+                                          index,
+                                          pregunta,
+                                          file.name,
+                                        );
+                                        if (!ruta) {
+                                          setMensaje({
+                                            tipo: "error",
+                                            texto:
+                                              "No se pudo guardar la imagen de esta pregunta.",
+                                          });
+                                        }
+                                      } catch (error) {
+                                        setMensaje({
+                                          tipo: "error",
+                                          texto: `No se pudo cargar la imagen: ${error.message}`,
+                                        });
+                                      } finally {
+                                        e.target.value = "";
+                                      }
+                                    }}
+                                  />
+                                </label>
+                                )}
+                                {configuracionImagenPregunta.adjuntar && (
+                                  <p
+                                    style={{
+                                      color: "#94a3b8",
+                                      fontSize: "0.8rem",
+                                      margin: "0.5rem 0 0",
+                                    }}
+                                  >
+                                    También puedes hacer clic en esta tarjeta y
+                                    pegar una imagen con Ctrl+V.
+                                  </p>
+                                )}
+                              </div>
+                            )}
 
                             <EjercicioTimer
                               key={`examen-pregunta-${pregunta.id || index}`}
@@ -81564,15 +82412,18 @@ Devuelve SOLO este JSON:
                                   </h4>
 
                                   {/* 📷 Imagen subida por el usuario */}
-                                  {pregunta.metadata?.imagen && (
+                                  {!tienePreferenciaImagen &&
+                                    obtenerUrlImagenPregunta(pregunta) && (
                                     <div
                                       style={{
                                         marginBottom: "1rem",
                                         textAlign: "center",
                                       }}
                                     >
-                                      <img
-                                        src={pregunta.metadata.imagen}
+                                      <ImagenFlashcard
+                                        imagen={encodeURI(
+                                          obtenerUrlImagenPregunta(pregunta),
+                                        )}
                                         alt="Imagen a describir"
                                         style={{
                                           maxWidth: "100%",
@@ -81585,23 +82436,39 @@ Devuelve SOLO este JSON:
                                         }}
                                       />
                                     </div>
-                                  )}
+                                    )}
 
                                   {/* 🎨 Prompt para generar imagen (si no hay imagen cargada) */}
-                                  {!pregunta.metadata?.imagen &&
+                                  {!tienePreferenciaImagen &&
+                                    !obtenerUrlImagenPregunta(pregunta) &&
                                     pregunta.metadata
                                       ?.prompt_generador_imagen && (
-                                      <div
+                                      <details
                                         style={{
-                                          background:
-                                            "rgba(251, 191, 36, 0.15)",
-                                          border:
-                                            "2px dashed rgba(251, 191, 36, 0.5)",
-                                          borderRadius: "8px",
-                                          padding: "1rem",
                                           marginBottom: "0.75rem",
                                         }}
                                       >
+                                        <summary
+                                          style={{
+                                            color: "#fcd34d",
+                                            cursor: "pointer",
+                                            fontWeight: "600",
+                                            marginBottom: "0.5rem",
+                                          }}
+                                        >
+                                          🎨 Prompt para generar imagen
+                                        </summary>
+                                        <div
+                                          style={{
+                                            background:
+                                              "rgba(251, 191, 36, 0.15)",
+                                            border:
+                                              "2px dashed rgba(251, 191, 36, 0.5)",
+                                            borderRadius: "8px",
+                                            padding: "1rem",
+                                            marginBottom: "0.75rem",
+                                          }}
+                                        >
                                         <div
                                           style={{
                                             display: "flex",
@@ -81617,20 +82484,29 @@ Devuelve SOLO este JSON:
                                               fontSize: "0.9rem",
                                             }}
                                           >
-                                            🎨 Prompt para generar imagen
-                                            (DALL-E/Midjourney):
+                                            Prompt de imagen
                                           </span>
                                           <button
-                                            onClick={() => {
-                                              navigator.clipboard.writeText(
-                                                pregunta.metadata
-                                                  .prompt_generador_imagen,
-                                              );
-                                              setMensaje({
-                                                tipo: "exito",
-                                                texto:
-                                                  "📋 Prompt copiado al portapapeles",
-                                              });
+                                            onClick={async () => {
+                                              const promptCompleto =
+                                                instruccionesAdicionalesImagen.trim()
+                                                  ? `${promptImagen}\n\nIndicaciones adicionales del usuario: ${instruccionesAdicionalesImagen.trim()}`
+                                                  : promptImagen;
+                                              try {
+                                                await navigator.clipboard.writeText(
+                                                  promptCompleto,
+                                                );
+                                                setMensaje({
+                                                  tipo: "exito",
+                                                  texto:
+                                                    "📋 Prompt completo copiado",
+                                                });
+                                              } catch (error) {
+                                                setMensaje({
+                                                  tipo: "error",
+                                                  texto: `No se pudo copiar el prompt: ${error.message}`,
+                                                });
+                                              }
                                             }}
                                             style={{
                                               padding: "4px 10px",
@@ -81661,6 +82537,47 @@ Devuelve SOLO este JSON:
                                               .prompt_generador_imagen
                                           }
                                         </p>
+                                        <label
+                                          style={{
+                                            display: "block",
+                                            color: "#cbd5e1",
+                                            fontSize: "0.85rem",
+                                            marginTop: "0.75rem",
+                                          }}
+                                        >
+                                          ¿Qué necesitas que incluya la imagen?
+                                          <textarea
+                                            value={
+                                              instruccionesAdicionalesImagen
+                                            }
+                                            onChange={(event) =>
+                                              cambiarIndicacionesPromptImagen(
+                                                index,
+                                                event.target.value,
+                                              )
+                                            }
+                                            onBlur={(event) =>
+                                              guardarIndicacionesPromptImagen(
+                                                index,
+                                                event.target.value,
+                                              )
+                                            }
+                                            rows={2}
+                                            placeholder="Añade detalles o restricciones para el generador..."
+                                            style={{
+                                              display: "block",
+                                              width: "100%",
+                                              marginTop: "0.35rem",
+                                              padding: "0.5rem",
+                                              borderRadius: "6px",
+                                              border:
+                                                "1px solid rgba(251, 191, 36, 0.4)",
+                                              background:
+                                                "rgba(15, 23, 42, 0.8)",
+                                              color: "#e2e8f0",
+                                            }}
+                                          />
+                                        </label>
                                         <p
                                           style={{
                                             color: "#94a3b8",
@@ -81817,7 +82734,8 @@ Devuelve SOLO este JSON:
                                             }}
                                           />
                                         </label>
-                                      </div>
+                                        </div>
+                                      </details>
                                     )}
 
                                   {/* Descripción de la escena */}
@@ -86403,11 +87321,7 @@ Devuelve SOLO este JSON:
 
                                     {/* IMAGEN - Mostrar si existe URL válida O imagen cargada localmente */}
                                     {(imagenesLocales[index] ||
-                                      (pregunta.metadata?.imagen?.url &&
-                                        pregunta.metadata.imagen.url !== "" &&
-                                        !pregunta.metadata.imagen.url.includes(
-                                          "[",
-                                        ))) && (
+                                      obtenerUrlImagenPregunta(pregunta)) && (
                                       <div
                                         style={{
                                           background: "rgba(168, 85, 247, 0.1)",
@@ -86419,18 +87333,14 @@ Devuelve SOLO este JSON:
                                           textAlign: "center",
                                         }}
                                       >
-                                        <img
-                                          src={
+                                        <ImagenFlashcard
+                                          imagen={
                                             imagenesLocales[index] ||
-                                            (pregunta.metadata.imagen.url &&
-                                            (pregunta.metadata.imagen.url.startsWith(
-                                              "http",
-                                            ) ||
-                                              pregunta.metadata.imagen.url.startsWith(
-                                                "data:",
-                                              ))
-                                              ? pregunta.metadata.imagen.url
-                                              : `${API_URL}/${encodeURI(pregunta.metadata.imagen.url || "")}`)
+                                            encodeURI(
+                                              obtenerUrlImagenPregunta(
+                                                pregunta,
+                                              ),
+                                            )
                                           }
                                           alt="Imagen a describir"
                                           style={{
@@ -92503,6 +93413,28 @@ Devuelve SOLO este JSON:
                             </button>
                           </div>
 
+                          {(() => {
+                            const preguntaOriginal =
+                              preguntasExamen[index] || {};
+                            const urlImagen =
+                              obtenerUrlImagenPregunta(preguntaOriginal) ||
+                              obtenerUrlImagenPregunta(resultado);
+                            return urlImagen ? (
+                              <ImagenFlashcard
+                                imagen={encodeURI(urlImagen)}
+                                alt={`Imagen de la pregunta ${index + 1}`}
+                                style={{
+                                  display: "block",
+                                  maxWidth: "100%",
+                                  maxHeight: "360px",
+                                  objectFit: "contain",
+                                  borderRadius: "10px",
+                                  margin: "0.75rem 0",
+                                }}
+                              />
+                            ) : null;
+                          })()}
+
                           {/* Mostrar próxima revisión si existe */}
                           {resultado.proximaRevision && (
                             <div
@@ -92768,38 +93700,6 @@ Devuelve SOLO este JSON:
                                 marginBottom: "1rem",
                               }}
                             >
-                              {/* Imagen si existe */}
-                              {(imagenesLocales[index] ||
-                                preguntasExamen[index]?.metadata?.imagen?.url ||
-                                preguntasExamen[index]?.imagen?.url) && (
-                                <div
-                                  style={{
-                                    marginBottom: "1rem",
-                                    textAlign: "center",
-                                  }}
-                                >
-                                  <img
-                                    src={
-                                      imagenesLocales[index] ||
-                                      preguntasExamen[index]?.metadata?.imagen
-                                        ?.url ||
-                                      preguntasExamen[index]?.imagen?.url
-                                    }
-                                    alt="Imagen del ejercicio"
-                                    style={{
-                                      maxWidth: "300px",
-                                      maxHeight: "200px",
-                                      borderRadius: "8px",
-                                      border:
-                                        "2px solid rgba(168, 85, 247, 0.4)",
-                                    }}
-                                    onError={(e) => {
-                                      e.target.style.display = "none";
-                                    }}
-                                  />
-                                </div>
-                              )}
-
                               {/* Descripción de la escena */}
                               {(preguntasExamen[index]?.metadata
                                 ?.descripcion_escena ||
@@ -99584,51 +100484,6 @@ Devuelve SOLO este JSON:
                             </div>
                           )}
 
-                          {/* Checkbox para generar prompts de imagen */}
-                          {preguntasPropiasConfig.experimental_caso_descriptivo >
-                            0 && (
-                            <div
-                              style={{
-                                display: "flex",
-                                alignItems: "center",
-                                gap: "0.5rem",
-                                marginTop: "0.75rem",
-                              }}
-                            >
-                              <input
-                                type="checkbox"
-                                id="experimental-imagen"
-                                checked={
-                                  preguntasPropiasConfig.experimental_incluir_imagen
-                                }
-                                onChange={(e) =>
-                                  setPreguntasPropiasConfig({
-                                    ...preguntasPropiasConfig,
-                                    experimental_incluir_imagen:
-                                      e.target.checked,
-                                  })
-                                }
-                                style={{
-                                  cursor: "pointer",
-                                  width: "18px",
-                                  height: "18px",
-                                }}
-                              />
-                              <label
-                                htmlFor="experimental-imagen"
-                                style={{
-                                  color: "#c4b5fd",
-                                  fontSize: "0.85rem",
-                                  cursor: "pointer",
-                                  margin: 0,
-                                }}
-                              >
-                                🖼️ Generar prompts para imágenes
-                                (DALL-E/Midjourney/SD)
-                              </label>
-                            </div>
-                          )}
-
                           {preguntasPropiasConfig.experimental_caso_descriptivo >
                             0 && (
                             <p
@@ -99644,7 +100499,8 @@ Devuelve SOLO este JSON:
                               }{" "}
                               caso(s) tipo "
                               {preguntasPropiasConfig.experimental_tipo_caso}"
-                              {preguntasPropiasConfig.experimental_incluir_imagen
+                              {preguntasPropiasConfig.imagenes_por_tipo
+                                ?.case_study?.solicitar_prompt
                                 ? " + prompts para generar imágenes"
                                 : ""}
                             </p>
@@ -104377,6 +105233,107 @@ Devuelve SOLO este JSON:
                           </div>
                         )}
                       </div>
+
+                      {obtenerTiposPracticaImagenConfigurables(
+                        preguntasPropiasConfig,
+                      ).length > 0 && (
+                        <div
+                          style={{
+                            marginTop: "1.25rem",
+                            padding: "1rem",
+                            background: "rgba(14, 165, 233, 0.08)",
+                            border: "1px solid rgba(14, 165, 233, 0.25)",
+                            borderRadius: "10px",
+                          }}
+                        >
+                          <h4 style={{ color: "#bae6fd", marginTop: 0 }}>
+                            Imágenes y prompts por tipo de práctica
+                          </h4>
+                          <p style={{ color: "#94a3b8", fontSize: "0.85rem" }}>
+                            Activa cada opción solo para los tipos donde la
+                            necesites.
+                          </p>
+                          <div style={{ display: "grid", gap: "0.75rem" }}>
+                            {obtenerTiposPracticaImagenConfigurables(
+                              preguntasPropiasConfig,
+                            ).map(({ tipo, etiqueta, cantidad }) => {
+                              const preferencias =
+                                preguntasPropiasConfig.imagenes_por_tipo?.[
+                                  tipo
+                                ] || {};
+                              return (
+                                <div
+                                  key={tipo}
+                                  style={{
+                                    display: "flex",
+                                    flexWrap: "wrap",
+                                    alignItems: "center",
+                                    gap: "0.75rem 1.25rem",
+                                    padding: "0.75rem",
+                                    background: "rgba(15, 23, 42, 0.55)",
+                                    borderRadius: "8px",
+                                  }}
+                                >
+                                  <strong
+                                    style={{
+                                      color: "#e2e8f0",
+                                      flex: "1 1 190px",
+                                    }}
+                                  >
+                                    {etiqueta} ({cantidad})
+                                  </strong>
+                                  <label
+                                    style={{
+                                      display: "flex",
+                                      alignItems: "center",
+                                      gap: "0.4rem",
+                                      color: "#cbd5e1",
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(preferencias.adjuntar)}
+                                      onChange={(e) =>
+                                        actualizarPreferenciaImagenTipo(
+                                          tipo,
+                                          "adjuntar",
+                                          e.target.checked,
+                                        )
+                                      }
+                                    />
+                                    Adjuntar imagen
+                                  </label>
+                                  <label
+                                    style={{
+                                      display: "flex",
+                                      alignItems: "center",
+                                      gap: "0.4rem",
+                                      color: "#cbd5e1",
+                                      cursor: "pointer",
+                                    }}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(
+                                        preferencias.solicitar_prompt,
+                                      )}
+                                      onChange={(e) =>
+                                        actualizarPreferenciaImagenTipo(
+                                          tipo,
+                                          "solicitar_prompt",
+                                          e.target.checked,
+                                        )
+                                      }
+                                    />
+                                    Pedir prompt a ChatGPT/Gemini
+                                  </label>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
 
                       <p
                         style={{

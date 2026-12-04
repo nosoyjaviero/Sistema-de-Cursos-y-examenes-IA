@@ -913,7 +913,7 @@ Responde SOLO con JSON válido, sin código markdown ni explicaciones adicionale
       "respuesta_correcta": "programación, Guido van Rossum, 1991",
       "puntos": 3
     }''',
-                'instrucciones': '- El texto debe tener 2-5 huecos marcados con {}\n- Cada hueco representa UNA palabra o frase corta clave\n- metadata.answers debe tener el MISMO número de elementos que huecos\n- Las respuestas deben estar en el MISMO ORDEN que aparecen los huecos\n- Incluye una pista (hint) útil que ayude sin revelar la respuesta\n- El texto debe ser educativo y basado en el contenido'
+                'instrucciones': '- El texto debe tener 2-5 huecos marcados con {}\n- Cada hueco representa UNA palabra o frase corta clave\n- metadata.answers debe tener el MISMO número de elementos que huecos\n- Las respuestas deben estar en el MISMO ORDEN que aparecen los huecos\n- Antes de entregar, cuenta los marcadores y las respuestas; si no coinciden, corrige el texto o la clave conservando el sentido y vuelve a validar\n- No entregues ningún ejercicio con cantidades diferentes\n- Incluye una pista (hint) útil que ayude sin revelar la respuesta\n- El texto debe ser educativo y basado en el contenido'
             },
             'open_question': {
                 'nombre': 'desarrollo/ensayo',
@@ -1055,6 +1055,7 @@ REGLAS CRÍTICAS
 5. Usa {{}} para huecos (NO {{{{}}}})
 6. 2-3 huecos por ejercicio
 7. El hint debe AYUDAR a elegir la respuesta correcta
+8. Antes de entregar, cuenta los {{}} de cada texto y verifica que metadata.answers tenga exactamente la misma cantidad y el mismo orden. Si no coincide, corrige el texto o la clave conservando el sentido y vuelve a contar. No incluyas ejercicios con cantidades diferentes.
 
 Genera EXACTAMENTE {cantidad} ejercicios en formato JSON array:
 [
@@ -1130,6 +1131,10 @@ Responde SOLO con JSON válido, sin código markdown ni explicaciones adicionale
         caso_estudio_prompt = ""
         if num_casos > 0 and tipo_caso:
             caso_estudio_prompt = self._obtener_prompt_caso_estudio(tipo_caso)
+        reglas_cloze_prompt = ""
+        if num_preguntas.get('cloze', 0) > 0:
+            reglas_cloze_prompt = """
+12. Para cada pregunta cloze, cuenta los marcadores {} del texto y verifica que metadata.answers tenga exactamente una respuesta por marcador, en el mismo orden. Si hay una diferencia, corrige el texto o la clave conservando el sentido y vuelve a validar; no entregues preguntas con cantidades diferentes."""
         
         # Formato JSON base (USANDO NOMBRES NORMALIZADOS)
         json_ejemplos = []
@@ -1217,7 +1222,7 @@ CONTENIDO A EVALUAR:
 ⚠️ REGLAS CRÍTICAS - LEE CON ATENCIÓN:
 1. Genera EXACTAMENTE {total} preguntas COMPLETAS con contenido REAL
 2. RESPETA LA DISTRIBUCIÓN DE TIPOS especificada arriba - CADA TIPO ES OBLIGATORIO
-3. Los tipos válidos son: "mcq", "true_false", "short_answer", "open_question", "case_study"
+3. Los tipos válidos son: "mcq", "true_false", "short_answer", "cloze", "open_question", "case_study"
 4. Para "case_study": DEBES incluir TODOS los campos del formato especificado arriba (contexto, descripcion, etc.)
 5. NO uses placeholders como "...", "[...]", "puntos: ..."
 6. NO REPITAS preguntas - cada una debe ser ÚNICA con texto diferente
@@ -1234,6 +1239,7 @@ CONTENIDO A EVALUAR:
 9. Todas las preguntas deben basarse en información del contenido proporcionado
 10. NO inventes información que no esté en el texto
 11. Responde SOLO con JSON válido, sin código markdown, sin explicaciones adicionales
+{reglas_cloze_prompt}
 
 FORMATO JSON VÁLIDO (con datos REALES, NO placeholders):
 {{

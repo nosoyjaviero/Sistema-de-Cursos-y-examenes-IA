@@ -33,6 +33,7 @@ from mobile_sync import (
 )
 from mobile_sync_pairing import MobilePairingStore, PairingLimitError
 from examinator_discovery import ExaminatorDiscovery
+from practica_imagenes import reubicar_imagenes_practica
 
 from examinator import obtener_texto
 from generador_dos_pasos import GeneradorDosPasos, PreguntaExamen
@@ -6751,17 +6752,30 @@ async def guardar_practica_carpeta(request: Request):
                 ):
                     origen.unlink(missing_ok=True)
 
-        practicas.append(practica)
-        archivo.write_text(
-            json.dumps(practicas, indent=2, ensure_ascii=False),
-            encoding="utf-8",
+        practica, imagenes_origen, imagenes_copiadas = reubicar_imagenes_practica(
+            practica,
+            EXTRACCIONES_PATH,
+            carpeta_destino,
         )
+        practicas.append(practica)
+        try:
+            archivo.write_text(
+                json.dumps(practicas, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            for imagen in imagenes_copiadas:
+                imagen.unlink(missing_ok=True)
+            raise
+        for imagen in imagenes_origen:
+            imagen.unlink(missing_ok=True)
         
         print(f"✅ Práctica guardada en: {archivo}")
         return JSONResponse(content={
             "success": True,
             "count": len(practicas),
             "carpeta": str(carpeta_destino.name),
+            "imagenes_movidas": len(imagenes_origen),
             "practica": practica,
         })
     except Exception as e:
@@ -6834,6 +6848,17 @@ def get_practicas():
                     
                     # Verificar que tenga es_practica=true
                     if practica.get("es_practica"):
+                        carpeta_archivo = (
+                            archivo.parent.parent
+                            if archivo.parent.name == "resultados_practicas"
+                            else archivo.parent
+                        )
+                        carpeta_relativa = carpeta_archivo.relative_to(
+                            EXTRACCIONES_PATH
+                        ).as_posix()
+                        practica.setdefault("archivo", archivo.name)
+                        practica.setdefault("carpeta_ruta", carpeta_relativa)
+                        practica.setdefault("carpeta", carpeta_relativa)
                         todas_practicas.append(practica)
                         practicas_individuales_nuevas += 1
                         print(f"   ✅ Cargada: {archivo} (id: {practica.get('id')})")
@@ -7173,24 +7198,45 @@ async def actualizar_archivo_practica(request: Request):
                     status_code=409,
                 )
 
+        carpeta_origen_imagenes = archivo_path.parent if archivo_path else None
+        if (
+            carpeta_origen_imagenes
+            and carpeta_origen_imagenes.name == "resultados_practicas"
+        ):
+            carpeta_origen_imagenes = carpeta_origen_imagenes.parent
+        practica, imagenes_movidas, imagenes_copiadas = reubicar_imagenes_practica(
+            practica,
+            EXTRACCIONES_PATH,
+            carpeta_destino,
+            carpeta_origen_imagenes,
+        )
+
         practica["carpeta"] = carpeta_relativa
         practica["carpeta_ruta"] = carpeta_relativa
         practica["es_practica"] = True
         practica["archivo"] = nombre_final
         practica.pop("archivo_contenedor", None)
         archivo_final.parent.mkdir(parents=True, exist_ok=True)
-        archivo_final.write_text(
-            json.dumps(practica, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        try:
+            archivo_final.write_text(
+                json.dumps(practica, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            for imagen_copiada in imagenes_copiadas:
+                imagen_copiada.unlink(missing_ok=True)
+            raise
         if archivo_path and archivo_path.resolve() != archivo_final.resolve():
             archivo_path.unlink(missing_ok=True)
+        for imagen_origen in imagenes_movidas:
+            imagen_origen.unlink(missing_ok=True)
         print(f"✅ Práctica actualizada en: {archivo_final}")
         
         return JSONResponse(content={
             "success": True,
             "archivo": archivo_final.name,
             "carpeta": carpeta_relativa,
+            "imagenes_movidas": len(imagenes_movidas),
             "practica": practica,
         })
     except Exception as e:
@@ -7780,41 +7826,61 @@ async def eliminar_practica(request: Request):
                 return imagenes_borradas
             
             preguntas = practica_data.get("preguntas", [])
+            rutas_vistas = set()
+
+            def resolver_ruta_imagen(valor):
+                if isinstance(valor, dict):
+                    valor = valor.get("url") or valor.get("ruta") or valor.get("path")
+                if not isinstance(valor, str) or not valor.strip():
+                    return None
+
+                ruta_normalizada = valor.replace("\\", "/").strip()
+                indice_extracciones = ruta_normalizada.rfind("extracciones/")
+                if indice_extracciones >= 0:
+                    ruta_relativa = ruta_normalizada[
+                        indice_extracciones + len("extracciones/"):
+                    ].lstrip("/")
+                    candidata = (EXTRACCIONES_PATH / ruta_relativa).resolve()
+                else:
+                    if ruta_normalizada.startswith(("data:", "http://", "https://")):
+                        return None
+                    ruta = Path(ruta_normalizada)
+                    if not ruta.is_absolute() and carpeta_base:
+                        candidata = (Path(carpeta_base) / ruta.name).resolve()
+                    else:
+                        candidata = (EXTRACCIONES_PATH / ruta).resolve()
+
+                try:
+                    candidata.relative_to(EXTRACCIONES_PATH.resolve())
+                except ValueError:
+                    return None
+                return candidata
+
             for pregunta in preguntas:
-                # Buscar imagen en metadata
-                metadata = pregunta.get("metadata", {})
-                imagen_archivo = metadata.get("imagen_archivo") or metadata.get("imagen", {}).get("url") if isinstance(metadata.get("imagen"), dict) else None
-                imagen_url = metadata.get("imagen") if isinstance(metadata.get("imagen"), str) else None
-                
-                # También buscar en pregunta directamente
-                if not imagen_archivo:
-                    imagen_archivo = pregunta.get("imagen_archivo") or pregunta.get("imagen", {}).get("url") if isinstance(pregunta.get("imagen"), dict) else None
-                
-                # Si es una URL del servidor, extraer la ruta
-                if imagen_url and "/extracciones/" in str(imagen_url):
+                if not isinstance(pregunta, dict):
+                    continue
+                metadata = pregunta.get("metadata")
+                metadata = metadata if isinstance(metadata, dict) else {}
+                referencias = (
+                    metadata.get("imagen_archivo"),
+                    metadata.get("imagen"),
+                    metadata.get("imagen_url"),
+                    pregunta.get("imagen_archivo"),
+                    pregunta.get("imagen"),
+                    pregunta.get("imagen_url"),
+                )
+                for referencia in referencias:
+                    imagen_path = resolver_ruta_imagen(referencia)
+                    if not imagen_path or imagen_path in rutas_vistas:
+                        continue
+                    rutas_vistas.add(imagen_path)
                     try:
-                        ruta_relativa = str(imagen_url).split("/extracciones/")[-1]
-                        imagen_archivo = f"extracciones/{ruta_relativa}"
-                    except:
-                        pass
-                
-                if imagen_archivo:
-                    # Intentar eliminar el archivo de imagen
-                    try:
-                        # Normalizar la ruta
-                        if imagen_archivo.startswith("extracciones/"):
-                            imagen_path = EXTRACCIONES_PATH / imagen_archivo.replace("extracciones/", "")
-                        elif carpeta_base:
-                            imagen_path = Path(carpeta_base) / Path(imagen_archivo).name
-                        else:
-                            imagen_path = EXTRACCIONES_PATH / imagen_archivo
-                        
-                        if imagen_path.exists():
+                        if imagen_path.is_file():
                             imagen_path.unlink()
                             imagenes_borradas.append(str(imagen_path))
                             print(f"   🖼️ Imagen eliminada: {imagen_path}")
-                    except Exception as e:
-                        print(f"   ⚠️ Error eliminando imagen {imagen_archivo}: {e}")
+                    except OSError as error:
+                        print(f"   ⚠️ Error eliminando imagen {imagen_path}: {error}")
             
             return imagenes_borradas
         
@@ -9190,6 +9256,52 @@ async def guardar_imagen_practica(request: Request):
             content={"error": str(e)},
             status_code=500
         )
+
+@app.post("/api/eliminar-imagen-practica")
+async def eliminar_imagen_practica(request: Request):
+    """Elimina una imagen de práctica guardada dentro de extracciones/."""
+    try:
+        data = await request.json()
+        ruta = data.get("ruta", "")
+        if not isinstance(ruta, str) or not ruta.strip():
+            return JSONResponse(
+                content={"error": "Falta la ruta de la imagen"},
+                status_code=400,
+            )
+
+        ruta_normalizada = ruta.replace("\\", "/")
+        indice_extracciones = ruta_normalizada.rfind("extracciones/")
+        if indice_extracciones < 0:
+            return JSONResponse(
+                content={"error": "La imagen no pertenece a extracciones"},
+                status_code=400,
+            )
+
+        ruta_relativa = ruta_normalizada[
+            indice_extracciones + len("extracciones/"):
+        ]
+        imagen_path = (EXTRACCIONES_PATH / ruta_relativa).resolve()
+        try:
+            imagen_path.relative_to(EXTRACCIONES_PATH.resolve())
+        except ValueError:
+            return JSONResponse(
+                content={"error": "Ruta de imagen no válida"},
+                status_code=400,
+            )
+
+        if not imagen_path.is_file():
+            return JSONResponse(
+                content={"error": "No se encontró la imagen"},
+                status_code=404,
+            )
+
+        imagen_path.unlink()
+        return JSONResponse(
+            content={"success": True, "ruta": ruta_normalizada}
+        )
+    except Exception as e:
+        print(f"❌ Error eliminando imagen de práctica: {e}")
+        return JSONResponse(content={"error": str(e)}, status_code=500)
 
 
 # Keep this catch-all after the specific /datos endpoints so their

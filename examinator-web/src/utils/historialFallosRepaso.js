@@ -29,6 +29,11 @@ export const obtenerResumenFallosRepaso = (item) => {
       ),
       fecha: intento.fecha || null,
       contexto: intento.contexto || null,
+      feedback:
+        typeof (intento.feedback ?? intento.retroalimentacion) === "string" &&
+        (intento.feedback ?? intento.retroalimentacion).trim()
+          ? (intento.feedback ?? intento.retroalimentacion).trim()
+          : null,
     }));
 
   const respuestaInicial =
@@ -65,6 +70,7 @@ export const obtenerResumenFallosRepaso = (item) => {
         respuesta: formatearRespuesta(respuestaInicial),
         fecha: item?.fecha || item?.fecha_completado || null,
         contexto: "practica_inicial",
+        feedback: null,
       },
     ];
   }

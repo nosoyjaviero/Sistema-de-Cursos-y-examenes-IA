@@ -263,6 +263,31 @@ test("does not turn an explicitly correct low-score result into an error", () =>
   assert.equal(resultadoEsAciertoRepaso(resultado), true);
 });
 
+test("requires a perfect score for Cloze items to enter success review", () => {
+  for (const tipo of ["cloze", "reading_cloze"]) {
+    const parcial = {
+      tipo,
+      correcto: true,
+      puntos: 47,
+      puntos_maximos: 48,
+    };
+    const perfecto = {
+      tipo,
+      correcto: true,
+      puntos: 48,
+      puntos_maximos: 48,
+    };
+    const sinCalificacion = { tipo, correcto: true };
+
+    assert.equal(resultadoEsAciertoRepaso(parcial), false);
+    assert.equal(resultadoEsErrorRepaso(parcial), true);
+    assert.equal(resultadoEsAciertoRepaso(perfecto), true);
+    assert.equal(resultadoEsErrorRepaso(perfecto), false);
+    assert.equal(resultadoEsAciertoRepaso(sinCalificacion), false);
+    assert.equal(resultadoEsErrorRepaso(sinCalificacion), true);
+  }
+});
+
 test("does not surface an error before its scheduled day", () => {
   assert.equal(
     errorTieneRevisionVencida(

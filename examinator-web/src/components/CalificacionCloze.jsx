@@ -1,4 +1,6 @@
+import { useState } from "react";
 import {
+  crearPromptReparacionCloze,
   diagnosticarClaveCloze,
   evaluarCloze,
 } from "../utils/evaluacionCloze";
@@ -15,14 +17,55 @@ export default function CalificacionCloze({
   const respuestaActual = calificacion?.respuestaUsuario;
   const resultadoActual =
     respuestaActual === respuestaUsuario ? calificacion.resultado : null;
+  const [mensajePrompt, setMensajePrompt] = useState("");
+  const [promptManual, setPromptManual] = useState("");
+  const [mostrarPromptManual, setMostrarPromptManual] = useState(false);
+
+  const copiarPromptReparacion = async () => {
+    const prompt = crearPromptReparacionCloze(pregunta);
+    setPromptManual(prompt);
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("El portapapeles no está disponible.");
+      }
+      await navigator.clipboard.writeText(prompt);
+      setMensajePrompt("Prompt copiado. Pégalo en ChatGPT o Gemini.");
+      setMostrarPromptManual(false);
+    } catch (error) {
+      console.error("No se pudo copiar el prompt de reparación Cloze:", error);
+      setMensajePrompt("No se pudo copiar; puedes copiarlo desde este cuadro.");
+      setMostrarPromptManual(true);
+    }
+  };
 
   if (!evaluacionDisponible) {
     return (
-      <p className="cloze-calificacion-aviso" role="status">
-        {diagnostico.cantidadIncompatible
-          ? `No se puede autocorregir: hay ${diagnostico.totalHuecos} espacios y ${diagnostico.totalRespuestasEsperadas} respuestas en la clave. Corrige el JSON de esta pregunta.`
-          : "Esta pregunta no incluye respuestas correctas para autocorregirse."}
-      </p>
+      <div className="cloze-calificacion-aviso" role="status">
+        <p>
+          {diagnostico.cantidadIncompatible
+            ? `No se puede autocorregir: hay ${diagnostico.totalHuecos} espacios y ${diagnostico.totalRespuestasEsperadas} respuestas en la clave.`
+            : "Esta pregunta no incluye respuestas correctas para autocorregirse."}
+        </p>
+        {diagnostico.cantidadIncompatible && (
+          <button
+            type="button"
+            className="cloze-copiar-reparacion"
+            onClick={copiarPromptReparacion}
+          >
+            Copiar prompt para reparar esta pregunta
+          </button>
+        )}
+        {mensajePrompt && <p aria-live="polite">{mensajePrompt}</p>}
+        {mostrarPromptManual && (
+          <textarea
+            aria-label="Prompt para corregir la pregunta Cloze"
+            readOnly
+            rows={8}
+            value={promptManual}
+            onFocus={(event) => event.target.select()}
+          />
+        )}
+      </div>
     );
   }
 

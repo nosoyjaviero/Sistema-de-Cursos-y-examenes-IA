@@ -11,6 +11,10 @@ import {
   sincronizarDatosMoviles,
 } from "./sincronizacionMovil.js";
 import { buscarImagenFlashcardLocal } from "./imagenFlashcard.js";
+import {
+  eliminarImagenesPracticaNoReferenciadas,
+  moverImagenesPracticaOffline,
+} from "./imagenesPractica.js";
 
 globalThis.window = {
   dispatchEvent() {},
@@ -312,6 +316,84 @@ test("downloads PC data, uploads offline edits, and keeps both conflict versions
       (await leerDatoOffline("datos:examenes", []))[0].titulo,
       "Edición PC",
     );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("syncs offline practice image moves and deletions to the PC", async () => {
+  const server = crearServidorFake();
+  const originalFetch = globalThis.fetch;
+  const rutaOriginal = "Curso/Antigua/imagenes/foto.png";
+  const contenido = btoa("imagen");
+  const practica = {
+    id: "p1",
+    carpeta: "Curso/Antigua",
+    carpeta_ruta: "Curso/Antigua",
+    preguntas: [
+      {
+        metadata: {
+          imagen: { url: `extracciones/${rutaOriginal}` },
+        },
+      },
+    ],
+  };
+  server.categories.practicas.p1 = {
+    id: "p1",
+    value: practica,
+    version: "p1-v1",
+  };
+  server.files.set(rutaOriginal, {
+    path: rutaOriginal,
+    name: "foto.png",
+    folder: "Curso/Antigua/imagenes",
+    contentType: "image/png",
+    contentBase64: contenido,
+    version: await hashBase64(contenido),
+  });
+
+  try {
+    await sincronizarDatosMoviles("http://pc:8000");
+
+    const practicas = await leerDatoOffline("datos:practicas", []);
+    const archivos = await leerDatoOffline("archivos:locales", []);
+    const movimiento = moverImagenesPracticaOffline(
+      practicas[0],
+      "Curso/Antigua",
+      "Curso/Nueva",
+      archivos,
+    );
+    movimiento.practica.carpeta = "Curso/Nueva";
+    movimiento.practica.carpeta_ruta = "Curso/Nueva";
+    await guardarDatoOffline("datos:practicas", [movimiento.practica]);
+    await guardarDatoOffline("archivos:locales", movimiento.archivos);
+
+    const resultadoMovimiento = await sincronizarDatosMoviles("http://pc:8000");
+    const rutaNueva = "Curso/Nueva/imagenes/foto.png";
+    assert.equal(resultadoMovimiento.conflicts.length, 0);
+    assert.equal(server.categories.practicas.p1.value.carpeta_ruta, "Curso/Nueva");
+    assert.equal(
+      server.categories.practicas.p1.value.preguntas[0].metadata.imagen.url,
+      `extracciones/${rutaNueva}`,
+    );
+    assert.equal(server.files.has(rutaOriginal), false);
+    assert.equal(atob(server.files.get(rutaNueva).contentBase64), "imagen");
+
+    const archivosMovidos = await leerDatoOffline("archivos:locales", []);
+    await guardarDatoOffline("datos:practicas", []);
+    await guardarDatoOffline(
+      "archivos:locales",
+      eliminarImagenesPracticaNoReferenciadas(
+        archivosMovidos,
+        movimiento.practica,
+        [],
+      ),
+    );
+    const resultadoEliminacion = await sincronizarDatosMoviles("http://pc:8000");
+
+    assert.equal(resultadoEliminacion.conflicts.length, 0);
+    assert.equal(server.categories.practicas.p1, undefined);
+    assert.equal(server.files.has(rutaNueva), false);
   } finally {
     globalThis.fetch = originalFetch;
   }

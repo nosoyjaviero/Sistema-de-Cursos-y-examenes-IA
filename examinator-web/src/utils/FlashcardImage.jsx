@@ -18,10 +18,14 @@ function blobDesdeBase64(base64, tipo) {
   });
 }
 
-export default function ImagenFlashcard({ imagen, alt, style }) {
+export default function ImagenFlashcard({ imagen, alt, style, onError }) {
   const fuenteOriginal = obtenerFuenteImagenFlashcard(imagen);
   const [estadoImagen, setEstadoImagen] = useState(null);
   const estadoActual = estadoImagen?.imagen === imagen ? estadoImagen : null;
+  const manejarError = (event) => {
+    setEstadoImagen({ imagen, error: true });
+    onError?.(event);
+  };
 
   useEffect(() => {
     let cancelado = false;
@@ -60,7 +64,7 @@ export default function ImagenFlashcard({ imagen, alt, style }) {
       src={estadoActual?.fuente || fuenteOriginal}
       alt={alt}
       style={estadoActual?.error ? { ...style, display: "none" } : style}
-      onError={() => setEstadoImagen({ imagen, error: true })}
+      onError={manejarError}
     />
   );
 }

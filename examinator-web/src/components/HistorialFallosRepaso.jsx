@@ -20,43 +20,53 @@ export default function HistorialFallosRepaso({ item }) {
   );
 
   return (
-    <section className="historial-fallos-repaso" aria-label="Fallos anteriores">
-      <h4>
-        Fallaste esta pregunta anteriormente {cantidad}{" "}
-        {cantidad === 1 ? "vez" : "veces"}
-      </h4>
-      {respuestasFallidas.length > 0 && (
-        <ol>
-          {respuestasFallidas.map((intento, indice) => {
-            const fecha = mostrarFecha(intento.fecha);
-            return (
-              <li key={intento.id}>
-                <span>
-                  Intento incorrecto {indice + 1}:{" "}
-                  <strong>{intento.respuesta}</strong>
-                </span>
-                {(item.tipo === "cloze" || item.tipo === "reading_cloze") && (
-                  <ClozeRespuestaResultado
-                    pregunta={item}
-                    respuesta={intento.respuesta}
-                    compacta
-                  />
-                )}
-                {fecha && <time dateTime={intento.fecha}>{fecha}</time>}
-              </li>
-            );
-          })}
-        </ol>
-      )}
-      {fallosSinRespuesta > 0 && (
-        <p>
-          {fallosSinRespuesta}{" "}
-          {fallosSinRespuesta === 1
-            ? "fallo anterior no tiene"
-            : "fallos anteriores no tienen"}{" "}
-          respuesta guardada.
-        </p>
-      )}
-    </section>
+    <details className="historial-fallos-repaso">
+      <summary>
+        Historial de fallos y retroalimentación ({cantidad})
+      </summary>
+      <div className="historial-fallos-repaso-contenido">
+        <h4>
+          Fallaste esta pregunta anteriormente {cantidad}{" "}
+          {cantidad === 1 ? "vez" : "veces"}
+        </h4>
+        {respuestasFallidas.length > 0 && (
+          <ol>
+            {respuestasFallidas.map((intento, indice) => {
+              const fecha = mostrarFecha(intento.fecha);
+              return (
+                <li key={intento.id}>
+                  <span>
+                    Intento incorrecto {indice + 1}:{" "}
+                    <strong>{intento.respuesta}</strong>
+                  </span>
+                  {intento.feedback && (
+                    <p className="historial-fallo-retroalimentacion">
+                      <strong>Retroalimentación:</strong> {intento.feedback}
+                    </p>
+                  )}
+                  {(item.tipo === "cloze" || item.tipo === "reading_cloze") && (
+                    <ClozeRespuestaResultado
+                      pregunta={item}
+                      respuesta={intento.respuesta}
+                      compacta
+                    />
+                  )}
+                  {fecha && <time dateTime={intento.fecha}>{fecha}</time>}
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        {fallosSinRespuesta > 0 && (
+          <p>
+            {fallosSinRespuesta}{" "}
+            {fallosSinRespuesta === 1
+              ? "fallo anterior no tiene"
+              : "fallos anteriores no tienen"}{" "}
+            respuesta guardada.
+          </p>
+        )}
+      </div>
+    </details>
   );
 }

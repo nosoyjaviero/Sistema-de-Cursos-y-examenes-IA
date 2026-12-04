@@ -28,30 +28,42 @@ export default function ClozeRespuestaResultado({
       aria-label="Resultado de cada espacio Cloze"
     >
       <p className="cloze-respuesta-frase">
-        {partes.map((parte, indice) => (
-          <span key={`parte-${indice}`}>
-            {parte}
-            {indice < partes.length - 1 && (
-              <span
-                className={`cloze-respuesta-hueco ${evaluacion ? (evaluacion.porHueco[indice]?.correcta ? "correcto" : "incorrecto") : "sin-calificar"}`}
-                title={
-                  !evaluacion
-                    ? "No se puede validar este espacio con la clave guardada"
-                    : evaluacion.porHueco[indice]?.correcta
-                      ? "Respuesta correcta"
-                      : `Respuesta aceptada: ${evaluacion.porHueco[indice]?.respuestasAceptadas.join(" / ")}`
-                }
-              >
-                {respuestas[indice]?.trim() || "(vacío)"}
-                {evaluacion && !evaluacion.porHueco[indice]?.correcta && (
-                  <span className="cloze-respuesta-esperada">
-                    → {evaluacion.porHueco[indice]?.respuestasAceptadas.join(" / ")}
-                  </span>
-                )}
-              </span>
-            )}
-          </span>
-        ))}
+        {partes.map((parte, indice) => {
+          const respuesta = String(respuestas[indice] ?? "").trim();
+          const estadoHueco = evaluacion
+            ? evaluacion.porHueco[indice]?.correcta
+              ? "correcto"
+              : "incorrecto"
+            : "sin-calificar";
+          const respuestaEsperada = evaluacion?.porHueco[indice];
+
+          return (
+            <span key={`parte-${indice}`}>
+              {parte}
+              {indice < partes.length - 1 && (
+                <span
+                  className={`cloze-respuesta-hueco ${estadoHueco} ${respuesta ? "" : "sin-respuesta"}`}
+                  title={
+                    !respuesta
+                      ? "Espacio sin respuesta"
+                      : !evaluacion
+                        ? "No se puede validar este espacio con la clave guardada"
+                        : respuestaEsperada?.correcta
+                          ? "Respuesta correcta"
+                          : `Respuesta aceptada: ${respuestaEsperada?.respuestasAceptadas.join(" / ")}`
+                  }
+                >
+                  {respuesta || "(vacío)"}
+                  {evaluacion && !respuestaEsperada?.correcta && (
+                    <span className="cloze-respuesta-esperada">
+                      → {respuestaEsperada?.respuestasAceptadas.join(" / ")}
+                    </span>
+                  )}
+                </span>
+              )}
+            </span>
+          );
+        })}
       </p>
       {evaluacion ? (
         <p className="cloze-respuesta-resumen">

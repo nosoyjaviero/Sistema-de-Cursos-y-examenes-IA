@@ -119,6 +119,9 @@ export const obtenerResultadosEvaluacionRepaso = (item) => {
 
 export const resultadoEsErrorRepaso = (resultado) => {
   if (!resultado || typeof resultado !== "object") return false;
+  const esCloze = ["cloze", "reading_cloze"].includes(
+    String(resultado.tipo || "").toLocaleLowerCase(),
+  );
 
   const estadoRespuesta = String(
     resultado.estado_respuesta || resultado.status || "",
@@ -178,6 +181,7 @@ export const resultadoEsErrorRepaso = (resultado) => {
           Number(resultado.puntos_maximos ?? resultado.max_points)) *
         100
       : Number.NaN;
+  if (esCloze && porcentaje !== 100) return true;
   const esErrorPorEstadoRespuesta = [
     "fallo",
     "incorrecto",
@@ -214,6 +218,9 @@ export const resultadoEsErrorRepaso = (resultado) => {
 export const resultadoEsAciertoRepaso = (resultado) => {
   if (!resultado || typeof resultado !== "object") return false;
   if (resultado.estado_repaso === "fallo") return false;
+  const esCloze = ["cloze", "reading_cloze"].includes(
+    String(resultado.tipo || "").toLocaleLowerCase(),
+  );
 
   const porcentaje =
     Number(resultado.puntos_maximos ?? resultado.max_points) > 0
@@ -221,6 +228,7 @@ export const resultadoEsAciertoRepaso = (resultado) => {
           Number(resultado.puntos_maximos ?? resultado.max_points)) *
         100
       : Number.NaN;
+  if (esCloze && porcentaje !== 100) return false;
   const correcto =
     resultado.correcto ?? resultado.esCorrecta ?? resultado.correct;
   const esAcierto =

@@ -44,6 +44,7 @@ const obtenerRespuestasEsperadas = (pregunta) => {
   const respuestas =
     metadata.answers ??
     metadata.respuestas ??
+    metadata.respuestas_correctas ??
     pregunta?.answers ??
     pregunta?.respuestas_correctas ??
     pregunta?.respuesta_correcta;
@@ -81,6 +82,53 @@ export const diagnosticarClaveCloze = (pregunta) => {
       respuestasEsperadas.length > 0 &&
       totalHuecos !== respuestasEsperadas.length,
   };
+};
+
+export const crearPromptReparacionCloze = (pregunta) => {
+  const metadataOrigen = pregunta?.metadata || {};
+  const camposMetadata = [
+    "text_with_gaps",
+    "texto_con_huecos",
+    "answers",
+    "respuestas",
+    "respuestas_correctas",
+  ];
+  const metadata = Object.fromEntries(
+    camposMetadata
+      .filter((campo) =>
+        Object.prototype.hasOwnProperty.call(metadataOrigen, campo),
+      )
+      .map((campo) => [campo, metadataOrigen[campo]]),
+  );
+  const preguntaJson = {
+    tipo: pregunta?.tipo,
+    pregunta: pregunta?.pregunta,
+    ...(pregunta?.texto_con_huecos
+      ? { texto_con_huecos: pregunta.texto_con_huecos }
+      : {}),
+    ...(pregunta?.text_with_gaps
+      ? { text_with_gaps: pregunta.text_with_gaps }
+      : {}),
+    ...(pregunta?.answers ? { answers: pregunta.answers } : {}),
+    ...(pregunta?.respuestas_correctas
+      ? { respuestas_correctas: pregunta.respuestas_correctas }
+      : {}),
+    ...(pregunta?.respuesta_correcta
+      ? { respuesta_correcta: pregunta.respuesta_correcta }
+      : {}),
+    metadata,
+  };
+  const diagnostico = diagnosticarClaveCloze(pregunta);
+  const conteoHuecos =
+    diagnostico.totalHuecos === null
+      ? "no se pudo determinar"
+      : diagnostico.totalHuecos;
+  const conteoRespuestas =
+    diagnostico.totalRespuestasEsperadas === 1
+      ? "1 respuesta"
+      : `${diagnostico.totalRespuestasEsperadas} respuestas`;
+
+  return `Corrige el objeto JSON de esta pregunta Cloze. El texto tiene ${conteoHuecos} huecos y la clave contiene ${conteoRespuestas}. Revisa el texto y las respuestas una por una; corrige la causa del desfase sin cambiar el sentido del ejercicio ni inventar contenido. Comprueba al final que haya exactamente una respuesta por cada hueco y que estén en el mismo orden. Devuelve únicamente el objeto JSON corregido, sin markdown ni explicaciones.\n\n${JSON.stringify(preguntaJson, null, 2)}`;
 };
 
 export const separarRespuestasCloze = (

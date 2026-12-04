@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  crearPromptReparacionCloze,
   diagnosticarClaveCloze,
   evaluarCloze,
   separarRespuestasCloze,
@@ -41,6 +42,21 @@ test("supports reading-cloze aliases and missing answers", () => {
   assert.equal(resultado.correctas, 1);
   assert.equal(resultado.porHueco[1].respuesta, "");
   assert.equal(resultado.porHueco[1].correcta, false);
+});
+
+test("reads answer keys from the reading-cloze metadata field", () => {
+  const resultado = evaluarCloze(
+    {
+      tipo: "reading_cloze",
+      metadata: {
+        texto_con_huecos: "Yesterday I ___(1)___ to the park.",
+        respuestas_correctas: ["went"],
+      },
+    },
+    "went",
+  );
+
+  assert.equal(resultado.correcta, true);
 });
 
 test("accepts alternatives and reports invalid answer keys explicitly", () => {
@@ -84,6 +100,40 @@ test("refuses to color answers when the exercise blank count and answer key diff
     cantidadIncompatible: true,
   });
   assert.equal(evaluarCloze(pregunta, "one|||two|||three"), null);
+});
+
+test("keeps all 45 saved blank positions when a 45-to-43 key is invalid", () => {
+  const pregunta = {
+    tipo: "cloze",
+    pregunta: Array(45).fill("___").join(" "),
+    metadata: { answers: Array(43).fill("answer") },
+  };
+  const respuesta = Array(45).fill("").join("|||");
+
+  assert.deepEqual(diagnosticarClaveCloze(pregunta), {
+    totalHuecos: 45,
+    totalRespuestasEsperadas: 43,
+    cantidadIncompatible: true,
+  });
+  assert.equal(evaluarCloze(pregunta, respuesta), null);
+  assert.equal(separarRespuestasCloze(respuesta, 45).length, 45);
+});
+
+test("builds a repair prompt with the current blank and answer counts", () => {
+  const textWithGaps = Array(48).fill("{}").join(" ");
+  const prompt = crearPromptReparacionCloze({
+    tipo: "cloze",
+    pregunta: textWithGaps,
+    metadata: {
+      text_with_gaps: textWithGaps,
+      answers: Array(47).fill("answer"),
+      prompt_generador_imagen: "Do not include unrelated metadata",
+    },
+  });
+
+  assert.match(prompt, /48 huecos y la clave contiene 47 respuestas/);
+  assert.match(prompt, /exactamente una respuesta por cada hueco/);
+  assert.doesNotMatch(prompt, /prompt_generador_imagen/);
 });
 
 test("keeps every saved answer in its exact position, including consecutive empty gaps", () => {

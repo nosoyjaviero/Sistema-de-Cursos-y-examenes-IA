@@ -39,6 +39,28 @@
   font-size: 0.9rem;
 }
 
+.cloze-calificacion-aviso p {
+  margin: 0 0 0.5rem;
+}
+
+.cloze-copiar-reparacion {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid rgba(59, 130, 246, 0.55);
+  border-radius: 7px;
+  color: #dbeafe;
+  background: rgba(37, 99, 235, 0.2);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cloze-calificacion-aviso textarea {
+  display: block;
+  width: 100%;
+  margin-top: 0.5rem;
+  color: #e2e8f0;
+  background: rgba(15, 23, 42, 0.85);
+}
+
 .cloze-calificar-individual {
   justify-self: start;
   padding: 0.55rem 0.85rem;
