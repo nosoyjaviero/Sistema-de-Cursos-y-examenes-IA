@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  anexarImagenesPregunta,
   eliminarImagenesPracticaNoReferenciadas,
   moverImagenesPracticaOffline,
+  obtenerImagenesPregunta,
   quitarReferenciaImagenPractica,
 } from "./imagenesPractica.js";
 
@@ -38,6 +40,81 @@ test("removes an image from the question and saved review snapshots", () => {
     prompt_generador_imagen: "Ilustración para el ejercicio",
   });
   assert.deepEqual(actualizada.resultado.resultados[0].metadata.imagen, {});
+});
+
+test("appends multiple images to an individual question without replacing existing ones", () => {
+  const pregunta = {
+    metadata: {
+      imagen: { url: "extracciones/curso/pregunta/primera.png" },
+    },
+  };
+  const actualizada = anexarImagenesPregunta(pregunta, [
+    { url: "extracciones/curso/pregunta/segunda.png" },
+    { url: "extracciones/curso/pregunta/tercera.png" },
+    { url: "extracciones/curso/pregunta/segunda.png" },
+  ]);
+
+  assert.deepEqual(
+    obtenerImagenesPregunta(actualizada).map((imagen) => imagen.url),
+    [
+      "extracciones/curso/pregunta/primera.png",
+      "extracciones/curso/pregunta/segunda.png",
+      "extracciones/curso/pregunta/tercera.png",
+    ],
+  );
+  assert.equal(pregunta.metadata.imagen.url, "extracciones/curso/pregunta/primera.png");
+});
+
+test("keeps image collections separate for questions of the same type", () => {
+  const preguntas = [
+    { tipo: "mcq", enunciado: "Primera" },
+    { tipo: "mcq", enunciado: "Segunda" },
+  ];
+  preguntas[0] = anexarImagenesPregunta(preguntas[0], [
+    { url: "extracciones/curso/pregunta-1/foto.png" },
+  ]);
+
+  assert.equal(obtenerImagenesPregunta(preguntas[0]).length, 1);
+  assert.equal(obtenerImagenesPregunta(preguntas[1]).length, 0);
+});
+
+test("removes one image from a question image list and its saved review snapshot", () => {
+  const practica = {
+    preguntas: [
+      {
+        metadata: {
+          imagenes: [
+            { url: "extracciones/curso/pregunta/primera.png" },
+            { url: "extracciones/curso/pregunta/segunda.png" },
+          ],
+        },
+      },
+    ],
+    resultado: {
+      resultados: [
+        {
+          metadata: {
+            imagenes: [
+              { url: "extracciones/curso/pregunta/primera.png" },
+              { url: "extracciones/curso/pregunta/segunda.png" },
+            ],
+          },
+        },
+      ],
+    },
+  };
+
+  const actualizada = quitarReferenciaImagenPractica(
+    practica,
+    "extracciones/curso/pregunta/primera.png",
+  );
+
+  assert.deepEqual(actualizada.preguntas[0].metadata.imagenes, [
+    { url: "extracciones/curso/pregunta/segunda.png" },
+  ]);
+  assert.deepEqual(actualizada.resultado.resultados[0].metadata.imagenes, [
+    { url: "extracciones/curso/pregunta/segunda.png" },
+  ]);
 });
 
 test("moves image references and local files with an offline practice", () => {

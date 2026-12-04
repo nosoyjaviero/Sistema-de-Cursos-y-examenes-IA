@@ -6790,6 +6790,11 @@ def get_practicas():
     print("="*60)
     try:
         todas_practicas = []
+        prioridades_practicas = {}
+
+        def agregar_practica(practica, prioridad):
+            todas_practicas.append(practica)
+            prioridades_practicas[id(practica)] = prioridad
         
         # 1. Buscar recursivamente todos los practicas.json y practicasArchivos.json
         practicas_json_count = 0
@@ -6815,7 +6820,7 @@ def get_practicas():
                             )
                             practica.setdefault("carpeta", practica["carpeta_ruta"])
                             practica.setdefault("archivo_contenedor", archivo.name)
-                            todas_practicas.append(practica)
+                            agregar_practica(practica, 1)
                         practicas_json_count += len(practicas)
                 except json.JSONDecodeError as je:
                     print(f"   ❌ JSON CORRUPTO en {archivo}: {je}")
@@ -6859,7 +6864,7 @@ def get_practicas():
                         practica.setdefault("archivo", archivo.name)
                         practica.setdefault("carpeta_ruta", carpeta_relativa)
                         practica.setdefault("carpeta", carpeta_relativa)
-                        todas_practicas.append(practica)
+                        agregar_practica(practica, 3)
                         practicas_individuales_nuevas += 1
                         print(f"   ✅ Cargada: {archivo} (id: {practica.get('id')})")
                     else:
@@ -6897,7 +6902,7 @@ def get_practicas():
                     practica["en_progreso"] = True
                     practica["estado"] = "pausada"
                     practica["tipo"] = "en_progreso"
-                    todas_practicas.append(practica)
+                    agregar_practica(practica, 4)
                     practicas_progreso_count += 1
                     print(f"   ✅ Práctica en progreso: {archivo.name}")
             except json.JSONDecodeError as je:
@@ -6929,7 +6934,7 @@ def get_practicas():
                                 
                                 # Verificar que tenga es_practica=true
                                 if practica.get("es_practica"):
-                                    todas_practicas.append(practica)
+                                    agregar_practica(practica, 2)
                                     practicas_individuales_count += 1
                                     print(f"   ✅ Cargada (legacy): {archivo.name} (id: {practica.get('id')})")
                         except json.JSONDecodeError as je:
@@ -6950,7 +6955,7 @@ def get_practicas():
                                 practica = json.load(f)
                                 # Verificar que tenga es_practica=true
                                 if practica.get("es_practica"):
-                                    todas_practicas.append(practica)
+                                    agregar_practica(practica, 2)
                                     practicas_individuales_count += 1
                                     print(f"   ✅ Cargada (legacy): {archivo.name} (id: {practica.get('id')})")
                         except Exception as e:
@@ -6965,7 +6970,8 @@ def get_practicas():
         
         # 🔥 NORMALIZAR PREGUNTAS DE TODAS LAS PRÁCTICAS AL CARGAR
         practicas_validas = [
-            practica for practica in todas_practicas
+            (prioridades_practicas.get(id(practica), 1), practica)
+            for practica in todas_practicas
             if isinstance(practica, dict)
         ]
         practicas_invalidas = len(todas_practicas) - len(practicas_validas)
@@ -6974,7 +6980,7 @@ def get_practicas():
 
         preguntas_invalidas = 0
         print(f"🔄 Normalizando preguntas en {len(practicas_validas)} prácticas...")
-        for practica in practicas_validas:
+        for _, practica in practicas_validas:
             preguntas = practica.get('preguntas')
             if isinstance(preguntas, list):
                 preguntas_validas = [
@@ -6994,12 +7000,18 @@ def get_practicas():
         
         # 🔥 DEDUPLICAR PRÁCTICAS POR ID (evitar duplicados)
         practicas_unicas = {}
-        for practica in todas_practicas:
+        for prioridad, practica in practicas_validas:
             practica_id = practica.get('id')
-            if practica_id and practica_id not in practicas_unicas:
-                practicas_unicas[practica_id] = practica
+            if not practica_id:
+                continue
+            clave_id = str(practica_id)
+            existente = practicas_unicas.get(clave_id)
+            if existente is None or prioridad >= existente[0]:
+                practicas_unicas[clave_id] = (prioridad, practica)
         
-        todas_practicas = list(practicas_unicas.values())
+        todas_practicas = [
+            practica for _, practica in practicas_unicas.values()
+        ]
         print(f"🎯 Prácticas cargadas: {len(todas_practicas)} total (únicas después de deduplicar)")
         
         return JSONResponse(content=todas_practicas)
@@ -7830,7 +7842,12 @@ async def eliminar_practica(request: Request):
 
             def resolver_ruta_imagen(valor):
                 if isinstance(valor, dict):
-                    valor = valor.get("url") or valor.get("ruta") or valor.get("path")
+                    valor = (
+                        valor.get("url")
+                        or valor.get("ruta")
+                        or valor.get("path")
+                        or valor.get("src")
+                    )
                 if not isinstance(valor, str) or not valor.strip():
                     return None
 
@@ -7856,20 +7873,37 @@ async def eliminar_practica(request: Request):
                     return None
                 return candidata
 
+            def expandir_referencias(valor):
+                if isinstance(valor, (list, tuple)):
+                    for elemento in valor:
+                        yield from expandir_referencias(elemento)
+                elif valor is not None:
+                    yield valor
+
             for pregunta in preguntas:
                 if not isinstance(pregunta, dict):
                     continue
                 metadata = pregunta.get("metadata")
                 metadata = metadata if isinstance(metadata, dict) else {}
                 referencias = (
+                    metadata.get("imagenes"),
+                    metadata.get("images"),
                     metadata.get("imagen_archivo"),
                     metadata.get("imagen"),
                     metadata.get("imagen_url"),
+                    metadata.get("image_file"),
+                    metadata.get("image"),
+                    metadata.get("image_url"),
                     pregunta.get("imagen_archivo"),
                     pregunta.get("imagen"),
                     pregunta.get("imagen_url"),
+                    pregunta.get("imagenes"),
+                    pregunta.get("images"),
+                    pregunta.get("image_file"),
+                    pregunta.get("image"),
+                    pregunta.get("image_url"),
                 )
-                for referencia in referencias:
+                for referencia in expandir_referencias(referencias):
                     imagen_path = resolver_ruta_imagen(referencia)
                     if not imagen_path or imagen_path in rutas_vistas:
                         continue

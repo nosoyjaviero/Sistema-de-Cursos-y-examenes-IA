@@ -9,6 +9,56 @@ const normalizarRutaImagen = (ruta) => {
     .replace(/^\/+/, "");
 };
 
+export const obtenerFuenteImagenPregunta = (imagen) => {
+  if (typeof imagen === "string") return imagen;
+  return imagen?.url || imagen?.data || imagen?.base64 || "";
+};
+
+export const obtenerImagenesPregunta = (pregunta) => {
+  const candidatas = [
+    ...(Array.isArray(pregunta?.metadata?.imagenes)
+      ? pregunta.metadata.imagenes
+      : []),
+    ...(Array.isArray(pregunta?.imagenes) ? pregunta.imagenes : []),
+    pregunta?.metadata?.imagen,
+    pregunta?.metadata?.imagen_url,
+    pregunta?.metadata?.imagen_archivo,
+    pregunta?.imagen,
+    pregunta?.imagen_url,
+    pregunta?.imagen_archivo,
+  ];
+  const imagenes = [];
+  const fuentes = new Set();
+  for (const candidata of candidatas) {
+    if (!candidata) continue;
+    const fuente = obtenerFuenteImagenPregunta(candidata);
+    if (!fuente || fuentes.has(fuente)) continue;
+    fuentes.add(fuente);
+    imagenes.push(candidata);
+  }
+  return imagenes;
+};
+
+export const anexarImagenesPregunta = (pregunta, nuevasImagenes = []) => {
+  const existentes = obtenerImagenesPregunta(pregunta);
+  const fuentes = new Set(
+    existentes.map(obtenerFuenteImagenPregunta).filter(Boolean),
+  );
+  const agregadas = nuevasImagenes.filter((imagen) => {
+    const fuente = obtenerFuenteImagenPregunta(imagen);
+    if (!fuente || fuentes.has(fuente)) return false;
+    fuentes.add(fuente);
+    return true;
+  });
+  return {
+    ...pregunta,
+    metadata: {
+      ...(pregunta?.metadata || {}),
+      imagenes: [...existentes, ...agregadas],
+    },
+  };
+};
+
 const esCampoImagen = (campo) => {
   const nombre = String(campo).toLocaleLowerCase();
   return (
@@ -186,7 +236,15 @@ export const quitarReferenciaImagenPractica = (practica, rutaImagen) => {
 
   const limpiar = (valor, contextoImagen = false) => {
     if (Array.isArray(valor)) {
-      return valor.map((elemento) => limpiar(elemento, contextoImagen));
+      return valor
+        .filter(
+          (elemento) =>
+            !contextoImagen ||
+            normalizarRutaImagen(
+              obtenerFuenteImagenPregunta(elemento),
+            ) !== rutaNormalizada,
+        )
+        .map((elemento) => limpiar(elemento, contextoImagen));
     }
     if (!valor || typeof valor !== "object") return valor;
 

@@ -93,8 +93,11 @@ import {
   evaluarCloze,
 } from "./utils/evaluacionCloze";
 import {
+  anexarImagenesPregunta,
   eliminarImagenesPracticaNoReferenciadas,
   moverImagenesPracticaOffline,
+  obtenerFuenteImagenPregunta,
+  obtenerImagenesPregunta,
   quitarReferenciaImagenPractica,
 } from "./utils/imagenesPractica";
 import { evaluarVerdaderoFalso } from "./utils/evaluacionVerdaderoFalso";
@@ -6510,11 +6513,19 @@ function App() {
               oracionDefConstr = orcList[resultado.subindice] || null;
             }
 
-            const metadataError =
-              preguntaOriginal?.metadata ||
-              preguntaPadre?.metadata ||
-              resultado.metadata ||
-              null;
+            const metadataErrorBase = {
+              ...(preguntaPadre?.metadata || {}),
+              ...(preguntaOriginal?.metadata || {}),
+              ...(resultado.metadata || {}),
+            };
+            const metadataError = anexarImagenesPregunta(
+              { metadata: metadataErrorBase },
+              [
+                ...obtenerImagenesPregunta(resultado),
+                ...obtenerImagenesPregunta(preguntaOriginal),
+                ...obtenerImagenesPregunta(preguntaPadre),
+              ],
+            ).metadata;
             const imagenMetadataError =
               resultado.metadata?.imagen ??
               preguntaOriginal?.metadata?.imagen ??
@@ -6632,17 +6643,15 @@ function App() {
               feedback:
                 resultado.feedback || preguntaOriginal?.feedback || null,
               // 🔥 METADATA COMPLETA para criterios de evaluación - también de la pregunta padre
-              metadata: metadataError
-                ? {
-                    ...metadataError,
-                    ...(imagenMetadataError !== undefined
-                      ? { imagen: imagenMetadataError }
-                      : {}),
-                    ...(imagenMetadataUrlError !== undefined
-                      ? { imagen_url: imagenMetadataUrlError }
-                      : {}),
-                  }
-                : null,
+              metadata: {
+                ...metadataError,
+                ...(imagenMetadataError !== undefined
+                  ? { imagen: imagenMetadataError }
+                  : {}),
+                ...(imagenMetadataUrlError !== undefined
+                  ? { imagen_url: imagenMetadataUrlError }
+                  : {}),
+              },
               historial_respuestas:
                 resultado.historial_respuestas ||
                 preguntaOriginal?.historial_respuestas ||
@@ -7254,7 +7263,7 @@ function App() {
                 resultado.metadata?.imagen_url ??
                 preguntaOriginal?.metadata?.imagen_url ??
                 preguntaPadre?.metadata?.imagen_url;
-              const metadataAcierto = {
+              const metadataAciertoBase = {
                 ...(preguntaPadre?.metadata || {}),
                 ...(preguntaOriginal?.metadata || {}),
                 ...(resultado.metadata || {}),
@@ -7265,6 +7274,14 @@ function App() {
                   ? { imagen_url: imagenMetadataUrl }
                   : {}),
               };
+              const metadataAcierto = anexarImagenesPregunta(
+                { metadata: metadataAciertoBase },
+                [
+                  ...obtenerImagenesPregunta(resultado),
+                  ...obtenerImagenesPregunta(preguntaOriginal),
+                  ...obtenerImagenesPregunta(preguntaPadre),
+                ],
+              ).metadata;
 
               aciertos.push({
                 ...resultado,
@@ -11717,86 +11734,122 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     }
   };
 
-  const obtenerRutaImagenGuardada = (pregunta) => {
-    const referencias = [
-      pregunta?.metadata?.imagen,
-      pregunta?.metadata?.imagen_url,
-      pregunta?.metadata?.imagen_archivo,
-      pregunta?.imagen,
-      pregunta?.imagen_url,
-      pregunta?.imagen_archivo,
-    ];
-    for (const referencia of referencias) {
-      const ruta =
-        typeof referencia === "string" ? referencia : referencia?.url;
-      if (typeof ruta === "string" && ruta.trim()) return ruta;
-    }
-    return null;
+  const obtenerUrlImagenGuardada = (referencia) => {
+    const url = obtenerFuenteImagenPregunta(referencia);
+    if (!url || /^(https?:|data:|blob:)/i.test(url)) return url || null;
+    return `${API_URL}/${encodeURI(
+      url.replace(/\\/g, "/").replace(/^\/+/, ""),
+    )}`;
   };
 
-  const obtenerUrlImagenPregunta = (pregunta) => {
-    const url = obtenerRutaImagenGuardada(pregunta);
-    if (!url || typeof url !== "string") return null;
-    if (/^(https?:|data:|blob:)/i.test(url)) return url;
-    return `${API_URL}/${url.replace(/\\/g, "/").replace(/^\/+/, "")}`;
+  const obtenerUrlImagenPregunta = (pregunta) =>
+    obtenerUrlImagenGuardada(obtenerImagenesPregunta(pregunta)[0]);
+
+  const renderGaleriaImagenPregunta = (
+    pregunta,
+    {
+      permitirEliminar = false,
+      maxAltura = 320,
+      etiqueta = "Imagen del ejercicio",
+    } = {},
+  ) => {
+    const imagenes = obtenerImagenesPregunta(pregunta);
+    if (imagenes.length === 0) return null;
+
+    return (
+      <div
+        className="galeria-imagenes-pregunta"
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "flex-start",
+          gap: "0.75rem",
+          margin: "0.75rem 0",
+        }}
+      >
+        {imagenes.map((imagen, indiceImagen) => {
+          const fuente = obtenerUrlImagenGuardada(imagen);
+          if (!fuente) return null;
+          return (
+            <figure
+              key={`${fuente}-${indiceImagen}`}
+              style={{
+                margin: 0,
+                maxWidth: "100%",
+                position: "relative",
+                textAlign: "center",
+              }}
+            >
+              <ImagenFlashcard
+                imagen={fuente}
+                alt={`${etiqueta} ${indiceImagen + 1} de ${imagenes.length}`}
+                style={{
+                  display: "block",
+                  maxWidth: "100%",
+                  maxHeight: `${maxAltura}px`,
+                  objectFit: "contain",
+                  borderRadius: "10px",
+                }}
+              />
+              {permitirEliminar && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    quitarImagenPregunta(
+                      pregunta,
+                      obtenerFuenteImagenPregunta(imagen),
+                    )
+                  }
+                  style={{
+                    marginTop: "0.35rem",
+                    padding: "0.3rem 0.6rem",
+                    background: "rgba(239, 68, 68, 0.15)",
+                    border: "1px solid rgba(239, 68, 68, 0.35)",
+                    borderRadius: "6px",
+                    color: "#fca5a5",
+                    cursor: "pointer",
+                  }}
+                >
+                  🗑️ Quitar imagen {imagenes.length > 1 ? indiceImagen + 1 : ""}
+                </button>
+              )}
+            </figure>
+          );
+        })}
+      </div>
+    );
   };
 
-  const quitarImagenPregunta = async (preguntaIndex, pregunta) => {
+  const quitarImagenPregunta = async (
+    pregunta,
+    referenciaAEliminar = obtenerFuenteImagenPregunta(
+      obtenerImagenesPregunta(pregunta)[0],
+    ),
+  ) => {
+    if (!referenciaAEliminar) return;
     try {
-      const rutaImagen = obtenerRutaImagenGuardada(pregunta);
-      const preguntasActualizadas = [...preguntasExamen];
-      const preguntaActualizada = {
-        ...preguntasActualizadas[preguntaIndex],
-        metadata: { ...(preguntasActualizadas[preguntaIndex]?.metadata || {}) },
-      };
-      if (typeof preguntaActualizada.metadata.imagen === "object") {
-        preguntaActualizada.metadata.imagen = {
-          ...preguntaActualizada.metadata.imagen,
-        };
-        delete preguntaActualizada.metadata.imagen.url;
-      } else {
-        preguntaActualizada.metadata.imagen = null;
-      }
-      delete preguntaActualizada.metadata.imagen_archivo;
-      delete preguntaActualizada.metadata.imagen_url;
-      delete preguntaActualizada.metadata.image_url;
-      if (typeof preguntaActualizada.imagen === "object") {
-        preguntaActualizada.imagen = { ...preguntaActualizada.imagen };
-        delete preguntaActualizada.imagen.url;
-      } else {
-        preguntaActualizada.imagen = null;
-      }
-      delete preguntaActualizada.imagen_archivo;
-      delete preguntaActualizada.imagen_url;
-      delete preguntaActualizada.image_url;
-      preguntasActualizadas[preguntaIndex] = preguntaActualizada;
-
+      const base = examenActivo || { preguntas: preguntasExamen };
       const practicaActualizada = quitarReferenciaImagenPractica(
-        { ...examenActivo, preguntas: preguntasActualizadas },
-        rutaImagen,
+        { ...base, preguntas: preguntasExamen },
+        referenciaAEliminar,
       );
-      await guardarPracticaEnCarpeta(practicaActualizada, {});
-      setPreguntasExamen(practicaActualizada.preguntas);
-      setExamenActivo(practicaActualizada);
+      if (examenActivo) {
+        await guardarPracticaEnCarpeta(practicaActualizada, {});
+        setExamenActivo(practicaActualizada);
+      }
+      setPreguntasExamen(practicaActualizada.preguntas || []);
 
-      if (
-        USAR_DATOS_OFFLINE &&
-        typeof rutaImagen === "string" &&
-        rutaImagen
-      ) {
+      if (USAR_DATOS_OFFLINE) {
         await limpiarImagenesOffline({
-          metadata: { imagen: { url: rutaImagen } },
+          metadata: { imagen: { url: referenciaAEliminar } },
         });
-      } else if (
-        typeof rutaImagen === "string" &&
-        rutaImagen.includes("extracciones/")
-      ) {
+      } else if (referenciaAEliminar.includes("extracciones/")) {
         const response = await fetch(
           `${API_URL}/api/eliminar-imagen-practica`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ruta: rutaImagen }),
+            body: JSON.stringify({ ruta: referenciaAEliminar }),
           },
         );
         if (!response.ok) {
@@ -11816,183 +11869,107 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     }
   };
 
-  // 🖼️ FUNCIÓN PARA GUARDAR IMAGEN INMEDIATAMENTE AL CARGAR
-  // Guarda una imagen asociada a cualquier tipo de pregunta.
-  const guardarImagenInmediata = async (
-    base64Data,
+  const guardarImagenesInmediatas = async (
+    archivos,
     preguntaIndex,
     pregunta,
-    nombreArchivoOriginal = "",
   ) => {
-    const rutaImagenAnterior = obtenerRutaImagenGuardada(pregunta);
+    const carpeta =
+      examenActivo?.carpeta_ruta ||
+      examenActivo?.carpeta ||
+      carpetaExamen?.ruta ||
+      carpetaPractica ||
+      "Sin carpeta";
+    const guardadas = [];
+    try {
+      for (const archivo of archivos) {
+        const base64 = archivo.base64 || (await leerImagenComoBase64(archivo));
+        if (USAR_DATOS_OFFLINE) {
+          guardadas.push({ url: base64 });
+          continue;
+        }
 
-    if (USAR_DATOS_OFFLINE) {
+        const extensionArchivo = archivo.name?.match(/\.([a-z0-9]+)$/i)?.[1];
+        const extensionMime = base64.match(/^data:image\/([a-z0-9]+)/i)?.[1];
+        const extension = (extensionArchivo || extensionMime || "png")
+          .toLowerCase()
+          .replace("jpeg", "jpg");
+        const extensionSegura = [
+          "avif",
+          "bmp",
+          "gif",
+          "jpg",
+          "png",
+          "svg",
+          "webp",
+        ].includes(extension)
+          ? extension
+          : "png";
+        const idArchivo = String(examenActivo?.id || "practica")
+          .replace(/[^a-zA-Z0-9_-]/g, "_")
+          .slice(0, 40);
+        const nombreArchivo = `imagen_practica_${idArchivo}_${preguntaIndex}_${Date.now()}_${guardadas.length}.${extensionSegura}`;
+        const response = await fetch(
+          `${API_URL}/api/guardar-imagen-practica`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              carpeta,
+              base64,
+              nombre_archivo: nombreArchivo,
+            }),
+          },
+        );
+        if (!response.ok) {
+          throw new Error(
+            `No se pudo guardar una imagen (${response.status}): ${await response.text()}`,
+          );
+        }
+        const datos = await response.json();
+        if (!datos.ruta) {
+          throw new Error("El servidor no devolvió la ruta de la imagen.");
+        }
+        guardadas.push({ url: datos.ruta });
+      }
+
       const preguntasActualizadas = [...preguntasExamen];
-      const preguntaActualizada = {
-        ...preguntasActualizadas[preguntaIndex],
-      };
-      const imagenAnterior =
-        typeof preguntaActualizada.metadata?.imagen === "object"
-          ? preguntaActualizada.metadata.imagen
-          : {};
-      preguntaActualizada.imagen = {
-        ...(typeof preguntaActualizada.imagen === "object"
-          ? preguntaActualizada.imagen
-          : {}),
-        url: base64Data,
-      };
-      preguntaActualizada.metadata = {
-        ...(preguntaActualizada.metadata || {}),
-        imagen: {
-          ...imagenAnterior,
-          url: base64Data,
-        },
-      };
-      preguntasActualizadas[preguntaIndex] = preguntaActualizada;
+      const preguntaBase = preguntasActualizadas[preguntaIndex] || pregunta;
+      preguntasActualizadas[preguntaIndex] = anexarImagenesPregunta(
+        preguntaBase,
+        guardadas,
+      );
       setPreguntasExamen(preguntasActualizadas);
 
-      if (examenActivo) {
-        const practicaActualizada = quitarReferenciaImagenPractica(
-          { ...examenActivo, preguntas: preguntasActualizadas },
-          rutaImagenAnterior,
-        );
-        await guardarPracticaEnCarpeta(
-          practicaActualizada,
-          { [preguntaIndex]: base64Data },
-        );
-        if (rutaImagenAnterior && rutaImagenAnterior !== base64Data) {
-          await limpiarImagenesOffline({
-            metadata: { imagen: { url: rutaImagenAnterior } },
-          });
-        }
+      if (examenActivo?.preguntas) {
+        const practicaActualizada = {
+          ...examenActivo,
+          preguntas: preguntasActualizadas,
+        };
+        await guardarPracticaEnCarpeta(practicaActualizada, {});
         setExamenActivo(practicaActualizada);
       }
-      return base64Data;
-    }
-
-    try {
-      // Obtener la carpeta de la práctica actual
-      const carpeta =
-        examenActivo?.carpeta_ruta ||
-        examenActivo?.carpeta ||
-        carpetaExamen?.ruta ||
-        carpetaPractica ||
-        "Sin carpeta";
-
-      console.log(`📸 Guardando imagen inmediatamente...`);
-      console.log(`   Carpeta: ${carpeta}`);
-      console.log(`   Pregunta index: ${preguntaIndex}`);
-
-      // Obtener nombre del archivo
-      const extensionArchivo = nombreArchivoOriginal.match(/\.([a-z0-9]+)$/i)?.[1];
-      const extensionMime = base64Data.match(/^data:image\/([a-z0-9]+)/i)?.[1];
-      const extension = (extensionArchivo || extensionMime || "png")
-        .toLowerCase()
-        .replace("jpeg", "jpg");
-      const extensionSegura = [
-        "avif",
-        "bmp",
-        "gif",
-        "jpg",
-        "png",
-        "svg",
-        "webp",
-      ].includes(extension)
-        ? extension
-        : "png";
-      const idArchivo = String(examenActivo?.id || "practica")
-        .replace(/[^a-zA-Z0-9_-]/g, "_")
-        .slice(0, 40);
-      const nombreArchivo = `imagen_practica_${idArchivo}_${preguntaIndex}_${Date.now()}.${extensionSegura}`;
-
-      console.log(`   Nombre archivo: ${nombreArchivo}`);
-
-      // Enviar al servidor
-      const response = await fetch(`${API_URL}/api/guardar-imagen-practica`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          carpeta: carpeta,
-          base64: base64Data,
-          nombre_archivo: nombreArchivo,
-        }),
-      });
-
-      if (response.ok) {
-        const datos = await response.json();
-        console.log(`✅ Imagen guardada en: ${datos.ruta}`);
-
-        // Actualizar la pregunta en el estado para persistir la ruta
-        const preguntasActualizadas = [...preguntasExamen];
-        if (preguntasActualizadas[preguntaIndex]) {
-          if (!preguntasActualizadas[preguntaIndex].metadata) {
-            preguntasActualizadas[preguntaIndex].metadata = {};
-          }
-          const imagenAnterior =
-            typeof preguntasActualizadas[preguntaIndex].metadata.imagen ===
-            "object"
-              ? preguntasActualizadas[preguntaIndex].metadata.imagen
-              : {};
-          preguntasActualizadas[preguntaIndex].metadata.imagen = {
-            ...imagenAnterior,
-            url: datos.ruta,
-          };
-          if (preguntasActualizadas[preguntaIndex].imagen) {
-            const imagenRaiz = preguntasActualizadas[preguntaIndex].imagen;
-            preguntasActualizadas[preguntaIndex].imagen = {
-              ...(typeof imagenRaiz === "object" ? imagenRaiz : {}),
-              url: datos.ruta,
-            };
-          }
-          setPreguntasExamen(preguntasActualizadas);
-
-          // También actualizar en la práctica si está disponible
-          if (examenActivo && examenActivo.preguntas) {
-            const practicaActualizada = quitarReferenciaImagenPractica(
-              { ...examenActivo, preguntas: preguntasActualizadas },
-              rutaImagenAnterior,
-            );
-            // Guardar la práctica actualizada
-            await guardarPracticaEnCarpeta(practicaActualizada, {
-              [preguntaIndex]: base64Data,
-            });
-            setExamenActivo(practicaActualizada);
-            console.log(`✅ Práctica actualizada con la nueva imagen`);
-          }
-        }
-
-        if (
-          rutaImagenAnterior &&
-          rutaImagenAnterior !== datos.ruta &&
-          rutaImagenAnterior.includes("extracciones/")
-        ) {
-          const responseEliminar = await fetch(
+      return guardadas;
+    } catch (error) {
+      if (!USAR_DATOS_OFFLINE) {
+        for (const imagen of guardadas) {
+          if (!imagen.url.includes("extracciones/")) continue;
+          const response = await fetch(
             `${API_URL}/api/eliminar-imagen-practica`,
             {
               method: "POST",
               headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ ruta: rutaImagenAnterior }),
+              body: JSON.stringify({ ruta: imagen.url }),
             },
           );
-          if (!responseEliminar.ok) {
-            setMensaje({
-              tipo: "warning",
-              texto:
-                "La nueva imagen se guardó, pero no se pudo borrar el archivo anterior.",
-            });
+          if (!response.ok) {
+            console.error(
+              `No se pudo limpiar la imagen parcialmente guardada (${response.status}).`,
+            );
           }
         }
-
-        return datos.ruta;
-      } else {
-        console.error(`❌ Error guardando imagen: ${response.status}`);
-        const errorText = await response.text();
-        console.error(`   Detalle: ${errorText}`);
-        return null;
       }
-    } catch (error) {
-      console.error("❌ Error al guardar imagen inmediata:", error);
-      return null;
+      throw error;
     }
   };
 
@@ -12003,13 +11980,18 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     configuracion,
   ) => {
     const items = Array.from(event.clipboardData?.items || []);
-    const itemImagen = items.find((item) => item.type.startsWith("image/"));
-    const archivo =
-      itemImagen?.getAsFile() ||
-      Array.from(event.clipboardData?.files || []).find((file) =>
-        file.type.startsWith("image/"),
+    const archivos = items
+      .filter((item) => item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+    if (archivos.length === 0) {
+      archivos.push(
+        ...Array.from(event.clipboardData?.files || []).filter((file) =>
+          file.type.startsWith("image/"),
+        ),
       );
-    if (!archivo) return;
+    }
+    if (archivos.length === 0) return;
 
     event.preventDefault();
     if (!configuracion.adjuntar) {
@@ -12021,17 +12003,11 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     }
 
     try {
-      const base64 = await leerImagenComoBase64(archivo);
-      const ruta = await guardarImagenInmediata(
-        base64,
-        preguntaIndex,
-        pregunta,
-        archivo.name,
-      );
-      if (!ruta) {
-        throw new Error("No se pudo guardar la imagen pegada.");
-      }
-      setMensaje({ tipo: "exito", texto: "✅ Imagen pegada en la pregunta" });
+      await guardarImagenesInmediatas(archivos, preguntaIndex, pregunta);
+      setMensaje({
+        tipo: "exito",
+        texto: `✅ ${archivos.length} imagen(es) pegada(s) en la pregunta`,
+      });
     } catch (error) {
       setMensaje({
         tipo: "error",
@@ -20269,9 +20245,11 @@ JSON:`;
           archivoEliminar || idEliminar,
         );
         await eliminarPracticaPersistida({
+          ...(examenActivo || {}),
           archivo: archivoEliminar,
           carpeta_ruta: carpetaRutaEliminar,
           id: idEliminar,
+          preguntas: preguntasExamen,
         });
         setPracticas(await getDatos("practicas"));
       } catch (error) {
@@ -32454,25 +32432,9 @@ Generate an educational reading passage about this topic that would be suitable 
                                 : erroresActuales[indiceErrorActual]
                                     ?.pregunta}
                             </h3>
-                            {obtenerUrlImagenPregunta(
+                            {renderGaleriaImagenPregunta(
                               erroresActuales[indiceErrorActual],
-                            ) && (
-                              <ImagenFlashcard
-                                imagen={encodeURI(
-                                  obtenerUrlImagenPregunta(
-                                    erroresActuales[indiceErrorActual],
-                                  ),
-                                )}
-                                alt="Imagen del ejercicio"
-                                style={{
-                                  display: "block",
-                                  maxWidth: "100%",
-                                  maxHeight: "360px",
-                                  objectFit: "contain",
-                                  borderRadius: "10px",
-                                  margin: "0.75rem 0",
-                                }}
-                              />
+                              { maxAltura: 360 },
                             )}
                             <HistorialFallosRepaso
                               item={erroresActuales[indiceErrorActual]}
@@ -46199,25 +46161,9 @@ Devuelve SOLO este JSON:
                                 : aciertosRepaso[indiceAciertoActual]
                                     ?.pregunta}
                             </h3>
-                            {obtenerUrlImagenPregunta(
+                            {renderGaleriaImagenPregunta(
                               aciertosRepaso[indiceAciertoActual],
-                            ) && (
-                              <ImagenFlashcard
-                                imagen={encodeURI(
-                                  obtenerUrlImagenPregunta(
-                                    aciertosRepaso[indiceAciertoActual],
-                                  ),
-                                )}
-                                alt="Imagen del ejercicio"
-                                style={{
-                                  display: "block",
-                                  maxWidth: "100%",
-                                  maxHeight: "360px",
-                                  objectFit: "contain",
-                                  borderRadius: "10px",
-                                  margin: "0.75rem 0",
-                                }}
-                              />
+                              { maxAltura: 360 },
                             )}
                             <HistorialFallosRepaso
                               item={aciertosRepaso[indiceAciertoActual]}
@@ -73865,6 +73811,18 @@ Devuelve SOLO este JSON:
                               </div>
                             )}
 
+                            {practica.preguntas?.map((pregunta, indice) =>
+                              obtenerImagenesPregunta(pregunta).length > 0 ? (
+                                <div key={`imagenes-pregunta-${indice}`}>
+                                  <strong>🖼️ Pregunta {indice + 1}</strong>
+                                  {renderGaleriaImagenPregunta(pregunta, {
+                                    maxAltura: 160,
+                                    etiqueta: `Imagen de la pregunta ${indice + 1}`,
+                                  })}
+                                </div>
+                              ) : null,
+                            )}
+
                             {/* 🔥 Mostrar texto_lectura e idioma para preguntas reading_comprehension */}
                             {(() => {
                               const preguntasReading =
@@ -82031,44 +81989,6 @@ Devuelve SOLO este JSON:
                                       </button>
                                     </details>
                                   )}
-                                {obtenerUrlImagenPregunta(pregunta) && (
-                                  <>
-                                    <ImagenFlashcard
-                                      imagen={encodeURI(
-                                        obtenerUrlImagenPregunta(pregunta),
-                                      )}
-                                      alt={`Imagen de la pregunta ${index + 1}`}
-                                      style={{
-                                        display: "block",
-                                        maxWidth: "100%",
-                                        maxHeight: "320px",
-                                        borderRadius: "8px",
-                                        marginBottom: "0.75rem",
-                                      }}
-                                    />
-                                    {configuracionImagenPregunta.adjuntar && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          quitarImagenPregunta(index, pregunta)
-                                        }
-                                        style={{
-                                          marginBottom: "0.75rem",
-                                          padding: "0.35rem 0.65rem",
-                                          background:
-                                            "rgba(239, 68, 68, 0.15)",
-                                          border:
-                                            "1px solid rgba(239, 68, 68, 0.35)",
-                                          borderRadius: "6px",
-                                          color: "#fca5a5",
-                                          cursor: "pointer",
-                                        }}
-                                      >
-                                        🗑️ Quitar imagen
-                                      </button>
-                                    )}
-                                  </>
-                                )}
                                 {configuracionImagenPregunta.adjuntar && (
                                   <label
                                   style={{
@@ -82083,37 +82003,31 @@ Devuelve SOLO este JSON:
                                     cursor: "pointer",
                                   }}
                                 >
-                                  🖼️{" "}
-                                  {obtenerUrlImagenPregunta(pregunta)
-                                    ? "Cambiar imagen"
-                                    : "Adjuntar imagen"}
+                                  🖼️ Adjuntar imágenes
                                   <input
                                     type="file"
                                     accept="image/*"
+                                    multiple
                                     hidden
                                     onChange={async (e) => {
-                                      const file = e.target.files?.[0];
-                                      if (!file) return;
+                                      const files = Array.from(
+                                        e.target.files || [],
+                                      );
+                                      if (files.length === 0) return;
                                       try {
-                                        const base64 =
-                                          await leerImagenComoBase64(file);
-                                        const ruta = await guardarImagenInmediata(
-                                          base64,
+                                        await guardarImagenesInmediatas(
+                                          files,
                                           index,
                                           pregunta,
-                                          file.name,
                                         );
-                                        if (!ruta) {
-                                          setMensaje({
-                                            tipo: "error",
-                                            texto:
-                                              "No se pudo guardar la imagen de esta pregunta.",
-                                          });
-                                        }
+                                        setMensaje({
+                                          tipo: "exito",
+                                          texto: `✅ ${files.length} imagen(es) agregada(s) a la pregunta`,
+                                        });
                                       } catch (error) {
                                         setMensaje({
                                           tipo: "error",
-                                          texto: `No se pudo cargar la imagen: ${error.message}`,
+                                          texto: `No se pudieron cargar las imágenes: ${error.message}`,
                                         });
                                       } finally {
                                         e.target.value = "";
@@ -82130,12 +82044,18 @@ Devuelve SOLO este JSON:
                                       margin: "0.5rem 0 0",
                                     }}
                                   >
-                                    También puedes hacer clic en esta tarjeta y
-                                    pegar una imagen con Ctrl+V.
+                                    Puedes seleccionar varias imágenes o pegar
+                                    imágenes con Ctrl+V; se añadirán solo a esta
+                                    pregunta.
                                   </p>
                                 )}
                               </div>
                             )}
+
+                            {renderGaleriaImagenPregunta(pregunta, {
+                              permitirEliminar:
+                                configuracionImagenPregunta.adjuntar,
+                            })}
 
                             <EjercicioTimer
                               key={`examen-pregunta-${pregunta.id || index}`}
@@ -82413,34 +82333,21 @@ Devuelve SOLO este JSON:
 
                                   {/* 📷 Imagen subida por el usuario */}
                                   {!tienePreferenciaImagen &&
-                                    obtenerUrlImagenPregunta(pregunta) && (
-                                    <div
-                                      style={{
-                                        marginBottom: "1rem",
-                                        textAlign: "center",
-                                      }}
-                                    >
-                                      <ImagenFlashcard
-                                        imagen={encodeURI(
-                                          obtenerUrlImagenPregunta(pregunta),
-                                        )}
-                                        alt="Imagen a describir"
-                                        style={{
-                                          maxWidth: "100%",
-                                          maxHeight: "400px",
-                                          borderRadius: "12px",
-                                          border:
-                                            "3px solid rgba(168, 85, 247, 0.5)",
-                                          boxShadow:
-                                            "0 4px 20px rgba(168, 85, 247, 0.3)",
-                                        }}
-                                      />
-                                    </div>
+                                    obtenerImagenesPregunta(pregunta).length >
+                                      0 && (
+                                      <div style={{ marginBottom: "1rem" }}>
+                                        {renderGaleriaImagenPregunta(pregunta, {
+                                          permitirEliminar: true,
+                                          maxAltura: 400,
+                                          etiqueta: "Imagen a describir",
+                                        })}
+                                      </div>
                                     )}
 
                                   {/* 🎨 Prompt para generar imagen (si no hay imagen cargada) */}
                                   {!tienePreferenciaImagen &&
-                                    !obtenerUrlImagenPregunta(pregunta) &&
+                                    obtenerImagenesPregunta(pregunta).length ===
+                                      0 &&
                                     pregunta.metadata
                                       ?.prompt_generador_imagen && (
                                       <details
@@ -87333,39 +87240,6 @@ Devuelve SOLO este JSON:
                                           textAlign: "center",
                                         }}
                                       >
-                                        <ImagenFlashcard
-                                          imagen={
-                                            imagenesLocales[index] ||
-                                            encodeURI(
-                                              obtenerUrlImagenPregunta(
-                                                pregunta,
-                                              ),
-                                            )
-                                          }
-                                          alt="Imagen a describir"
-                                          style={{
-                                            maxWidth: "100%",
-                                            maxHeight: "400px",
-                                            borderRadius: "8px",
-                                            boxShadow:
-                                              "0 4px 20px rgba(168, 85, 247, 0.3)",
-                                          }}
-                                          onError={(e) => {
-                                            e.target.style.display = "none";
-                                            e.target.nextSibling.style.display =
-                                              "block";
-                                          }}
-                                        />
-                                        <div
-                                          style={{
-                                            display: "none",
-                                            color: "#ef4444",
-                                            padding: "2rem",
-                                          }}
-                                        >
-                                          ⚠️ Error cargando imagen. Verifica la
-                                          URL.
-                                        </div>
                                         {/* Botón para cambiar imagen */}
                                         <button
                                           onClick={() =>
@@ -87388,37 +87262,33 @@ Devuelve SOLO este JSON:
                                             cursor: "pointer",
                                           }}
                                         >
-                                          🔄 Cambiar imagen
+                                          ➕ Agregar imágenes
                                         </button>
                                         <input
                                           id={`img-upload-${index}`}
                                           type="file"
                                           accept="image/*"
+                                          multiple
                                           style={{ display: "none" }}
                                           onChange={async (e) => {
-                                            const file = e.target.files[0];
-                                            if (file) {
-                                              const reader = new FileReader();
-                                              reader.onloadend = async () => {
-                                                console.log(
-                                                  `📸 Imagen cargada (botón cambiar) para pregunta ${index}: ${file.name}, tamaño: ${reader.result.length} bytes`,
-                                                );
-                                                setImagenesLocales((prev) => ({
-                                                  ...prev,
-                                                  [index]: reader.result,
-                                                }));
-                                                console.log(
-                                                  `   State actualizado: imagenesLocales[${index}] = ${reader.result.substring(0, 50)}...`,
-                                                );
-
-                                                // 🔥 GUARDAR IMAGEN INMEDIATAMENTE
-                                                await guardarImagenInmediata(
-                                                  reader.result,
+                                            const files = Array.from(
+                                              e.target.files || [],
+                                            );
+                                            if (files.length) {
+                                              try {
+                                                await guardarImagenesInmediatas(
+                                                  files,
                                                   index,
                                                   pregunta,
                                                 );
-                                              };
-                                              reader.readAsDataURL(file);
+                                              } catch (error) {
+                                                setMensaje({
+                                                  tipo: "error",
+                                                  texto: `No se pudieron cargar las imágenes: ${error.message}`,
+                                                });
+                                              } finally {
+                                                e.target.value = "";
+                                              }
                                             }
                                           }}
                                         />
@@ -87427,10 +87297,8 @@ Devuelve SOLO este JSON:
 
                                     {/* Placeholder si no hay imagen URL válida NI imagen local */}
                                     {!imagenesLocales[index] &&
-                                      (!pregunta.metadata?.imagen?.url ||
-                                        pregunta.metadata.imagen.url.includes(
-                                          "[",
-                                        )) && (
+                                      obtenerImagenesPregunta(pregunta)
+                                        .length === 0 && (
                                         <div
                                           style={{
                                             background:
@@ -87481,40 +87349,31 @@ Devuelve SOLO este JSON:
                                               transition: "transform 0.2s",
                                             }}
                                           >
-                                            📁 Seleccionar imagen
+                                            📁 Seleccionar imágenes
                                             <input
                                               type="file"
                                               accept="image/*"
+                                              multiple
                                               style={{ display: "none" }}
                                               onChange={async (e) => {
-                                                const file = e.target.files[0];
-                                                if (file) {
-                                                  const reader =
-                                                    new FileReader();
-                                                  reader.onloadend =
-                                                    async () => {
-                                                      console.log(
-                                                        `📸 Imagen cargada para pregunta ${index}: ${file.name}, tamaño: ${reader.result.length} bytes`,
-                                                      );
-                                                      setImagenesLocales(
-                                                        (prev) => ({
-                                                          ...prev,
-                                                          [index]:
-                                                            reader.result,
-                                                        }),
-                                                      );
-                                                      console.log(
-                                                        `   State actualizado: imagenesLocales[${index}] = ${reader.result.substring(0, 50)}...`,
-                                                      );
-
-                                                      // 🔥 GUARDAR IMAGEN INMEDIATAMENTE
-                                                      await guardarImagenInmediata(
-                                                        reader.result,
-                                                        index,
-                                                        pregunta,
-                                                      );
-                                                    };
-                                                  reader.readAsDataURL(file);
+                                                const files = Array.from(
+                                                  e.target.files || [],
+                                                );
+                                                if (files.length) {
+                                                  try {
+                                                    await guardarImagenesInmediatas(
+                                                      files,
+                                                      index,
+                                                      pregunta,
+                                                    );
+                                                  } catch (error) {
+                                                    setMensaje({
+                                                      tipo: "error",
+                                                      texto: `No se pudieron cargar las imágenes: ${error.message}`,
+                                                    });
+                                                  } finally {
+                                                    e.target.value = "";
+                                                  }
                                                 }
                                               }}
                                             />
@@ -93416,23 +93275,28 @@ Devuelve SOLO este JSON:
                           {(() => {
                             const preguntaOriginal =
                               preguntasExamen[index] || {};
-                            const urlImagen =
-                              obtenerUrlImagenPregunta(preguntaOriginal) ||
-                              obtenerUrlImagenPregunta(resultado);
-                            return urlImagen ? (
-                              <ImagenFlashcard
-                                imagen={encodeURI(urlImagen)}
-                                alt={`Imagen de la pregunta ${index + 1}`}
-                                style={{
-                                  display: "block",
-                                  maxWidth: "100%",
-                                  maxHeight: "360px",
-                                  objectFit: "contain",
-                                  borderRadius: "10px",
-                                  margin: "0.75rem 0",
-                                }}
-                              />
-                            ) : null;
+                            const imagenes = [
+                              ...obtenerImagenesPregunta(preguntaOriginal),
+                              ...obtenerImagenesPregunta(resultado),
+                            ];
+                            const preguntaConImagenes = anexarImagenesPregunta(
+                              {
+                                ...preguntaOriginal,
+                                ...resultado,
+                                metadata: {
+                                  ...(preguntaOriginal.metadata || {}),
+                                  ...(resultado.metadata || {}),
+                                },
+                              },
+                              imagenes,
+                            );
+                            return renderGaleriaImagenPregunta(
+                              preguntaConImagenes,
+                              {
+                                maxAltura: 360,
+                                etiqueta: `Imagen de la pregunta ${index + 1}`,
+                              },
+                            );
                           })()}
 
                           {/* Mostrar próxima revisión si existe */}

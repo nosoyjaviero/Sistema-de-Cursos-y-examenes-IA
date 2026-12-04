@@ -130,6 +130,98 @@ class PersistenciaPracticasTests(unittest.TestCase):
             ["legacy-1"],
         )
 
+    def test_paused_snapshot_with_images_takes_precedence_over_legacy_container(self):
+        self.cliente.post(
+            "/datos/practicas/carpeta",
+            json={
+                "carpeta": "CursoA",
+                "practica": {
+                    "id": "legacy-pause-1",
+                    "titulo": "Práctica antigua",
+                    "preguntas": [{"pregunta": "Pregunta original"}],
+                },
+            },
+        )
+        preguntas_pausadas = [
+            {
+                "pregunta": "Pregunta actualizada",
+                "metadata": {
+                    "imagenes": [
+                        {"url": "extracciones/CursoA/imagen-1.png"},
+                        {"url": "extracciones/CursoA/imagen-2.png"},
+                    ]
+                },
+            }
+        ]
+
+        response = self.cliente.post(
+            "/api/examenes/pausar",
+            json={
+                "es_practica": True,
+                "carpeta_ruta": "CursoA",
+                "practica_id": "legacy-pause-1",
+                "preguntas": preguntas_pausadas,
+                "respuestas": {},
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+        pausadas = self.cliente.get("/datos/practicas").json()
+        practica = next(item for item in pausadas if item["id"] == "legacy-pause-1")
+        self.assertEqual(practica["estado"], "pausada")
+        self.assertEqual(
+            practica["preguntas"][0]["pregunta"], "Pregunta actualizada"
+        )
+        self.assertEqual(
+            practica["preguntas"][0]["metadata"]["imagenes"],
+            preguntas_pausadas[0]["metadata"]["imagenes"],
+        )
+
+    def test_deleting_practice_removes_all_attached_image_files(self):
+        carpeta = api_server.EXTRACCIONES_PATH / "CursoA"
+        carpeta.mkdir()
+        rutas_imagenes = [
+            carpeta / "imagen-1.png",
+            carpeta / "imagen-2.webp",
+        ]
+        for ruta in rutas_imagenes:
+            ruta.write_bytes(b"test image")
+
+        archivo_practica = "practica_progreso_image-cleanup.json"
+        practica = {
+            "id": "image-cleanup-1",
+            "archivo": archivo_practica,
+            "es_practica": True,
+            "preguntas": [
+                {
+                    "pregunta": "Pregunta con varias imágenes",
+                    "metadata": {
+                        "imagenes": [
+                            {"url": "extracciones/CursoA/imagen-1.png"},
+                            {"url": "extracciones/CursoA/imagen-2.webp"},
+                        ]
+                    },
+                }
+            ],
+        }
+        (carpeta / archivo_practica).write_text(
+            json.dumps(practica),
+            encoding="utf-8",
+        )
+
+        response = self.cliente.post(
+            "/datos/practicas/eliminar",
+            json={
+                "archivo": archivo_practica,
+                "carpeta_ruta": "CursoA",
+                "id": "image-cleanup-1",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(response.json()["imagenes_eliminadas"]), 2)
+        self.assertTrue(all(not ruta.exists() for ruta in rutas_imagenes))
+
     def test_mobile_sync_moves_practice_and_restores_original_name_when_completed(self):
         origen = api_server.EXTRACCIONES_PATH / "CursoA" / "practica_original.json"
         origen.parent.mkdir(parents=True)
