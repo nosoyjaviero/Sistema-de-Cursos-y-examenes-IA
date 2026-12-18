@@ -51,6 +51,12 @@ function crearSecreto() {
     .replace(/=+$/g, "");
 }
 
+export async function invalidarTokenEmparejado(serverId) {
+  if (!serverId) return;
+  await guardarDatoOffline(`sincronizacion:token:${serverId}`, null);
+  await guardarDatoOffline(`sincronizacion:solicitud:${serverId}`, null);
+}
+
 export async function obtenerTokenEmparejado(
   baseUrl,
   serverId,

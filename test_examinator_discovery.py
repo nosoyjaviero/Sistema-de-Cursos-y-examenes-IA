@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from zeroconf import IPVersion
 
-from examinator_discovery import ExaminatorDiscovery
+from examinator_discovery import ExaminatorDiscovery, obtener_ip_local_lan
 
 
 class ExaminatorDiscoveryTests(unittest.TestCase):
@@ -28,6 +28,11 @@ class ExaminatorDiscoveryTests(unittest.TestCase):
         discovery.stop()
         zeroconf_class.return_value.unregister_service.assert_called_once()
         zeroconf_class.return_value.close.assert_called_once()
+
+    @patch("examinator_discovery._lan_ipv4_address")
+    def test_returns_detected_lan_ip_as_string(self, lan_address):
+        lan_address.return_value = socket.inet_aton("192.168.0.8")
+        self.assertEqual(obtener_ip_local_lan(), "192.168.0.8")
 
 
 if __name__ == "__main__":

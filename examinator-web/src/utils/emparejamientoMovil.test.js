@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import "fake-indexeddb/auto";
 import { guardarDatoOffline, leerDatoOffline } from "./offlineStore.js";
-import { obtenerTokenEmparejado } from "./emparejamientoMovil.js";
+import {
+  invalidarTokenEmparejado,
+  obtenerTokenEmparejado,
+} from "./emparejamientoMovil.js";
 
 async function borrarBase() {
   await new Promise((resolve, reject) => {
@@ -103,4 +106,21 @@ test("clears a rejected pairing request and reports it as a decision", async () 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("invalidarTokenEmparejado clears cached token and pending request", async () => {
+  await guardarDatoOffline("sincronizacion:token:server-4", "token-viejo");
+  await guardarDatoOffline("sincronizacion:solicitud:server-4", {
+    requestId: "req-4",
+    requestSecret: "secret-4",
+    createdAt: Date.now(),
+  });
+
+  await invalidarTokenEmparejado("server-4");
+
+  assert.equal(await leerDatoOffline("sincronizacion:token:server-4", ""), null);
+  assert.equal(
+    await leerDatoOffline("sincronizacion:solicitud:server-4", null),
+    null,
+  );
 });

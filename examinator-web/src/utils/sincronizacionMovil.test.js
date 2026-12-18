@@ -7,8 +7,11 @@ import {
 } from "./offlineStore.js";
 import {
   combinarDatosLocalesPendientes,
+  compararLineasArchivo,
+  diferenciasConflicto,
   resolverConflictoSincronizacion,
   sincronizarDatosMoviles,
+  vistaTextoArchivo,
 } from "./sincronizacionMovil.js";
 import { buscarImagenFlashcardLocal } from "./imagenFlashcard.js";
 import {
@@ -215,6 +218,53 @@ async function borrarBase() {
 }
 
 beforeEach(borrarBase);
+
+test("reports exact category fields changed between mobile and PC versions", () => {
+  const differences = diferenciasConflicto(
+    { id: "n1", titulo: "Título móvil", carpeta: "Biologia" },
+    { id: "n1", titulo: "Título PC", carpeta: "Biologia" },
+    { id: "n1", titulo: "Título base", carpeta: "Biologia" },
+  );
+
+  assert.deepEqual(differences, [
+    {
+      campo: "titulo",
+      telefono: "Título móvil",
+      pc: "Título PC",
+      base: "Título base",
+    },
+  ]);
+});
+
+test("extracts readable text previews from conflicted mobile and PC files", () => {
+  const contentBase64 = btoa("Contenido actualizado");
+  assert.equal(
+    vistaTextoArchivo({
+      path: "Curso/apuntes.txt",
+      contentType: "text/plain",
+      contentBase64,
+    }),
+    "Contenido actualizado",
+  );
+  assert.equal(
+    vistaTextoArchivo({
+      path: "Curso/imagen.png",
+      contentType: "image/png",
+      contentBase64,
+    }),
+    null,
+  );
+});
+
+test("compares specific lines between mobile and PC file versions", () => {
+  const rows = compararLineasArchivo(
+    "Título\nTexto antiguo\nFinal",
+    "Título\nTexto nuevo\nFinal",
+  );
+
+  assert.ok(rows.some((row) => row.tipo === "eliminado" && row.movil === "Texto antiguo"));
+  assert.ok(rows.some((row) => row.tipo === "agregado" && row.pc === "Texto nuevo"));
+});
 
 test("keeps local-only and unsynced category records while refreshing from PC", () => {
   const baseline = {
@@ -532,4 +582,24 @@ test("resolves a folder deletion conflict by restoring the PC version", async ()
     (await leerDatoOffline("archivos:locales", []))[0].contenido,
     "version actualizada en PC",
   );
+});
+
+test("propagates HTTP 401 status when snapshot authorization is rejected", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 401,
+    async json() {
+      return { detail: "Empareja este dispositivo con Examinator para sincronizar." };
+    },
+  });
+
+  try {
+    await assert.rejects(
+      sincronizarDatosMoviles("http://pc:8000", "token-invalido"),
+      (error) => error.status === 401,
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

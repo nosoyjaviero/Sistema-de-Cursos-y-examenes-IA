@@ -10,7 +10,7 @@ La función está en la interfaz compartida de PC y Android. Para incluir los ca
 
 ## Calificación de preguntas de opción múltiple
 
-Las preguntas MCQ que incluyen `respuesta_correcta` en el JSON se pueden calificar individualmente desde cada ejercicio. La respuesta se compara con esa clave sin generar un JSON adicional; al cambiar la selección, se borra el resultado individual para permitir calificar de nuevo. La calificación final de la práctica sigue usando el flujo normal y muestra todas las opciones, marcando en verde la correcta y en rojo la respuesta incorrecta seleccionada. En prácticas compuestas únicamente por preguntas MCQ auto calificables, no se muestra la opción **Calificar con IA**.
+Las preguntas MCQ que incluyen `respuesta_correcta` en el JSON se pueden calificar individualmente desde cada ejercicio. La respuesta se compara con esa clave sin generar un JSON adicional; al cambiar la selección, se borra el resultado individual para permitir calificar de nuevo. Si toda la práctica contiene MCQ con claves válidas, **Calificar práctica** evalúa todas las preguntas localmente, incluso sin conexión; las preguntas sin responder reciben cero puntos. El resultado se guarda para los repasos y muestra todas las opciones, marcando en verde la correcta y en rojo la respuesta incorrecta seleccionada. También está disponible **Calificar con IA** para copiar las instrucciones a ChatGPT o DeepSeek e importar su JSON.
 
 ## Calificación individual de ejercicios Cloze
 

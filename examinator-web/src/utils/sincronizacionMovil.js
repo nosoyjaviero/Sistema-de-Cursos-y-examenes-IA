@@ -144,6 +144,120 @@ function conflictoId(kind, category, key) {
   return kind === "file" ? `archivo:${key}` : `${category}:${key}`;
 }
 
+export function diferenciasConflicto(localValue, remoteValue, baseValue) {
+  if (!localValue && !remoteValue) return [];
+  const local = localValue && typeof localValue === "object" ? localValue : {};
+  const remote = remoteValue && typeof remoteValue === "object" ? remoteValue : {};
+  const base = baseValue && typeof baseValue === "object" ? baseValue : {};
+  const keys = new Set([
+    ...Object.keys(local),
+    ...Object.keys(remote),
+    ...Object.keys(base),
+  ]);
+  return [...keys]
+    .filter((key) =>
+      estable(local[key] ?? null) !== estable(remote[key] ?? null),
+    )
+    .map((key) => ({
+      campo: key,
+      telefono: local[key] ?? null,
+      pc: remote[key] ?? null,
+      base: base[key] ?? null,
+    }));
+}
+
+export function vistaTextoArchivo(file) {
+  if (!file) return null;
+  if (typeof file.contentBase64 !== "string") {
+    return file.contenido ? String(file.contenido) : null;
+  }
+  const contentType = String(file.contentType || "");
+  const path = String(file.path || file.ruta || "");
+  const esTexto =
+    contentType.startsWith("text/") ||
+    /\.(txt|md|json|html|htm|csv|svg)$/i.test(path);
+  if (!esTexto) return null;
+  try {
+    return new TextDecoder().decode(bytesDesdeBase64(file.contentBase64));
+  } catch {
+    return null;
+  }
+}
+
+export function resumenArchivoConflicto(file) {
+  if (!file) return "Eliminado";
+  const nombre = file.name || file.nombre || file.path || file.ruta || "Archivo";
+  const carpeta = String(
+    file.folder || file.carpeta || "",
+  ).replace(/\\/g, "/");
+  const tipo = file.contentType || "tipo desconocido";
+  return `${nombre}${carpeta ? ` · ${carpeta}` : " · Raíz"} · ${tipo}`;
+}
+
+export function compararLineasArchivo(movil, pc) {
+  const left = String(movil ?? "").replace(/\r\n/g, "\n").split("\n");
+  const right = String(pc ?? "").replace(/\r\n/g, "\n").split("\n");
+  const dp = Array.from({ length: left.length + 1 }, () =>
+    new Array(right.length + 1).fill(0),
+  );
+
+  for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
+    for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
+      dp[leftIndex][rightIndex] =
+        left[leftIndex - 1] === right[rightIndex - 1]
+          ? dp[leftIndex - 1][rightIndex - 1] + 1
+          : Math.max(
+              dp[leftIndex - 1][rightIndex],
+              dp[leftIndex][rightIndex - 1],
+            );
+    }
+  }
+
+  const rows = [];
+  let leftIndex = left.length;
+  let rightIndex = right.length;
+  while (leftIndex > 0 || rightIndex > 0) {
+    if (
+      leftIndex > 0 &&
+      rightIndex > 0 &&
+      left[leftIndex - 1] === right[rightIndex - 1]
+    ) {
+      rows.push({
+        tipo: "igual",
+        numeroMovil: leftIndex,
+        numeroPc: rightIndex,
+        movil: left[leftIndex - 1],
+        pc: right[rightIndex - 1],
+      });
+      leftIndex -= 1;
+      rightIndex -= 1;
+    } else if (
+      rightIndex > 0 &&
+      (leftIndex === 0 ||
+        dp[leftIndex][rightIndex - 1] >= dp[leftIndex - 1][rightIndex])
+    ) {
+      rows.push({
+        tipo: "agregado",
+        numeroMovil: null,
+        numeroPc: rightIndex,
+        movil: "",
+        pc: right[rightIndex - 1],
+      });
+      rightIndex -= 1;
+    } else {
+      rows.push({
+        tipo: "eliminado",
+        numeroMovil: leftIndex,
+        numeroPc: null,
+        movil: left[leftIndex - 1],
+        pc: "",
+      });
+      leftIndex -= 1;
+    }
+  }
+  return rows.reverse();
+}
+
 export async function leerConflictosSincronizacion() {
   return leerDatoOffline(CLAVE_CONFLICTOS, []);
 }
@@ -159,34 +273,49 @@ export async function resolverConflictoSincronizacion(
   });
 }
 
-async function solicitarSnapshot(baseUrl, baseline, token) {
+async function solicitarSnapshot(
+  baseUrl,
+  baseline,
+  token,
+  accountToken = "",
+) {
   const knownFileVersions = Object.fromEntries(
     (baseline?.files || []).map((file) => [file.path, file.version]),
   );
+  const authorizationToken = accountToken || token;
   const response = await fetch(`${baseUrl}/api/mobile-sync/snapshot`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(authorizationToken
+        ? { Authorization: `Bearer ${authorizationToken}` }
+        : {}),
     },
     cache: "no-store",
     body: JSON.stringify({ knownFileVersions }),
   });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
-    throw new Error(
+    const error = new Error(
       data.detail || `El servidor respondió HTTP ${response.status}.`,
     );
+    error.status = response.status;
+    throw error;
   }
   return response.json();
 }
 
-export async function sincronizarDatosMoviles(apiBaseUrl, token = "") {
+export async function sincronizarDatosMoviles(
+  apiBaseUrl,
+  token = "",
+  accountToken = "",
+) {
   const baseUrl = String(apiBaseUrl || "").replace(/\/+$/, "");
+  const authorizationToken = accountToken || token;
   const baseline = await leerDatoOffline(CLAVE_BASELINE, null);
   const decisions = await leerDatoOffline(CLAVE_DECISIONES, {});
   const [remote, ...localData] = await Promise.all([
-    solicitarSnapshot(baseUrl, baseline, token),
+    solicitarSnapshot(baseUrl, baseline, token, accountToken),
     ...CATEGORIAS.map((category) =>
       leerDatoOffline(`datos:${category}`, []),
     ),
@@ -345,6 +474,9 @@ export async function sincronizarDatosMoviles(apiBaseUrl, token = "") {
         path,
         local: localExists,
         remote: remoteExists,
+        base: baseExists,
+        localChanged,
+        remoteChanged,
         remoteVersion,
       });
       baselineConflicts.push({ kind: "folder", path });
@@ -445,6 +577,14 @@ export async function sincronizarDatosMoviles(apiBaseUrl, token = "") {
           id,
           local: localValue,
           remote: remoteValue,
+          base: baseValue,
+          differences: diferenciasConflicto(
+            localValue,
+            remoteValue,
+            baseValue,
+          ),
+          location:
+            itemFolder(localValue || remoteValue || baseValue) || "Raíz",
           remoteVersion: remoteEntity?.version ?? null,
         });
         baselineConflicts.push({ kind: "category", category, id });
@@ -552,6 +692,9 @@ export async function sincronizarDatosMoviles(apiBaseUrl, token = "") {
         path,
         local,
         remote: server,
+        base,
+        localVersion,
+        baseVersion,
         remoteVersion,
       });
       archivosConflicto.add(path);
@@ -583,15 +726,19 @@ export async function sincronizarDatosMoviles(apiBaseUrl, token = "") {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(authorizationToken
+          ? { Authorization: `Bearer ${authorizationToken}` }
+          : {}),
       },
       body: JSON.stringify({ changes }),
     });
     const applyResult = await applyResponse.json().catch(() => ({}));
     if (!applyResponse.ok) {
-      throw new Error(
+      const error = new Error(
         applyResult.detail || `No se pudieron subir cambios (HTTP ${applyResponse.status}).`,
       );
+      error.status = applyResponse.status;
+      throw error;
     }
     raceConflicts = applyResult.conflicts || [];
   }
@@ -600,7 +747,9 @@ export async function sincronizarDatosMoviles(apiBaseUrl, token = "") {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(authorizationToken
+        ? { Authorization: `Bearer ${authorizationToken}` }
+        : {}),
     },
     cache: "no-store",
     body: JSON.stringify({
@@ -610,7 +759,11 @@ export async function sincronizarDatosMoviles(apiBaseUrl, token = "") {
     }),
   });
   if (!latestResponse.ok) {
-    throw new Error(`No se pudo confirmar la sincronización (HTTP ${latestResponse.status}).`);
+    const error = new Error(
+      `No se pudo confirmar la sincronización (HTTP ${latestResponse.status}).`,
+    );
+    error.status = latestResponse.status;
+    throw error;
   }
   const latest = await latestResponse.json();
   for (const conflict of raceConflicts) {
@@ -626,6 +779,18 @@ export async function sincronizarDatosMoviles(apiBaseUrl, token = "") {
         : conflict.kind === "folder"
           ? localFolderPaths.has(conflict.path)
           : localChanges[conflict.category].get(conflict.id) || null;
+    const base =
+      conflict.kind === "category"
+        ? baseCategories[conflict.category]?.[conflict.id]?.value || null
+        : conflict.kind === "file"
+          ? baseFiles.get(conflict.path) || null
+          : oldBaseline.folders?.includes(conflict.path) || false;
+    const remote =
+      conflict.kind === "file"
+        ? latest.files.find((file) => file.path === conflict.path) || null
+        : conflict.kind === "folder"
+          ? latest.folders.includes(conflict.path)
+          : latest.categories[conflict.category]?.[conflict.id]?.value || null;
     conflicts.push({
       key,
       kind: conflict.kind,
@@ -633,12 +798,16 @@ export async function sincronizarDatosMoviles(apiBaseUrl, token = "") {
       id: conflict.id,
       path: conflict.path,
       local,
-      remote:
-        conflict.kind === "file"
-          ? latest.files.find((file) => file.path === conflict.path) || null
-          : conflict.kind === "folder"
-            ? latest.folders.includes(conflict.path)
-            : latest.categories[conflict.category]?.[conflict.id]?.value || null,
+      base,
+      remote,
+      differences:
+        conflict.kind === "category"
+          ? diferenciasConflicto(local, remote, base)
+          : [],
+      location:
+        conflict.kind === "category"
+          ? itemFolder(local || remote || base) || "Raíz"
+          : conflict.path || "",
       remoteVersion: conflict.remoteVersion,
     });
     if (conflict.kind === "file") archivosConflicto.add(conflict.path);

@@ -16,6 +16,10 @@ def _lan_ipv4_address():
     return socket.inet_aton(address)
 
 
+def obtener_ip_local_lan():
+    return socket.inet_ntoa(_lan_ipv4_address())
+
+
 class ExaminatorDiscovery:
     def __init__(self):
         self._zeroconf = None

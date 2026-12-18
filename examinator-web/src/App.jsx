@@ -84,9 +84,11 @@ import {
 } from "./utils/correccionesLatex";
 import { determinarResultadoCorrecto } from "./utils/evaluacionResultado";
 import {
+  calificarPracticaMCQ,
   calificarRespuestaMCQ,
   obtenerIndiceOpcionMCQ,
   obtenerTextoOpcionMCQ,
+  todasPreguntasMCQAutoCalificables,
 } from "./utils/evaluacionMCQ";
 import {
   diagnosticarClaveCloze,
@@ -147,11 +149,18 @@ import ImagenFlashcard from "./utils/FlashcardImage";
 import { crearCuerpoAvisoRepaso } from "./utils/notificacionRepaso";
 import {
   combinarDatosLocalesPendientes,
+  compararLineasArchivo,
+  diferenciasConflicto,
   leerConflictosSincronizacion,
   resolverConflictoSincronizacion,
+  resumenArchivoConflicto,
   sincronizarDatosMoviles,
+  vistaTextoArchivo,
 } from "./utils/sincronizacionMovil";
-import { obtenerTokenEmparejado } from "./utils/emparejamientoMovil";
+import {
+  invalidarTokenEmparejado,
+  obtenerTokenEmparejado,
+} from "./utils/emparejamientoMovil";
 
 // ========================================
 // FUNCIONES HELPER PARA DATOS PERSISTENTES
@@ -616,6 +625,14 @@ function App() {
     "Tus datos están en este teléfono. Buscando Examinator en la red local…",
   );
   const [conflictosSincronizacion, setConflictosSincronizacion] = useState([]);
+  const [cuentaSincronizacion, setCuentaSincronizacion] = useState(() =>
+    localStorage.getItem("examinator_cuenta_usuario") || "",
+  );
+  const [cuentaToken, setCuentaToken] = useState(() =>
+    localStorage.getItem("examinator_cuenta_token") || "",
+  );
+  const [cuentaUsuarioInput, setCuentaUsuarioInput] = useState("");
+  const [cuentaPasswordInput, setCuentaPasswordInput] = useState("");
   const [servidorDetectado, setServidorDetectado] = useState(null);
   const [solicitudesEmparejamiento, setSolicitudesEmparejamiento] = useState([]);
   const [solicitudEmparejamientoActiva, setSolicitudEmparejamientoActiva] =
@@ -676,9 +693,9 @@ function App() {
       }
       if (sincronizacionEnCurso.current) return;
       sincronizacionEnCurso.current = true;
-      setEstadoSincronizacion("Conectando con Examinator en la PC…");
+      const baseUrl = destino?.baseUrl || API_URL_GLOBAL;
+      setEstadoSincronizacion(`Conectando con Examinator en ${baseUrl}…`);
       try {
-        const baseUrl = destino?.baseUrl || API_URL_GLOBAL;
         if (!serverId) {
           const healthResponse = await fetchConTimeoutAndroid(
             `${baseUrl}/api/health`,
@@ -695,13 +712,40 @@ function App() {
           signal: signal || undefined,
           onPending: () =>
             setEstadoSincronizacion(
-              "Se encontró la PC. Aprueba la solicitud de Examinator en esa computadora.",
+              `Se encontró la PC en ${baseUrl}. Aprueba la solicitud de Examinator en esa computadora.`,
             ),
         });
         if (!token || signal?.aborted) return;
 
-        setEstadoSincronizacion("Sincronizando con la PC…");
-        const resultado = await sincronizarDatosMoviles(baseUrl, token);
+        setEstadoSincronizacion(`Sincronizando con ${baseUrl}…`);
+        let resultado;
+        try {
+          resultado = await sincronizarDatosMoviles(
+            baseUrl,
+            token,
+            cuentaToken,
+          );
+        } catch (error) {
+          if (error.status !== 401) throw error;
+          await invalidarTokenEmparejado(serverId);
+          setEstadoSincronizacion(
+            `La autorización guardada para ${baseUrl} ya no es válida. Solicitando nueva aprobación en la PC…`,
+          );
+          const nuevoToken = await obtenerTokenEmparejado(baseUrl, serverId, {
+            signal: signal || undefined,
+            onPending: () =>
+              setEstadoSincronizacion(
+                `PC detectada en ${baseUrl}. Aprueba la nueva solicitud de Examinator en esa computadora.`,
+              ),
+          });
+          if (!nuevoToken || signal?.aborted) return;
+          setEstadoSincronizacion(`Sincronizando con ${baseUrl}…`);
+          resultado = await sincronizarDatosMoviles(
+            baseUrl,
+            nuevoToken,
+            cuentaToken,
+          );
+        }
         setConflictosSincronizacion(resultado.conflicts);
         const practicasActualizadas = await getDatos("practicas");
         setPracticas(
@@ -742,7 +786,9 @@ function App() {
           activarModoOfflineAndroid();
           setModoDatosOffline(true);
         }
-        setEstadoSincronizacion(`No se pudo sincronizar: ${error.message}`);
+        setEstadoSincronizacion(
+          `No se pudo sincronizar con ${destino?.baseUrl || API_URL_GLOBAL}: ${error.message}`,
+        );
         if (manual) {
           setMensaje({
             tipo: "error",
@@ -754,7 +800,7 @@ function App() {
         sincronizacionEnCurso.current = false;
       }
     },
-    [servidorDetectado],
+    [servidorDetectado, cuentaToken],
   );
 
   useEffect(() => {
@@ -842,7 +888,9 @@ function App() {
             servidorDetectadoRef.current = servidor;
             setServidorDetectado(servidor);
             setApiBaseUrlDraft(baseUrl);
-            setEstadoSincronizacion("Examinator encontrado. Preparando sincronización…");
+            setEstadoSincronizacion(
+              `Examinator encontrado en ${baseUrl}. Preparando sincronización…`,
+            );
           }),
         );
         listeners.push(
@@ -12880,26 +12928,52 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
   };
 
   // Función para obtener carpetas disponibles para mover notas
-  const obtenerCarpetasDisponiblesParaNotas = () => {
-    // Obtener carpetas únicas de las notas existentes
-    const carpetasDeNotas = [
-      ...new Set((notasGuardadas || []).map((n) => n.carpeta).filter(Boolean)),
-    ];
+  const obtenerCarpetasDisponiblesParaNotas = async () => {
+    if (USAR_DATOS_OFFLINE) {
+      const carpetasLocales = await leerDatoOffline("carpetas:locales", []);
+      const rutas = new Set([""]);
+      for (const carpeta of carpetasLocales) {
+        const ruta = String(carpeta.ruta || carpeta || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+        if (!ruta) continue;
+        const partes = ruta.split("/");
+        for (let index = 1; index <= partes.length; index += 1) {
+          rutas.add(partes.slice(0, index).join("/"));
+        }
+      }
+      for (const nota of notasGuardadas || []) {
+        const ruta = String(nota.carpeta || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+        if (!ruta) continue;
+        const partes = ruta.split("/");
+        for (let index = 1; index <= partes.length; index += 1) {
+          rutas.add(partes.slice(0, index).join("/"));
+        }
+      }
+      return [...rutas]
+        .sort((a, b) => a.localeCompare(b))
+        .map((ruta) => ({ nombre: ruta || "Raíz", ruta }));
+    }
 
-    // Agregar carpeta raíz
-    const todasCarpetas = ["", ...carpetasDeNotas].sort();
-
-    return todasCarpetas.map((c) => ({
-      nombre: c || "Raíz",
-      ruta: c,
-    }));
+    const response = await fetch(`${API_URL}/datos/notas/carpetas`);
+    if (!response.ok) {
+      throw new Error("No se pudo cargar la estructura de carpetas.");
+    }
+    const carpetas = await response.json();
+    return Array.isArray(carpetas) ? carpetas : [{ nombre: "Raíz", ruta: "" }];
   };
 
   // Función para abrir modal de mover nota
-  const abrirModalMoverNota = (nota) => {
+  const abrirModalMoverNota = async (nota) => {
     setNotaAMover(nota);
     setCarpetaDestinoNota(nota.carpeta || "");
-    setCarpetasDisponiblesNota(obtenerCarpetasDisponiblesParaNotas());
+    try {
+      setCarpetasDisponiblesNota(await obtenerCarpetasDisponiblesParaNotas());
+    } catch (error) {
+      console.error("Error cargando carpetas de notas:", error);
+      setCarpetasDisponiblesNota([
+        { nombre: "Raíz", ruta: "" },
+        ...(nota.carpeta ? [{ nombre: nota.carpeta, ruta: nota.carpeta }] : []),
+      ]);
+    }
     setModalMoverNota(true);
     setDropdownNotaAbierto(null);
   };
@@ -18829,17 +18903,6 @@ JSON:`;
     });
   };
 
-  const todasPreguntasMCQAutoCalificables = () =>
-    preguntasExamen.length > 0 &&
-    preguntasExamen.every(
-      (pregunta) =>
-        ["mcq", "multiple"].includes(pregunta.tipo) &&
-        obtenerIndiceOpcionMCQ(
-          pregunta.respuesta_correcta,
-          pregunta.opciones,
-        ) >= 0,
-    );
-
   // Marcar pregunta como comprendida
   const marcarPreguntaComprendida = async (indicePregunta) => {
     const practicaId = examenActivo?.id || practicaActual?.id;
@@ -19146,19 +19209,28 @@ JSON:`;
       // Usar la ruta directamente sin modificaciones
       let carpetaRuta = carpetaExamen?.ruta || "Examenes_Generales";
 
-      const response = await fetch(`${API_URL}/api/evaluar-examen`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          preguntas: preguntasExamen,
-          respuestas: respuestasUsuario,
-          carpeta_path: carpetaRuta,
-          es_practica: esPractica, // ✅ Enviamos el valor real de esPractica
-        }),
-      });
-
-      const data = await response.json();
-      if (Array.isArray(data.resultados)) {
+      const calificacionLocal =
+        esPractica && todasPreguntasMCQAutoCalificables(preguntasExamen);
+      let data;
+      if (calificacionLocal) {
+        data = calificarPracticaMCQ(preguntasExamen, respuestasUsuario);
+      } else {
+        const response = await fetch(`${API_URL}/api/evaluar-examen`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            preguntas: preguntasExamen,
+            respuestas: respuestasUsuario,
+            carpeta_path: carpetaRuta,
+            es_practica: esPractica,
+          }),
+        });
+        data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || data.message || "Error al evaluar");
+        }
+      }
+      if (!calificacionLocal && Array.isArray(data.resultados)) {
         data.resultados = data.resultados.map((resultado, idx) => {
           const preguntaOriginal = preguntasExamen[idx] || {};
           const respuestaCorrecta =
@@ -19194,10 +19266,6 @@ JSON:`;
       console.log("📝 Resultados:", data.resultados);
 
       if (data.success || data.resultados) {
-        limpiarExamenLocal(); // Limpiar guardado local
-        setResultadoExamen(data);
-        setExamenCompletado(true);
-
         console.log("✅ ResultadoExamen guardado:", data);
 
         // Guardar progreso de práctica si viene de una práctica
@@ -19847,8 +19915,15 @@ JSON:`;
             throw error;
           }
         } else {
+          if (calificacionLocal) {
+            throw new Error("No se encontró la práctica para guardar su calificación.");
+          }
           console.log("⚠️ No se encontró práctica activa para actualizar");
         }
+
+        limpiarExamenLocal();
+        setResultadoExamen(data);
+        setExamenCompletado(true);
 
         // ❌ CONVERSIÓN AUTOMÁTICA A FLASHCARDS DESHABILITADA
         // El usuario prefiere NO convertir preguntas de exámenes en flashcards automáticamente
@@ -77213,28 +77288,175 @@ Devuelve SOLO este JSON:
                   el mismo elemento en ambos dispositivos, podrás elegir qué
                   versión conservar.
                 </p>
+                <div className="config-section" style={{ marginBottom: "1rem" }}>
+                  <h3>👤 Cuenta de sincronización</h3>
+                  {cuentaSincronizacion ? (
+                    <>
+                      <p>Sesión iniciada como <strong>{cuentaSincronizacion}</strong></p>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => {
+                          setCuentaSincronizacion("");
+                          setCuentaToken("");
+                          localStorage.removeItem("examinator_cuenta_usuario");
+                          localStorage.removeItem("examinator_cuenta_token");
+                        }}
+                      >
+                        Cerrar sesión
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <input
+                        type="text"
+                        className="input-nota-titulo"
+                        placeholder="Usuario"
+                        value={cuentaUsuarioInput}
+                        onChange={(event) => setCuentaUsuarioInput(event.target.value)}
+                      />
+                      <input
+                        type="password"
+                        className="input-nota-titulo"
+                        placeholder="Contraseña"
+                        value={cuentaPasswordInput}
+                        onChange={(event) => setCuentaPasswordInput(event.target.value)}
+                        style={{ display: "block", marginTop: "0.5rem" }}
+                      />
+                      <div className="api-connection-actions" style={{ marginTop: "0.75rem" }}>
+                        <button
+                          type="button"
+                          className="btn-primary"
+                          onClick={async () => {
+                            const baseUrl =
+                              servidorDetectado?.baseUrl || API_URL_GLOBAL;
+                            const response = await fetch(
+                              `${baseUrl}/api/accounts/login`,
+                              {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  username: cuentaUsuarioInput,
+                                  password: cuentaPasswordInput,
+                                }),
+                              },
+                            );
+                            const data = await response.json().catch(() => ({}));
+                            if (!response.ok) {
+                              setMensaje({ tipo: "error", texto: data.detail || "No se pudo iniciar sesión." });
+                              return;
+                            }
+                            setCuentaSincronizacion(data.username);
+                            setCuentaToken(data.token);
+                            localStorage.setItem("examinator_cuenta_usuario", data.username);
+                            localStorage.setItem("examinator_cuenta_token", data.token);
+                            setCuentaPasswordInput("");
+                            setMensaje({ tipo: "success", texto: `Sesión iniciada como ${data.username}` });
+                          }}
+                        >
+                          Iniciar sesión
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-secondary"
+                          onClick={async () => {
+                            const baseUrl =
+                              servidorDetectado?.baseUrl || API_URL_GLOBAL;
+                            const response = await fetch(
+                              `${baseUrl}/api/accounts/register`,
+                              {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  username: cuentaUsuarioInput,
+                                  password: cuentaPasswordInput,
+                                  displayName: cuentaUsuarioInput,
+                                }),
+                              },
+                            );
+                            const data = await response.json().catch(() => ({}));
+                            if (!response.ok) {
+                              setMensaje({ tipo: "error", texto: data.detail || "No se pudo crear la cuenta." });
+                              return;
+                            }
+                            setMensaje({ tipo: "success", texto: "Cuenta creada. Ahora inicia sesión." });
+                          }}
+                        >
+                          Crear cuenta
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
                 <p role="status" aria-live="polite">
                   {estadoSincronizacion}
                 </p>
+                {(servidorDetectado || SERVIDOR_PC_CONFIGURADO) && (
+                  <p className="subtitle">
+                    IP de la PC:{" "}
+                    <strong>
+                      {servidorDetectado?.baseUrl || API_URL_GLOBAL}
+                    </strong>
+                  </p>
+                )}
                 {ultimaSincronizacion && (
                   <p className="subtitle">
                     Última sincronización:{" "}
                     {new Date(ultimaSincronizacion).toLocaleString("es-MX")}
                   </p>
                 )}
-                <button
-                  type="button"
-                  className="btn-primary"
-                  disabled={
-                    (!SERVIDOR_PC_CONFIGURADO && !servidorDetectado) ||
-                    sincronizacionEnCurso.current
-                  }
-                  onClick={() =>
-                    void ejecutarSincronizacionMovil(true, servidorDetectado)
-                  }
-                >
-                  🔄 Sincronizar ahora
-                </button>
+                <div className="api-connection-actions">
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={
+                      (!SERVIDOR_PC_CONFIGURADO && !servidorDetectado) ||
+                      sincronizacionEnCurso.current
+                    }
+                    onClick={() =>
+                      void ejecutarSincronizacionMovil(true, servidorDetectado)
+                    }
+                  >
+                    🔄 Sincronizar ahora
+                  </button>
+                  {(servidorDetectado || SERVIDOR_PC_CONFIGURADO) && (
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      disabled={sincronizacionEnCurso.current}
+                      onClick={async () => {
+                        try {
+                          const baseUrl =
+                            servidorDetectado?.baseUrl || API_URL_GLOBAL;
+                          let serverId = servidorDetectado?.serverId || "";
+                          if (!serverId) {
+                            const healthResponse = await fetchConTimeoutAndroid(
+                              `${baseUrl}/api/health`,
+                              { cache: "no-store" },
+                            );
+                            if (!healthResponse.ok) {
+                              throw new Error(
+                                `El servidor respondió HTTP ${healthResponse.status}.`,
+                              );
+                            }
+                            serverId = (await healthResponse.json()).serverId;
+                          }
+                          await invalidarTokenEmparejado(serverId);
+                          await ejecutarSincronizacionMovil(
+                            true,
+                            servidorDetectado,
+                          );
+                        } catch (error) {
+                          setEstadoSincronizacion(
+                            `No se pudo reautorizar con ${servidorDetectado?.baseUrl || API_URL_GLOBAL}: ${error.message}`,
+                          );
+                        }
+                      }}
+                    >
+                      🔑 Volver a vincular PC
+                    </button>
+                  )}
+                </div>
                 {conflictosSincronizacion.length > 0 && (
                   <div className="sync-conflicts">
                     <h3>
@@ -77260,13 +77482,38 @@ Devuelve SOLO este JSON:
                         }
                         if (!valor) return "Eliminado";
                         if (conflicto.kind === "file") {
-                          return valor.name || valor.nombre || conflicto.path;
+                          return `Archivo ${valor.name || valor.nombre || conflicto.path}`;
                         }
                         return (
                           valor.titulo ||
                           valor.nombre ||
                           `ID ${conflicto.id}`
                         );
+                      };
+                      const diferencias =
+                        conflicto.kind === "category"
+                          ? diferenciasConflicto(
+                              conflicto.local,
+                              conflicto.remote,
+                              conflicto.base,
+                            )
+                          : [];
+                      const textoTelefono =
+                        conflicto.kind === "file"
+                          ? vistaTextoArchivo(conflicto.local)
+                          : null;
+                      const textoPc =
+                        conflicto.kind === "file"
+                          ? vistaTextoArchivo(conflicto.remote)
+                          : null;
+                      const textoValor = (valor) => {
+                        if (valor === null || valor === undefined) return "Eliminado";
+                        if (typeof valor === "string") return valor;
+                        try {
+                          return JSON.stringify(valor, null, 2);
+                        } catch {
+                          return String(valor);
+                        }
                       };
                       return (
                         <article key={conflicto.key} className="sync-conflict">
@@ -77275,6 +77522,144 @@ Devuelve SOLO este JSON:
                             Teléfono: {resumen(conflicto.local)} · PC:{" "}
                             {resumen(conflicto.remote)}
                           </p>
+                          {conflicto.kind === "folder" && (
+                            <p>
+                              Estado base: <code>{conflicto.base ? "existía" : "no existía"}</code>
+                              <br />
+                              Cambio en teléfono: <code>{conflicto.local ? "creada" : "eliminada"}</code>
+                              <br />
+                              Cambio en PC: <code>{conflicto.remote ? "creada" : "eliminada"}</code>
+                              <br />
+                              Ruta completa: <code>{conflicto.path}</code>
+                            </p>
+                          )}
+                          {conflicto.kind === "file" && (
+                            <p>
+                              Ruta completa: <code>{conflicto.path}</code>
+                              <br />
+                              Estado teléfono: <code>{conflicto.local ? resumenArchivoConflicto(conflicto.local) : "Eliminado"}</code>
+                              <br />
+                              Estado PC: <code>{conflicto.remote ? resumenArchivoConflicto(conflicto.remote) : "Eliminado"}</code>
+                              <br />
+                              Hash/base teléfono: <code>{conflicto.localVersion || conflicto.local?.version || "eliminado"}</code>
+                              <br />
+                              Hash/base PC: <code>{conflicto.remoteVersion || "eliminado"}</code>
+                            </p>
+                          )}
+                          {conflicto.kind === "category" && conflicto.location && (
+                            <p>
+                              Ubicación: <code>{conflicto.location}</code>
+                            </p>
+                          )}
+                          {diferencias.length > 0 && (
+                            <ul>
+                              {diferencias.map((diferencia) => (
+                                <li key={diferencia.campo}>
+                                  <code>{diferencia.campo}</code>: teléfono{" "}
+                                  <b>{JSON.stringify(diferencia.telefono)}</b> · PC{" "}
+                                  <b>{JSON.stringify(diferencia.pc)}</b>
+                                  {diferencia.base !== undefined && (
+                                    <>
+                                      {" "}· Base{" "}
+                                      <b>{JSON.stringify(diferencia.base)}</b>
+                                    </>
+                                  )}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {conflicto.kind === "category" && (
+                            <div
+                              style={{
+                                display: "grid",
+                                gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                                gap: "0.75rem",
+                                marginTop: "0.75rem",
+                              }}
+                            >
+                              <div>
+                                <strong>Versión móvil</strong>
+                                <pre style={{ whiteSpace: "pre-wrap", maxHeight: "240px", overflow: "auto" }}>
+                                  {textoValor(conflicto.local)}
+                                </pre>
+                              </div>
+                              <div>
+                                <strong>Versión PC</strong>
+                                <pre style={{ whiteSpace: "pre-wrap", maxHeight: "240px", overflow: "auto" }}>
+                                  {textoValor(conflicto.remote)}
+                                </pre>
+                              </div>
+                            </div>
+                          )}
+                          {conflicto.kind === "file" &&
+                            (textoTelefono !== null || textoPc !== null) && (
+                              <div
+                                style={{
+                                  display: "grid",
+                                  gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+                                  gap: "0.75rem",
+                                  marginTop: "0.75rem",
+                                }}
+                              >
+                                <div style={{ gridColumn: "1 / -1" }}>
+                                  <strong>Comparador del archivo</strong>
+                                  <div style={{
+                                    maxHeight: "320px",
+                                    overflow: "auto",
+                                    border: "1px solid rgba(255,255,255,.12)",
+                                    borderRadius: "8px",
+                                    marginTop: "0.5rem",
+                                  }}>
+                                    {compararLineasArchivo(
+                                      textoTelefono,
+                                      textoPc,
+                                    ).map((linea, index) => (
+                                      <div
+                                        key={`${index}-${linea.numeroMovil}-${linea.numeroPc}`}
+                                        style={{
+                                          display: "grid",
+                                          gridTemplateColumns: "44px 44px minmax(0,1fr) minmax(0,1fr)",
+                                          fontFamily: "monospace",
+                                          fontSize: "0.78rem",
+                                          borderBottom: "1px solid rgba(255,255,255,.05)",
+                                        }}
+                                      >
+                                        <span style={{ padding: "2px 6px", color: "#94a3b8" }}>
+                                          {linea.numeroMovil ?? ""}
+                                        </span>
+                                        <span style={{ padding: "2px 6px", color: "#94a3b8" }}>
+                                          {linea.numeroPc ?? ""}
+                                        </span>
+                                        <code style={{
+                                          padding: "2px 6px",
+                                          whiteSpace: "pre-wrap",
+                                          background: linea.tipo === "eliminado"
+                                            ? "rgba(239,68,68,.18)"
+                                            : "transparent",
+                                          color: linea.tipo === "eliminado" ? "#fecaca" : "inherit",
+                                        }}>
+                                          {linea.movil || " "}
+                                        </code>
+                                        <code style={{
+                                          padding: "2px 6px",
+                                          whiteSpace: "pre-wrap",
+                                          borderLeft: "1px solid rgba(255,255,255,.08)",
+                                          background: linea.tipo === "agregado"
+                                            ? "rgba(34,197,94,.18)"
+                                            : "transparent",
+                                          color: linea.tipo === "agregado" ? "#bbf7d0" : "inherit",
+                                        }}>
+                                          {linea.pc || " "}
+                                        </code>
+                                      </div>
+                                    ))}
+                                  </div>
+                                  <p style={{ marginTop: "0.5rem", color: "#94a3b8" }}>
+                                    Rojo: contenido eliminado en móvil · Verde: contenido añadido en PC.
+                                  </p>
+                                </div>
+                              </div>
+                            )}
                           <div className="api-connection-actions">
                             <button
                               type="button"
@@ -77351,15 +77736,16 @@ Devuelve SOLO este JSON:
                   onClick={async () => {
                     try {
                       const baseUrl = normalizeApiBaseUrl(apiBaseUrlDraft);
-                      const response = await fetch(
-                        `${baseUrl}/api/auto-inicio`,
+                      const response = await fetchConTimeoutAndroid(
+                        `${baseUrl}/api/health`,
+                        { cache: "no-store" },
                       );
                       if (!response.ok) {
                         throw new Error(
                           `El servidor respondió HTTP ${response.status}.`,
                         );
                       }
-                      setApiConnectionStatus("Conexión correcta.");
+                      setApiConnectionStatus(`Conexión correcta con ${baseUrl}.`);
                     } catch (error) {
                       setApiConnectionStatus(
                         `No se pudo conectar: ${error.message}`,
@@ -93099,11 +93485,10 @@ Devuelve SOLO este JSON:
                       >
                         {generandoExamen
                           ? "⏳ Calificando..."
-                          : todasPreguntasMCQAutoCalificables()
+                          : esPractica && todasPreguntasMCQAutoCalificables(preguntasExamen)
                             ? "✅ Calificar práctica"
                             : "✅ Enviar Examen"}
                       </button>
-                      {!todasPreguntasMCQAutoCalificables() && (
                         <button
                           onClick={() => {
                             setModalCalificarChatGPTAbierto(true);
@@ -93120,7 +93505,6 @@ Devuelve SOLO este JSON:
                         >
                           🤖 Calificar con IA
                         </button>
-                      )}
                       <button
                         onClick={pausarExamen}
                         className="btn-pausar-examen"
@@ -105497,15 +105881,23 @@ Devuelve SOLO este JSON:
                         }}
                       >
                         <button
-                          onClick={() => {
-                            const instrucciones =
-                              generarInstruccionesCalificacionChatGPT();
-                            navigator.clipboard.writeText(instrucciones);
-                            setMensaje({
-                              tipo: "exito",
-                              texto:
-                                "✅ Copiado al portapapeles. Pégalo en ChatGPT o DeepSeek.",
-                            });
+                          onClick={async () => {
+                            try {
+                              const instrucciones =
+                                generarInstruccionesCalificacionChatGPT();
+                              await navigator.clipboard.writeText(instrucciones);
+                              setMensaje({
+                                tipo: "exito",
+                                texto:
+                                  "✅ Copiado al portapapeles. Pégalo en ChatGPT o DeepSeek.",
+                              });
+                            } catch (error) {
+                              console.error("No se pudo copiar el prompt:", error);
+                              setMensaje({
+                                tipo: "error",
+                                texto: "No se pudo copiar. Selecciona y copia las instrucciones manualmente.",
+                              });
+                            }
                           }}
                           style={{
                             position: "absolute",

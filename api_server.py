@@ -32,7 +32,8 @@ from mobile_sync import (
     sync_version,
 )
 from mobile_sync_pairing import MobilePairingStore, PairingLimitError
-from examinator_discovery import ExaminatorDiscovery
+from account_store import AccountStore
+from examinator_discovery import ExaminatorDiscovery, obtener_ip_local_lan
 from practica_imagenes import reubicar_imagenes_practica
 
 from examinator import obtener_texto
@@ -56,6 +57,7 @@ TIMEOUT_EVALUACION = 3600         # 5 minutos - evaluación de respuestas
 
 app = FastAPI(title="Examinator API", docs_url="/api/docs", openapi_url="/api/openapi.json")
 MOBILE_PAIRING_STORE = None
+ACCOUNT_STORE = None
 MOBILE_DISCOVERY = ExaminatorDiscovery()
 
 
@@ -66,6 +68,15 @@ def _mobile_pairings():
             Path("datos_persistentes") / "mobile_sync_pairings.json"
         )
     return MOBILE_PAIRING_STORE
+
+
+def _account_store():
+    global ACCOUNT_STORE
+    if ACCOUNT_STORE is None:
+        ACCOUNT_STORE = AccountStore(
+            Path("datos_persistentes") / "examinator_accounts.json"
+        )
+    return ACCOUNT_STORE
 
 
 def _request_is_local(request):
@@ -87,11 +98,13 @@ async def require_pairing_for_lan_requests(request: Request, call_next):
         path == "/api/mobile-sync/pair/request"
         or path.startswith("/api/mobile-sync/pair/status/")
     )
+    is_account_request = path.startswith("/api/accounts/")
     if (
         request.method == "OPTIONS"
         or path == "/api/health"
         or _request_is_local(request)
         or is_pairing_handshake
+        or is_account_request
     ):
         return await call_next(request)
 
@@ -101,8 +114,11 @@ async def require_pairing_for_lan_requests(request: Request, call_next):
         if authorization.lower().startswith("bearer ")
         else ""
     )
-    if token and _mobile_pairings().is_authorized(token):
-        return await call_next(request)
+    if token:
+        if _mobile_pairings().is_authorized(token):
+            return await call_next(request)
+        if _account_store().username_from_token(token):
+            return await call_next(request)
     return JSONResponse(
         status_code=401,
         content={"detail": "Empareja este dispositivo con Examinator para sincronizar."},
@@ -567,6 +583,11 @@ async def startup_event():
     
     print("="*60)
     print("✅ Servidor listo en http://localhost:8000")
+    try:
+        ip_lan = await asyncio.to_thread(obtener_ip_local_lan)
+        print(f"📱 Red local (Android): http://{ip_lan}:8000")
+    except OSError:
+        print("⚠️ Red local (Android): no se detectó IP de red local")
     print("="*60 + "\n")
 
 
@@ -920,6 +941,50 @@ async def obtener_estado_auto_inicio():
 @app.get("/api/health")
 async def health_check():
     return {"status": "ok", "serverId": _mobile_pairings().server_id}
+
+
+@app.post("/api/accounts/register")
+async def register_account(request: Request):
+    try:
+        payload = await request.json()
+        _account_store().register(
+            payload.get("username"),
+            payload.get("password"),
+            payload.get("displayName"),
+        )
+        return {"ok": True}
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+@app.post("/api/accounts/login")
+async def login_account(request: Request):
+    try:
+        payload = await request.json()
+        result = _account_store().login(
+            payload.get("username"),
+            payload.get("password"),
+        )
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    if not result:
+        raise HTTPException(
+            status_code=401,
+            detail="Usuario o contraseña incorrectos.",
+        )
+    return result
+
+
+@app.post("/api/accounts/logout")
+async def logout_account(request: Request):
+    authorization = request.headers.get("authorization", "")
+    token = (
+        authorization[7:].strip()
+        if authorization.lower().startswith("bearer ")
+        else ""
+    )
+    _account_store().logout(token)
+    return {"ok": True}
 
 
 @app.post("/api/auto-inicio")
@@ -8294,6 +8359,33 @@ def get_notas():
         print(f"❌ Error obteniendo notas: {e}")
         return JSONResponse(content={"error": str(e)}, status_code=500)
 
+
+@app.get("/datos/notas/carpetas")
+def listar_carpetas_notas():
+    try:
+        rutas = {""}
+        for archivo in EXTRACCIONES_PATH.rglob("notas.json"):
+            ruta = archivo.parent.relative_to(EXTRACCIONES_PATH).as_posix()
+            if ruta == ".":
+                ruta = ""
+            if ruta:
+                rutas.add(ruta)
+                for index in range(1, len(ruta.split("/"))):
+                    rutas.add("/".join(ruta.split("/")[:index]))
+        carpetas = [
+            {
+                "nombre": ruta.split("/")[-1] if ruta else "Raíz",
+                "ruta": ruta,
+            }
+            for ruta in sorted(rutas, key=lambda value: value.lower())
+        ]
+        return JSONResponse(content=carpetas)
+    except (OSError, ValueError) as error:
+        return JSONResponse(
+            content={"error": str(error)},
+            status_code=500,
+        )
+
 @app.delete("/datos/notas/{nota_id}")
 def delete_nota(nota_id: str, carpeta: str = ""):
     """Elimina una nota de su carpeta"""
@@ -9347,6 +9439,28 @@ MOBILE_SYNC_LOCK = threading.RLock()
 MOBILE_SYNC_MAX_FILE_BYTES = 50 * 1024 * 1024
 
 
+def _account_username_from_request(request):
+    authorization = request.headers.get("authorization", "")
+    token = (
+        authorization[7:].strip()
+        if authorization.lower().startswith("bearer ")
+        else ""
+    )
+    return _account_store().username_from_token(token)
+
+
+def _mobile_sync_root(request):
+    username = _account_username_from_request(request)
+    if not username:
+        return EXTRACCIONES_PATH
+    safe_username = "".join(
+        character for character in username if character.isalnum() or character in "-_."
+    )
+    root = (Path("datos_persistentes") / "users" / safe_username / "extracciones")
+    root.mkdir(parents=True, exist_ok=True)
+    return root
+
+
 def _mobile_sync_response_data(response):
     if response.status_code >= 400:
         raise HTTPException(
@@ -9356,25 +9470,41 @@ def _mobile_sync_response_data(response):
     return json.loads(response.body.decode("utf-8"))
 
 
-def _mobile_sync_categories():
-    readers = {
-        "examenes": get_examenes,
-        "practicas": get_practicas,
-        "flashcards": lambda: get_datos("flashcards"),
-        "notas": get_notas,
-    }
+def _mobile_sync_categories(root=None):
+    root = (root or EXTRACCIONES_PATH).resolve()
     categories = {}
     for category in SYNC_CATEGORIES:
-        items = _mobile_sync_response_data(readers[category]())
-        if not isinstance(items, list):
-            raise HTTPException(
-                status_code=500,
-                detail=f"El servidor devolvió datos inválidos para {category}.",
-            )
+        items = []
+        if category == "notas":
+            patterns = ("notas.json",)
+        elif category == "flashcards":
+            patterns = ("flashcards.json",)
+        elif category == "practicas":
+            patterns = ("practicas.json", "practica_*.json")
+        else:
+            patterns = ("examenes.json", "examen_*.json")
+        seen = set()
+        if root.exists():
+            for pattern in patterns:
+                for source in root.rglob(pattern):
+                    if is_internal_path(source.relative_to(root).as_posix()):
+                        continue
+                    try:
+                        values = json.loads(source.read_text(encoding="utf-8"))
+                    except (json.JSONDecodeError, OSError):
+                        continue
+                    if not isinstance(values, list):
+                        continue
+                    for item in values:
+                        if not isinstance(item, dict):
+                            continue
+                        key = sync_entity_key(item, len(items))
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        items.append(item)
         entities = {}
         for index, item in enumerate(items):
-            if not isinstance(item, dict):
-                continue
             key = sync_entity_key(item, index)
             entities[key] = {
                 "id": key,
@@ -9385,8 +9515,8 @@ def _mobile_sync_categories():
     return categories
 
 
-def _mobile_sync_snapshot(known_file_versions=None):
-    base = EXTRACCIONES_PATH.resolve()
+def _mobile_sync_snapshot(known_file_versions=None, root=None):
+    base = (root or EXTRACCIONES_PATH).resolve()
     known_file_versions = known_file_versions or {}
     folders = set()
     files = []
@@ -9434,7 +9564,7 @@ def _mobile_sync_snapshot(known_file_versions=None):
                 file_record["contentBase64"] = base64.b64encode(content).decode("ascii")
             files.append(file_record)
 
-    categories = _mobile_sync_categories()
+    categories = _mobile_sync_categories(base)
     folder_versions = {}
     for folder in folders:
         prefix = f"{folder}/"
@@ -9487,10 +9617,10 @@ def _mobile_sync_snapshot(known_file_versions=None):
     }
 
 
-def _mobile_sync_path(relative_path):
+def _mobile_sync_path(relative_path, root=None):
     relative = safe_relative_path(relative_path)
-    target = (EXTRACCIONES_PATH / relative).resolve()
-    base = EXTRACCIONES_PATH.resolve()
+    base = (root or EXTRACCIONES_PATH).resolve()
+    target = (base / relative).resolve()
     if target != base and base not in target.parents:
         raise ValueError("La ruta de sincronización sale de la carpeta de datos.")
     return relative, target
@@ -9566,20 +9696,22 @@ async def reject_mobile_pairing(request_id: str, request: Request):
     return {"ok": True}
 
 
-def _mobile_sync_find_category_files(category):
+def _mobile_sync_find_category_files(category, root=None):
+    root = root or EXTRACCIONES_PATH
     if category == "examenes":
-        yield from EXTRACCIONES_PATH.rglob("examen_*.json")
+        yield from root.rglob("examen_*.json")
         return
     if category == "practicas":
-        yield from EXTRACCIONES_PATH.rglob("practica_*.json")
-        yield from EXTRACCIONES_PATH.rglob("practicas.json")
-        yield from EXTRACCIONES_PATH.rglob("practicasArchivos.json")
+        yield from root.rglob("practica_*.json")
+        yield from root.rglob("practicas.json")
+        yield from root.rglob("practicasArchivos.json")
         return
     filename = "flashcards.json" if category == "flashcards" else "notas.json"
-    yield from EXTRACCIONES_PATH.rglob(filename)
+    yield from root.rglob(filename)
 
 
-def _mobile_sync_write_item(category, key, value):
+def _mobile_sync_write_item(category, key, value, root=None):
+    root = root or EXTRACCIONES_PATH
     if not isinstance(value, dict) or str(value.get("id")) != str(key):
         raise ValueError("El elemento debe tener un ID que coincida con su clave.")
     folder_value = (
@@ -9588,20 +9720,20 @@ def _mobile_sync_write_item(category, key, value):
         or value.get("ruta")
         or ""
     )
-    folder, folder_path = _mobile_sync_path(folder_value)
+    folder, folder_path = _mobile_sync_path(folder_value, root)
     if category == "notas" and not folder:
-        folder, folder_path = _mobile_sync_path("notas")
+        folder, folder_path = _mobile_sync_path("notas", root)
     elif category == "flashcards" and not folder:
-        folder, folder_path = _mobile_sync_path("flashcards")
+        folder, folder_path = _mobile_sync_path("flashcards", root)
     folder_path.mkdir(parents=True, exist_ok=True)
 
     if category == "practicas":
         container_match = None
         container_items = {}
-        for source in _mobile_sync_find_category_files(category):
+        for source in _mobile_sync_find_category_files(category, root):
             if source.name not in ("practicas.json", "practicasArchivos.json"):
                 continue
-            if is_internal_path(source.relative_to(EXTRACCIONES_PATH).as_posix()):
+            if is_internal_path(source.relative_to(root).as_posix()):
                 continue
             try:
                 current = json.loads(source.read_text(encoding="utf-8"))
@@ -9652,7 +9784,7 @@ def _mobile_sync_write_item(category, key, value):
                 json.dumps(updated_items, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
-            for source in EXTRACCIONES_PATH.rglob("practica_*.json"):
+            for source in root.rglob("practica_*.json"):
                 try:
                     existing = json.loads(source.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
@@ -9668,8 +9800,8 @@ def _mobile_sync_write_item(category, key, value):
         filename = "notas.json" if category == "notas" else "flashcards.json"
         target = folder_path / filename
         merged = []
-        for source in _mobile_sync_find_category_files(category):
-            if is_internal_path(source.relative_to(EXTRACCIONES_PATH).as_posix()):
+        for source in _mobile_sync_find_category_files(category, root):
+            if is_internal_path(source.relative_to(root).as_posix()):
                 continue
             try:
                 current = json.loads(source.read_text(encoding="utf-8"))
@@ -9698,8 +9830,8 @@ def _mobile_sync_write_item(category, key, value):
     patterns = ("examen_*.json",) if category == "examenes" else ("practica_*.json",)
     existing_path = None
     for pattern in patterns:
-        for source in EXTRACCIONES_PATH.rglob(pattern):
-            if is_internal_path(source.relative_to(EXTRACCIONES_PATH).as_posix()):
+        for source in root.rglob(pattern):
+            if is_internal_path(source.relative_to(root).as_posix()):
                 continue
             try:
                 existing = json.loads(source.read_text(encoding="utf-8"))
@@ -9754,9 +9886,10 @@ def _mobile_sync_write_item(category, key, value):
     )
 
 
-def _mobile_sync_delete_item(category, key):
-    for source in _mobile_sync_find_category_files(category):
-        if is_internal_path(source.relative_to(EXTRACCIONES_PATH).as_posix()):
+def _mobile_sync_delete_item(category, key, root=None):
+    root = root or EXTRACCIONES_PATH
+    for source in _mobile_sync_find_category_files(category, root):
+        if is_internal_path(source.relative_to(root).as_posix()):
             continue
         try:
             current = json.loads(source.read_text(encoding="utf-8"))
@@ -9776,10 +9909,10 @@ def _mobile_sync_delete_item(category, key):
 
 
 @app.get("/api/mobile-sync/snapshot")
-async def mobile_sync_snapshot():
+async def mobile_sync_snapshot(request: Request):
     try:
         with MOBILE_SYNC_LOCK:
-            return _mobile_sync_snapshot()
+            return _mobile_sync_snapshot(root=_mobile_sync_root(request))
     except HTTPException:
         raise
     except (OSError, ValueError) as error:
@@ -9797,7 +9930,10 @@ async def mobile_sync_incremental_snapshot(request: Request):
                 detail="La lista de versiones locales no es válida.",
             )
         with MOBILE_SYNC_LOCK:
-            return _mobile_sync_snapshot(known_versions)
+            return _mobile_sync_snapshot(
+                known_versions,
+                root=_mobile_sync_root(request),
+            )
     except HTTPException:
         raise
     except (OSError, ValueError, TypeError) as error:
@@ -9816,7 +9952,8 @@ async def mobile_sync_apply(request: Request):
         applied = {"categories": 0, "files": 0, "folders": 0}
         folders_to_delete = []
         with MOBILE_SYNC_LOCK:
-            initial_snapshot = _mobile_sync_snapshot()
+            sync_root = _mobile_sync_root(request)
+            initial_snapshot = _mobile_sync_snapshot(root=sync_root)
             category_state = initial_snapshot["categories"]
             folder_versions = initial_snapshot["folderVersions"]
 
@@ -9832,7 +9969,10 @@ async def mobile_sync_apply(request: Request):
                         status_code=400,
                         detail="Cambio de carpeta no válido.",
                     )
-                relative, target = _mobile_sync_path(folder_change.get("path", ""))
+                relative, target = _mobile_sync_path(
+                    folder_change.get("path", ""),
+                    sync_root,
+                )
                 operation = folder_change.get("operation")
                 if not relative or is_internal_path(relative) or operation not in ("create", "delete"):
                     raise HTTPException(
@@ -9880,10 +10020,15 @@ async def mobile_sync_apply(request: Request):
                     )
                     continue
                 if change.get("operation") == "delete":
-                    _mobile_sync_delete_item(category, key)
+                    _mobile_sync_delete_item(category, key, sync_root)
                     category_state[category].pop(key, None)
                 elif change.get("operation") == "upsert":
-                    _mobile_sync_write_item(category, key, change.get("value"))
+                    _mobile_sync_write_item(
+                        category,
+                        key,
+                        change.get("value"),
+                        sync_root,
+                    )
                     value = change["value"]
                     category_state[category][key] = {
                         "id": key,
@@ -9900,7 +10045,10 @@ async def mobile_sync_apply(request: Request):
                         status_code=400,
                         detail="Cambio de archivo no válido.",
                     )
-                relative, target = _mobile_sync_path(change.get("path", ""))
+                relative, target = _mobile_sync_path(
+                    change.get("path", ""),
+                    sync_root,
+                )
                 if (
                     is_internal_path(relative)
                     or is_sync_category_file(relative)

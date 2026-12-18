@@ -1,4 +1,4 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
 $pythonExe = Join-Path $PSScriptRoot "venv\Scripts\python.exe"
@@ -17,6 +17,15 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "Iniciando Examinator para sincronizar automáticamente con Android en la misma red."
 Write-Host "La app encontrará este servidor y solicitará aprobación la primera vez."
+
+$lanIp = (& $pythonExe -c "from examinator_discovery import obtener_ip_local_lan; print(obtener_ip_local_lan())" 2>$null | Out-String).Trim()
+if ($LASTEXITCODE -eq 0 -and $lanIp) {
+    Write-Host "IP de esta PC en la red local: $lanIp" -ForegroundColor Cyan
+    Write-Host "Dirección para Android (si usas conexión manual): http://$($lanIp):8000" -ForegroundColor Green
+}
+else {
+    Write-Warning "No se pudo detectar una IP de red local. Verifica tu conexión Wi-Fi o Ethernet."
+}
 
 $frontendDir = Join-Path $PSScriptRoot "examinator-web"
 $frontendProcess = Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue

@@ -1,0 +1,10 @@
+{
+  "accounts": {
+    "nosoyjaviero": {
+      "id": "e3c4f9b5-dffd-4d81-97f2-27726a71976d",
+      "displayName": "nosoyjaviero",
+      "salt": "1ad40b1331e531f619e9c507d8590c54",
+      "passwordHash": "1c4fb80241fdf385b3be069a0fca12721f014893f661954a399f68e4ce2684c7"
+    }
+  }
+}
