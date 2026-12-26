@@ -22,6 +22,7 @@ class MobileSyncTests(unittest.TestCase):
         )
 
     def test_rejects_paths_outside_sync_root(self):
+        self.assertEqual(safe_relative_path(""), "")
         for value in ("../secret.txt", "a/../../secret.txt", "/absolute.txt"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 safe_relative_path(value)

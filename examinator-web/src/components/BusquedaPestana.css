@@ -1,0 +1,98 @@
+.busqueda-pestana {
+  margin: 1rem 0 1.5rem;
+}
+
+.busqueda-pestana-campo {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.7rem 0.9rem;
+  border: 1px solid #494968;
+  border-radius: 12px;
+  background: #1b1b2c;
+}
+
+.busqueda-pestana-campo:focus-within {
+  border-color: #9b9eff;
+  box-shadow: 0 0 0 3px rgba(122, 126, 255, 0.18);
+}
+
+.busqueda-pestana-campo input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #fff;
+  font: inherit;
+}
+
+.busqueda-pestana-campo input::placeholder {
+  color: #aaaabc;
+}
+
+.busqueda-pestana-campo button {
+  border: 0;
+  background: transparent;
+  color: #c8c8db;
+  cursor: pointer;
+  font-size: 1rem;
+}
+
+.busqueda-pestana-ayuda,
+.busqueda-pestana-estado {
+  margin: 0.5rem 0;
+  color: #b6b6ca;
+  font-size: 0.85rem;
+}
+
+.busqueda-pestana-error {
+  color: #ff9a9a;
+}
+
+.busqueda-pestana-resultados {
+  display: grid;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+}
+
+.busqueda-pestana-resultado {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.75rem;
+  border: 1px solid #383850;
+  border-radius: 10px;
+  background: #222235;
+  color: #f3f3fa;
+  text-align: left;
+  cursor: pointer;
+}
+
+.busqueda-pestana-resultado:hover,
+.busqueda-pestana-resultado:focus-visible {
+  border-color: #9b9eff;
+  background: #30304a;
+}
+
+.busqueda-pestana-icono {
+  font-size: 1.25rem;
+}
+
+.busqueda-pestana-detalle {
+  display: grid;
+  flex: 1;
+  gap: 0.2rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.busqueda-pestana-detalle small {
+  color: #b6b6ca;
+}
+
+.busqueda-pestana-flecha {
+  color: #b6b6ca;
+  font-size: 1.4rem;
+}

@@ -10,7 +10,17 @@ La función está en la interfaz compartida de PC y Android. Para incluir los ca
 
 ## Calificación de preguntas de opción múltiple
 
-Las preguntas MCQ que incluyen `respuesta_correcta` en el JSON se pueden calificar individualmente desde cada ejercicio. La respuesta se compara con esa clave sin generar un JSON adicional; al cambiar la selección, se borra el resultado individual para permitir calificar de nuevo. Si toda la práctica contiene MCQ con claves válidas, **Calificar práctica** evalúa todas las preguntas localmente, incluso sin conexión; las preguntas sin responder reciben cero puntos. El resultado se guarda para los repasos y muestra todas las opciones, marcando en verde la correcta y en rojo la respuesta incorrecta seleccionada. También está disponible **Calificar con IA** para copiar las instrucciones a ChatGPT o DeepSeek e importar su JSON.
+Las preguntas MCQ que incluyen `respuesta_correcta` en el JSON se pueden calificar individualmente desde cada ejercicio. La respuesta se compara con esa clave sin generar un JSON adicional; al cambiar la selección, se borra el resultado individual para permitir calificar de nuevo. Si toda la práctica o el examen contiene MCQ con claves válidas, **Calificar práctica** o **Calificar examen** evalúa todas las preguntas localmente, incluso sin conexión; las preguntas sin responder reciben cero puntos. El resultado se guarda para los repasos y muestra todas las opciones, marcando en verde la correcta y en rojo la respuesta incorrecta seleccionada. También está disponible **Calificar con IA** para copiar las instrucciones a ChatGPT o DeepSeek e importar su JSON.
+
+## Búsqueda en cada sección
+
+En Mis Cursos, Exámenes, Prácticas, Notas y Flashcards puedes buscar desde la carpeta abierta y sus subcarpetas. Los resultados aparecen mientras escribes; al seleccionarlos se abre su carpeta y, si corresponde, el elemento. La búsqueda incluye nombres de carpetas y el contenido de los elementos de la sección, incluidos los bloques de notas y preguntas. En Mis Cursos busca el contenido de archivos de texto compatibles y el nombre de los archivos binarios, pero no el contenido de PDF u otros binarios. Sin conexión busca únicamente datos y archivos guardados o sincronizados en el teléfono.
+
+Al mover una nota, usa **Ir a la raíz** o **Carpeta anterior** y selecciona las subcarpetas para navegar hasta el destino. También puedes escribir una ruta nueva. En la PC la nota se guarda en el destino antes de quitarla del origen; si ocurre un error se informa y se conserva la nota original.
+
+## Usar la IA de la PC desde Android
+
+Sincroniza primero con una PC autorizada. El chat y la calificación que necesita IA usan el modelo de esa PC mientras esté disponible; en Configuración puedes comprobar si hay un modelo activo. Las consultas y el chat se envían a la PC por la red local sin cifrar. La descarga de modelos y la búsqueda por embeddings en el teléfono todavía no están integradas.
 
 ## Calificación individual de ejercicios Cloze
 
@@ -41,6 +51,12 @@ npm run android:open
 En Android Studio, usa **Build > Build Bundle(s) / APK(s) > Build APK(s)**. El APK de depuración se genera en `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Sincronización automática entre Android y PC
+
+**Cuentas familiares:** Android separa los datos locales de sincronización y los borradores de prácticas por cuenta. Las sesiones sobreviven a los reinicios del servidor y caducan a los 30 días. Si ya tenías una sesión iniciada antes de esta actualización, ciérrala y vuelve a entrar para activar esa separación.
+
+En Configuración de la PC puedes crear la cuenta `javier` con tu propia contraseña y elegir **Copiar datos de esta PC**. La copia conserva los originales de `extracciones`, no sobrescribe archivos distintos y se puede repetir; si encuentra un conflicto, lo informa. En el primer inicio de sesión de Javier en Android también se copian sus datos locales anteriores sin borrar los originales. Las copias se hacen solo al utilizar esas opciones, no durante la actualización.
+
+La integración familiar **aún no está completa**: la interfaz normal de PC sigue mostrando los datos compartidos, no los datos privados de la cuenta; los datos sincronizados de las cuentas están por ahora en `datos_persistentes/users/<usuario>/extracciones`, fuera de `extracciones`. Algunos resultados antiguos en carpetas internas tampoco se transfieren todavía. No dependas de esta función como única copia de seguridad ni para aislar información confidencial.
 
 El modo local no requiere conexión. Para sincronizar, conecta ambos dispositivos a la misma red Wi-Fi privada e inicia Examinator en la PC:
 

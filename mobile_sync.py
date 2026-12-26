@@ -67,6 +67,8 @@ def sync_version(value):
 
 def safe_relative_path(value):
     normalized = str(value or "").replace("\\", "/")
+    if not normalized:
+        return ""
     path = PurePosixPath(normalized)
     if path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
         if normalized:

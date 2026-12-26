@@ -13,6 +13,7 @@ import json
 import mimetypes
 import shutil
 import threading
+import tempfile
 from datetime import datetime, timedelta
 import asyncio
 import uuid
@@ -33,6 +34,7 @@ from mobile_sync import (
 )
 from mobile_sync_pairing import MobilePairingStore, PairingLimitError
 from account_store import AccountStore
+from account_migration import copy_existing_data
 from examinator_discovery import ExaminatorDiscovery, obtener_ip_local_lan
 from practica_imagenes import reubicar_imagenes_practica
 
@@ -8245,7 +8247,7 @@ async def guardar_nota_carpeta(request: Request):
         if carpeta:
             carpeta_destino = EXTRACCIONES_PATH / carpeta
         else:
-            carpeta_destino = EXTRACCIONES_PATH / "notas"
+            carpeta_destino = EXTRACCIONES_PATH
         
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         archivo = carpeta_destino / "notas.json"
@@ -8281,6 +8283,90 @@ async def guardar_nota_carpeta(request: Request):
     except Exception as e:
         print(f"❌ Error guardando nota: {e}")
         return JSONResponse(content={"error": str(e)}, status_code=500)
+
+
+def _write_note_json_atomic(path, value):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False,
+            prefix=".examinator-notas-", suffix=".tmp",
+        ) as file:
+            temporary = Path(file.name)
+            json.dump(value, file, indent=2, ensure_ascii=False)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
+@app.post("/datos/notas/mover")
+async def mover_nota(request: Request):
+    try:
+        data = await request.json()
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=400, detail="Los datos de la nota no son válidos.") from error
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Los datos de la nota no son válidos.")
+    nota_id = data.get("id")
+    if nota_id is None:
+        raise HTTPException(status_code=400, detail="Falta el identificador de la nota.")
+    try:
+        origen, carpeta_origen = _mobile_sync_path(data.get("origen", ""))
+        destino, carpeta_destino = _mobile_sync_path(data.get("destino", ""))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    if origen == destino:
+        raise HTTPException(status_code=400, detail="La nota ya está en esa carpeta.")
+
+    archivo_origen = carpeta_origen / "notas.json"
+    archivo_destino = carpeta_destino / "notas.json"
+    try:
+        with MOBILE_SYNC_LOCK:
+            if not archivo_origen.is_file():
+                raise HTTPException(status_code=404, detail="No se encontró la carpeta de origen de la nota.")
+            notas_origen = json.loads(archivo_origen.read_text(encoding="utf-8"))
+            if not isinstance(notas_origen, list):
+                raise ValueError("El archivo de notas de origen no es válido.")
+            coincidencias = [
+                nota for nota in notas_origen
+                if isinstance(nota, dict) and str(nota.get("id")) == str(nota_id)
+            ]
+            if len(coincidencias) != 1:
+                raise HTTPException(status_code=409, detail="La nota no existe o está duplicada en la carpeta de origen.")
+            notas_destino = (
+                json.loads(archivo_destino.read_text(encoding="utf-8"))
+                if archivo_destino.exists() else []
+            )
+            if not isinstance(notas_destino, list):
+                raise ValueError("El archivo de notas de destino no es válido.")
+            if any(
+                isinstance(nota, dict) and str(nota.get("id")) == str(nota_id)
+                for nota in notas_destino
+            ):
+                raise HTTPException(status_code=409, detail="Ya existe una nota con ese ID en la carpeta de destino.")
+            nota_actualizada = {
+                **coincidencias[0],
+                "carpeta": destino.replace("/", os.sep),
+                "fechaModificacion": datetime.now().isoformat(),
+            }
+            if "carpeta_ruta" in nota_actualizada:
+                nota_actualizada["carpeta_ruta"] = nota_actualizada["carpeta"]
+            carpeta_destino.mkdir(parents=True, exist_ok=True)
+            _write_note_json_atomic(archivo_destino, [*notas_destino, nota_actualizada])
+            _write_note_json_atomic(
+                archivo_origen,
+                [nota for nota in notas_origen if nota is not coincidencias[0]],
+            )
+        return {"success": True, "nota": nota_actualizada}
+    except HTTPException:
+        raise
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        raise HTTPException(
+            status_code=500,
+            detail=f"No se pudo completar el movimiento; comprueba ambas carpetas: {error}",
+        ) from error
+
 
 @app.get("/datos/notas")
 def get_notas():
@@ -9452,10 +9538,23 @@ def _account_username_from_request(request):
 def _mobile_sync_root(request):
     username = _account_username_from_request(request)
     if not username:
+        authorization = request.headers.get("authorization", "")
+        if authorization:
+            token = (
+                authorization[7:].strip()
+                if authorization.lower().startswith("bearer ")
+                else ""
+            )
+            if not token or not _mobile_pairings().is_authorized(token):
+                raise HTTPException(
+                    status_code=401,
+                    detail="La sesión no es válida o expiró. Vuelve a iniciar sesión.",
+                )
         return EXTRACCIONES_PATH
-    safe_username = "".join(
-        character for character in username if character.isalnum() or character in "-_."
-    )
+    try:
+        safe_username = _account_store().storage_username(username)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     root = (Path("datos_persistentes") / "users" / safe_username / "extracciones")
     root.mkdir(parents=True, exist_ok=True)
     return root
@@ -9480,9 +9579,9 @@ def _mobile_sync_categories(root=None):
         elif category == "flashcards":
             patterns = ("flashcards.json",)
         elif category == "practicas":
-            patterns = ("practicas.json", "practica_*.json")
+            patterns = ("practica_*.json", "practicas.json", "practicasArchivos.json")
         else:
-            patterns = ("examenes.json", "examen_*.json")
+            patterns = ("examen_*.json", "examenes.json")
         seen = set()
         if root.exists():
             for pattern in patterns:
@@ -9493,6 +9592,8 @@ def _mobile_sync_categories(root=None):
                         values = json.loads(source.read_text(encoding="utf-8"))
                     except (json.JSONDecodeError, OSError):
                         continue
+                    if isinstance(values, dict) and pattern in ("practica_*.json", "examen_*.json"):
+                        values = [values]
                     if not isinstance(values, list):
                         continue
                     for item in values:
@@ -9721,9 +9822,7 @@ def _mobile_sync_write_item(category, key, value, root=None):
         or ""
     )
     folder, folder_path = _mobile_sync_path(folder_value, root)
-    if category == "notas" and not folder:
-        folder, folder_path = _mobile_sync_path("notas", root)
-    elif category == "flashcards" and not folder:
+    if category == "flashcards" and not folder:
         folder, folder_path = _mobile_sync_path("flashcards", root)
     folder_path.mkdir(parents=True, exist_ok=True)
 
@@ -9906,6 +10005,22 @@ def _mobile_sync_delete_item(category, key, root=None):
                 )
         elif isinstance(current, dict) and str(current.get("id")) == str(key):
             source.unlink()
+
+
+@app.post("/api/accounts/copy-javier-data")
+def copy_javier_account_data(request: Request):
+    if not _request_is_local(request):
+        raise HTTPException(status_code=403, detail="La copia debe iniciarse desde la PC.")
+    if _account_username_from_request(request) != "javier":
+        raise HTTPException(status_code=403, detail="Inicia sesión con la cuenta de Javier.")
+    try:
+        with MOBILE_SYNC_LOCK:
+            copied = copy_existing_data(EXTRACCIONES_PATH, _mobile_sync_root(request))
+        return {"ok": True, "copied": copied}
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(status_code=500, detail=f"No se pudo completar la copia: {error}") from error
 
 
 @app.get("/api/mobile-sync/snapshot")

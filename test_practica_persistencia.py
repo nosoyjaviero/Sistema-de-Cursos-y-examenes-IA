@@ -1,11 +1,14 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 import api_server
+from account_store import AccountStore
 
 
 class PersistenciaPracticasTests(unittest.TestCase):
@@ -39,6 +42,87 @@ class PersistenciaPracticasTests(unittest.TestCase):
         self.assertEqual(resultado["practica"]["id"], "practica-1")
         self.assertEqual(resultado["practica"]["carpeta_ruta"], "CursoA")
         return resultado["archivo"]
+
+    def test_mobile_snapshot_includes_individual_and_container_records(self):
+        carpeta = api_server.EXTRACCIONES_PATH / "CursoA"
+        carpeta.mkdir()
+        registros = {
+            "practica_1.json": {"id": "p1", "es_practica": True, "resultados": [{"correcto": False}]},
+            "examen_1.json": {"id": "e1", "resultados": [{"correcto": True}]},
+            "practicasArchivos.json": [
+                {"id": "p2", "es_practica": True},
+                {"id": "p1", "es_practica": True, "resultados": []},
+            ],
+        }
+        for nombre, datos in registros.items():
+            (carpeta / nombre).write_text(json.dumps(datos), encoding="utf-8")
+
+        response = self.cliente.get("/api/mobile-sync/snapshot")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        categorias = response.json()["categories"]
+        self.assertEqual(categorias["practicas"]["p1"]["value"], registros["practica_1.json"])
+        self.assertEqual(categorias["practicas"]["p2"]["value"], registros["practicasArchivos.json"][0])
+        self.assertEqual(categorias["examenes"]["e1"]["value"], registros["examen_1.json"])
+
+    def test_mobile_snapshot_rejects_expired_account_token_locally(self):
+        with patch.object(api_server, "_account_username_from_request", return_value=None), \
+             patch.object(api_server, "_mobile_pairings") as pairings:
+            pairings.return_value.is_authorized.return_value = False
+            response = self.cliente.get(
+                "/api/mobile-sync/snapshot",
+                headers={"Authorization": "Bearer expired"},
+            )
+
+        self.assertEqual(response.status_code, 401, response.text)
+
+    def test_copy_javier_requires_local_authenticated_account(self):
+        destination = Path(self.directorio_temporal.name) / "javier"
+        source_file = api_server.EXTRACCIONES_PATH / "archivo.txt"
+        source_file.write_text("contenido", encoding="utf-8")
+        with patch.object(api_server, "_account_username_from_request", return_value="javier"), \
+             patch.object(api_server, "_mobile_sync_root", return_value=destination):
+            response = self.cliente.post("/api/accounts/copy-javier-data")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual((destination / "archivo.txt").read_text(), "contenido")
+            with patch.object(api_server, "_request_is_local", return_value=False):
+                response = self.cliente.post("/api/accounts/copy-javier-data")
+                self.assertEqual(response.status_code, 403, response.text)
+
+    def test_mobile_sync_keeps_two_accounts_separate(self):
+        store = AccountStore(Path(self.directorio_temporal.name) / "accounts.json")
+        for username in ("javier", "ana"):
+                store.register(username, "clave_segura")
+        javier = store.login("javier", "clave_segura")
+        ana = store.login("ana", "clave_segura")
+        original_dir = os.getcwd()
+        try:
+                os.chdir(self.directorio_temporal.name)
+                with patch.object(api_server, "ACCOUNT_STORE", store):
+                    response = self.cliente.post(
+                        "/api/mobile-sync/apply",
+                        headers={"Authorization": f"Bearer {javier['token']}"},
+                        json={"changes": {"categories": [{
+                            "category": "notas",
+                            "id": "nota-1",
+                            "operation": "upsert",
+                            "baseVersion": None,
+                            "value": {"id": "nota-1", "titulo": "Javier"},
+                        }]}},
+                    )
+                    self.assertEqual(response.status_code, 200, response.text)
+                    for account, expected in ((javier, {"nota-1"}), (ana, set())):
+                        response = self.cliente.get(
+                            "/api/mobile-sync/snapshot",
+                            headers={"Authorization": f"Bearer {account['token']}"},
+                        )
+                        self.assertEqual(response.status_code, 200, response.text)
+                        self.assertEqual(set(response.json()["categories"]["notas"]), expected)
+        finally:
+                os.chdir(original_dir)
+        with patch.object(api_server, "_account_username_from_request", return_value="ana"):
+            response = self.cliente.post("/api/accounts/copy-javier-data")
+            self.assertEqual(response.status_code, 403, response.text)
 
     def test_move_pause_and_grade_preserve_id_and_completed_state(self):
         archivo = self.crear_practica()

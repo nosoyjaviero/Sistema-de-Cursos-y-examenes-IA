@@ -44,6 +44,7 @@ import CalificacionCloze from "./components/CalificacionCloze";
 import ClozeRespuestaResultado from "./components/ClozeRespuestaResultado";
 import CalificacionVerdaderoFalso from "./components/CalificacionVerdaderoFalso";
 import HistorialFallosRepaso from "./components/HistorialFallosRepaso";
+import BusquedaPestana from "./components/BusquedaPestana";
 import PreguntaLatexStudio from "./components/PreguntaLatexStudio";
 import CorreccionLatexRepaso from "./components/CorreccionLatexRepaso";
 import ChemEditor from "./components/ChemEditor";
@@ -78,6 +79,12 @@ import ArtCanvas from "./components/ArtCanvas";
 import ArtToolbar from "./components/ArtToolbar";
 import { normalizarExamenes } from "./utils/normalizarExamenes";
 import { prepararPreguntasPractica } from "./utils/prepararPractica";
+import { conexionIAPC } from "./utils/conexionIAPC";
+import {
+  contieneTextoBusqueda,
+  estaEnCarpetaBusqueda,
+  normalizarRutaBusqueda,
+} from "./utils/busquedaPestana";
 import {
   anexarIntentoCorreccionLatex,
   ejercicioRequiereCorreccionLatex,
@@ -104,6 +111,7 @@ import {
 } from "./utils/imagenesPractica";
 import { evaluarVerdaderoFalso } from "./utils/evaluacionVerdaderoFalso";
 import {
+  copiarProgresosLocalesACuenta,
   guardarProgresoPractica,
   leerProgresoPractica,
   limpiarProgresoPractica,
@@ -140,7 +148,11 @@ import {
   filtrarItemsPorCarpetaOffline,
   listarSubcarpetasOffline,
 } from "./utils/carpetasOffline";
-import { guardarDatoOffline, leerDatoOffline } from "./utils/offlineStore";
+import {
+  copiarDatosLocalesACuenta,
+  guardarDatoOffline,
+  leerDatoOffline,
+} from "./utils/offlineStore";
 import {
   crearResumenNotificacionRepaso,
   notaPendienteParaRepaso,
@@ -625,15 +637,20 @@ function App() {
     "Tus datos están en este teléfono. Buscando Examinator en la red local…",
   );
   const [conflictosSincronizacion, setConflictosSincronizacion] = useState([]);
-  const [cuentaSincronizacion, setCuentaSincronizacion] = useState(() =>
+  const [cuentaSincronizacion] = useState(() =>
     localStorage.getItem("examinator_cuenta_usuario") || "",
   );
-  const [cuentaToken, setCuentaToken] = useState(() =>
+  const [cuentaToken] = useState(() =>
     localStorage.getItem("examinator_cuenta_token") || "",
   );
   const [cuentaUsuarioInput, setCuentaUsuarioInput] = useState("");
   const [cuentaPasswordInput, setCuentaPasswordInput] = useState("");
+  const [claveJavierPC, setClaveJavierPC] = useState("");
+  const [estadoCopiaJavier, setEstadoCopiaJavier] = useState("");
+  const [copiandoJavier, setCopiandoJavier] = useState(false);
   const [servidorDetectado, setServidorDetectado] = useState(null);
+  const [servidorIAPC, setServidorIAPC] = useState(null);
+  const [estadoIAPC, setEstadoIAPC] = useState("");
   const [solicitudesEmparejamiento, setSolicitudesEmparejamiento] = useState([]);
   const [solicitudEmparejamientoActiva, setSolicitudEmparejamientoActiva] =
     useState("");
@@ -686,6 +703,18 @@ function App() {
         );
         return;
       }
+      if (cuentaSincronizacion && !localStorage.getItem("examinator_cuenta_id")) {
+        setEstadoSincronizacion(
+          "Vuelve a iniciar sesión para separar los datos de tu cuenta antes de sincronizar.",
+        );
+        return;
+      }
+      if (!cuentaSincronizacion && localStorage.getItem("examinator_cuentas_activadas")) {
+        setEstadoSincronizacion(
+          "Inicia sesión para sincronizar. Los datos sin cuenta permanecen en este dispositivo.",
+        );
+        return;
+      }
       let serverId = destino?.serverId || "";
       if (manual && serverId) servidoresRechazadosRef.current.delete(serverId);
       if (!manual && serverId && servidoresRechazadosRef.current.has(serverId)) {
@@ -708,7 +737,7 @@ function App() {
         }
         if (manual) servidoresRechazadosRef.current.delete(serverId);
 
-        const token = await obtenerTokenEmparejado(baseUrl, serverId, {
+        let token = await obtenerTokenEmparejado(baseUrl, serverId, {
           signal: signal || undefined,
           onPending: () =>
             setEstadoSincronizacion(
@@ -727,6 +756,11 @@ function App() {
           );
         } catch (error) {
           if (error.status !== 401) throw error;
+          if (cuentaToken) {
+            throw new Error(
+              "La sesión de la cuenta no es válida o expiró. Cierra sesión y vuelve a iniciarla.",
+            );
+          }
           await invalidarTokenEmparejado(serverId);
           setEstadoSincronizacion(
             `La autorización guardada para ${baseUrl} ya no es válida. Solicitando nueva aprobación en la PC…`,
@@ -739,6 +773,7 @@ function App() {
               ),
           });
           if (!nuevoToken || signal?.aborted) return;
+          token = nuevoToken;
           setEstadoSincronizacion(`Sincronizando con ${baseUrl}…`);
           resultado = await sincronizarDatosMoviles(
             baseUrl,
@@ -746,7 +781,9 @@ function App() {
             cuentaToken,
           );
         }
+        if (signal?.aborted) return;
         setConflictosSincronizacion(resultado.conflicts);
+        setServidorIAPC({ baseUrl, token });
         const practicasActualizadas = await getDatos("practicas");
         setPracticas(
           practicasActualizadas.map((practica) => ({
@@ -772,6 +809,8 @@ function App() {
         }
       } catch (error) {
         if (error.name === "AbortError") return;
+        setServidorIAPC((actual) => actual?.baseUrl === baseUrl ? null : actual);
+        setEstadoIAPC("");
         if (error.code === "PAIRING_REJECTED") {
           if (serverId) servidoresRechazadosRef.current.add(serverId);
           setEstadoSincronizacion(
@@ -800,7 +839,7 @@ function App() {
         sincronizacionEnCurso.current = false;
       }
     },
-    [servidorDetectado, cuentaToken],
+    [servidorDetectado, cuentaToken, cuentaSincronizacion],
   );
 
   useEffect(() => {
@@ -896,8 +935,12 @@ function App() {
         listeners.push(
           await DescubrimientoServidor.addListener("serverLost", (info) => {
             if (servidorDetectadoRef.current?.name !== info?.name) return;
+            const baseUrlPerdida = servidorDetectadoRef.current.baseUrl;
             servidorDetectadoRef.current = null;
             setServidorDetectado(null);
+            setServidorIAPC((actual) =>
+              actual?.baseUrl === baseUrlPerdida ? null : actual,
+            );
             setEstadoSincronizacion(
               "La PC ya no está en la red. Puedes seguir usando los datos de este teléfono.",
             );
@@ -2148,6 +2191,14 @@ function App() {
   const [notaAMover, setNotaAMover] = useState(null);
   const [carpetaDestinoNota, setCarpetaDestinoNota] = useState("");
   const [carpetasDisponiblesNota, setCarpetasDisponiblesNota] = useState([]);
+  const [cargandoCarpetasDestinoNota, setCargandoCarpetasDestinoNota] = useState(false);
+  const [errorCarpetasDestinoNota, setErrorCarpetasDestinoNota] = useState("");
+  const [moviendoNota, setMoviendoNota] = useState(false);
+  const rutaDestinoNotaValida =
+    !/^[\\/]/.test(carpetaDestinoNota) &&
+    !normalizarRutaBusqueda(carpetaDestinoNota)
+      .split("/")
+      .some((parte) => parte === "." || parte === ".." || parte.includes(":"));
 
   // Estados para instalador de modelos Ollama
   const [modalInstaladorModelo, setModalInstaladorModelo] = useState(false);
@@ -12739,7 +12790,10 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
         const existentes = examenes.filter(
           (item) => String(item.id) !== String(examen.id),
         );
-        await setDatos("examenes", [...existentes, examen]);
+        const guardado = await setDatos("examenes", [...existentes, examen]);
+        if (!guardado) {
+          throw new Error("No se pudo guardar el examen en este teléfono.");
+        }
         return { ok: true };
       }
 
@@ -12927,53 +12981,58 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     }
   };
 
-  // Función para obtener carpetas disponibles para mover notas
-  const obtenerCarpetasDisponiblesParaNotas = async () => {
-    if (USAR_DATOS_OFFLINE) {
-      const carpetasLocales = await leerDatoOffline("carpetas:locales", []);
-      const rutas = new Set([""]);
-      for (const carpeta of carpetasLocales) {
-        const ruta = String(carpeta.ruta || carpeta || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-        if (!ruta) continue;
-        const partes = ruta.split("/");
-        for (let index = 1; index <= partes.length; index += 1) {
-          rutas.add(partes.slice(0, index).join("/"));
+  useEffect(() => {
+    if (!modalMoverNota) return undefined;
+    let cancelado = false;
+    const controller = new AbortController();
+    const cargarDestinos = async () => {
+      setCargandoCarpetasDestinoNota(true);
+      setErrorCarpetasDestinoNota("");
+      setCarpetasDisponiblesNota([]);
+      try {
+        const ruta = normalizarRutaBusqueda(carpetaDestinoNota);
+        if (!rutaDestinoNotaValida) {
+          throw new Error("Escribe una ruta relativa válida.");
         }
-      }
-      for (const nota of notasGuardadas || []) {
-        const ruta = String(nota.carpeta || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-        if (!ruta) continue;
-        const partes = ruta.split("/");
-        for (let index = 1; index <= partes.length; index += 1) {
-          rutas.add(partes.slice(0, index).join("/"));
+        let carpetas;
+        if (USAR_DATOS_OFFLINE) {
+          const [notas, carpetasLocales] = await Promise.all([
+            leerDatoOffline("datos:notas", []),
+            leerDatoOffline("carpetas:locales", []),
+          ]);
+          carpetas = listarSubcarpetasOffline(notas, ruta, carpetasLocales);
+        } else {
+          const response = await fetch(
+            `${API_URL}/api/carpetas?ruta=${encodeURIComponent(ruta)}`,
+            { signal: controller.signal },
+          );
+          if (!response.ok) throw new Error(`No se pudieron cargar las carpetas (HTTP ${response.status}).`);
+          const data = await response.json();
+          if (!Array.isArray(data.carpetas)) throw new Error("La lista de carpetas no es válida.");
+          carpetas = data.carpetas;
         }
+        if (!cancelado) setCarpetasDisponiblesNota(carpetas);
+      } catch (error) {
+        if (!cancelado && error.name !== "AbortError") {
+          setCarpetasDisponiblesNota([]);
+          setErrorCarpetasDestinoNota(error.message);
+        }
+      } finally {
+        if (!cancelado) setCargandoCarpetasDestinoNota(false);
       }
-      return [...rutas]
-        .sort((a, b) => a.localeCompare(b))
-        .map((ruta) => ({ nombre: ruta || "Raíz", ruta }));
-    }
-
-    const response = await fetch(`${API_URL}/datos/notas/carpetas`);
-    if (!response.ok) {
-      throw new Error("No se pudo cargar la estructura de carpetas.");
-    }
-    const carpetas = await response.json();
-    return Array.isArray(carpetas) ? carpetas : [{ nombre: "Raíz", ruta: "" }];
-  };
+    };
+    void cargarDestinos();
+    return () => {
+      cancelado = true;
+      controller.abort();
+    };
+  }, [modalMoverNota, carpetaDestinoNota, rutaDestinoNotaValida, API_URL]);
 
   // Función para abrir modal de mover nota
-  const abrirModalMoverNota = async (nota) => {
+  const abrirModalMoverNota = (nota) => {
     setNotaAMover(nota);
-    setCarpetaDestinoNota(nota.carpeta || "");
-    try {
-      setCarpetasDisponiblesNota(await obtenerCarpetasDisponiblesParaNotas());
-    } catch (error) {
-      console.error("Error cargando carpetas de notas:", error);
-      setCarpetasDisponiblesNota([
-        { nombre: "Raíz", ruta: "" },
-        ...(nota.carpeta ? [{ nombre: nota.carpeta, ruta: nota.carpeta }] : []),
-      ]);
-    }
+    setCarpetaDestinoNota(normalizarRutaBusqueda(nota.carpeta || ""));
+    setCarpetasDisponiblesNota([]);
     setModalMoverNota(true);
     setDropdownNotaAbierto(null);
   };
@@ -12982,31 +13041,36 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
   const moverNota = async () => {
     if (!notaAMover) return;
 
-    const carpetaAnterior = notaAMover.carpeta || "";
+    const carpetaAnterior = normalizarRutaBusqueda(notaAMover.carpeta || "");
+    const destino = normalizarRutaBusqueda(carpetaDestinoNota);
 
     // Si es la misma carpeta, no hacer nada
-    if (carpetaAnterior === carpetaDestinoNota) {
+    if (carpetaAnterior === destino) {
       setModalMoverNota(false);
       return;
     }
 
+    setMoviendoNota(true);
     try {
-      // Primero eliminar de la carpeta anterior
-      await fetch(
-        `${API_URL}/datos/notas/${notaAMover.id}?carpeta=${encodeURIComponent(carpetaAnterior)}`,
-        {
-          method: "DELETE",
-        },
-      );
-
-      // Luego guardar en la nueva carpeta
-      const notaActualizada = {
-        ...notaAMover,
-        carpeta: carpetaDestinoNota,
-        fechaModificacion: new Date().toISOString(),
-      };
-
-      await guardarNotaEnCarpeta(notaActualizada);
+      let notaActualizada;
+      if (USAR_DATOS_OFFLINE) {
+        notaActualizada = {
+          ...notaAMover,
+          carpeta: destino,
+          ...(notaAMover.carpeta_ruta !== undefined ? { carpeta_ruta: destino } : {}),
+          fechaModificacion: new Date().toISOString(),
+        };
+        await guardarNotaEnCarpeta(notaActualizada);
+      } else {
+        const response = await fetch(`${API_URL}/datos/notas/mover`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: notaAMover.id, origen: carpetaAnterior, destino }),
+        });
+        const resultado = await response.json();
+        if (!response.ok) throw new Error(resultado.detail || "No se pudo mover la nota.");
+        notaActualizada = resultado.nota;
+      }
 
       // Actualizar estado local
       const notasActualizadas = (notasGuardadas || []).map((n) =>
@@ -13016,7 +13080,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
 
       setMensaje({
         tipo: "success",
-        texto: `📁 Nota movida a "${carpetaDestinoNota || "Raíz"}"`,
+        texto: `📁 Nota movida a "${destino || "Raíz"}"`,
       });
 
       setModalMoverNota(false);
@@ -13025,8 +13089,10 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       console.error("Error al mover nota:", error);
       setMensaje({
         tipo: "error",
-        texto: "❌ Error al mover la nota",
+        texto: `❌ Error al mover la nota: ${error.message}`,
       });
+    } finally {
+      setMoviendoNota(false);
     }
   };
 
@@ -16465,9 +16531,10 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
         contextoFinal ? `${contextoFinal.length} caracteres` : "null",
       );
 
-      const response = await fetch(`${API_URL}/api/chat`, {
+      const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+      const response = await fetch(`${conexion.url}/api/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...conexion.headers },
         body: JSON.stringify({
           mensaje,
           contexto: contextoFinal,
@@ -16601,9 +16668,10 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     // Reenviar el mensaje editado al asistente
     setCargandoChat(true);
     try {
-      const response = await fetch(`${API_URL}/api/chat`, {
+      const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+      const response = await fetch(`${conexion.url}/api/chat`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...conexion.headers },
         body: JSON.stringify({
           mensaje: mensajeEditado,
           historial: mensajesHastaEditado, // Enviar historial actualizado
@@ -16612,13 +16680,16 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       });
 
       const data = await response.json();
+      if (!response.ok || !data?.respuesta) {
+        throw new Error(data?.detail || "El servidor no pudo generar una respuesta.");
+      }
 
       // Agregar nueva respuesta del asistente
       setMensajesChat((prev) => [
         ...prev,
         {
           tipo: "asistente",
-          texto: data.respuesta || "Error al obtener respuesta",
+          texto: data.respuesta,
           hora: new Date().toLocaleTimeString("es-ES", {
             hour: "2-digit",
             minute: "2-digit",
@@ -16723,10 +16794,19 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     });
   };
 
+  const fetchServicioChat = async (ruta, opciones = {}) => {
+    const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+    const headers = new Headers(opciones.headers);
+    Object.entries(conexion.headers).forEach(([nombre, valor]) => headers.set(nombre, valor));
+    const respuesta = await fetch(`${conexion.url}${ruta}`, { ...opciones, headers });
+    if (!respuesta.ok) throw new Error(`El servidor de chat respondió HTTP ${respuesta.status}.`);
+    return respuesta;
+  };
+
   // Cargar historial de chats
   const cargarHistorialChats = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/chats/historial`);
+      const response = await fetchServicioChat("/api/chats/historial");
       const data = await response.json();
       setHistorialChats(data.chats || []);
     } catch (error) {
@@ -16740,8 +16820,8 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
   const cargarContenidoHistorialModal = async (ruta = "") => {
     setLoadingHistorialModal(true);
     try {
-      const response = await fetch(
-        `${API_URL}/api/chats/contenido?ruta=${encodeURIComponent(ruta)}`,
+      const response = await fetchServicioChat(
+        `/api/chats/contenido?ruta=${encodeURIComponent(ruta)}`,
       );
       const data = await response.json();
       setCarpetasHistorialModal(data.carpetas || []);
@@ -16764,7 +16844,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     if (!nombre) return;
 
     try {
-      const response = await fetch(`${API_URL}/api/chats/carpetas`, {
+      const response = await fetchServicioChat("/api/chats/carpetas", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -16805,7 +16885,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
   // Cargar chat desde modal
   const cargarChatDesdeModal = async (chatId) => {
     try {
-      const response = await fetch(`${API_URL}/api/chats/${chatId}`);
+      const response = await fetchServicioChat(`/api/chats/${chatId}`);
       const data = await response.json();
       setMensajesChat(data.mensajes || []);
       setChatActualId(data.id);
@@ -16834,10 +16914,10 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     }
 
     try {
-      const url = `${API_URL}/api/chats/${chatId}`;
+      const url = `/api/chats/${chatId}`;
       console.log("📤 DELETE request a:", url);
 
-      const response = await fetch(url, {
+      const response = await fetchServicioChat(url, {
         method: "DELETE",
       });
 
@@ -16874,8 +16954,8 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       return;
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/chats/carpetas/${encodeURIComponent(ruta)}`,
+      const response = await fetchServicioChat(
+        `/api/chats/carpetas/${encodeURIComponent(ruta)}`,
         {
           method: "DELETE",
         },
@@ -16906,8 +16986,8 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     if (!nuevoNombre || nuevoNombre === nombreActual) return;
 
     try {
-      const response = await fetch(
-        `${API_URL}/api/chats/carpetas/${encodeURIComponent(ruta)}/renombrar`,
+      const response = await fetchServicioChat(
+        `/api/chats/carpetas/${encodeURIComponent(ruta)}/renombrar`,
         {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -16937,7 +17017,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     if (!nuevoNombre || nuevoNombre === nombreActual) return;
 
     try {
-      const response = await fetch(`${API_URL}/api/chats/${chatId}/renombrar`, {
+      const response = await fetchServicioChat(`/api/chats/${chatId}/renombrar`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ nuevo_nombre: nuevoNombre }),
@@ -16988,8 +17068,8 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
   // Cargar carpetas de destino para mover
   const cargarCarpetasDestinoMover = async (ruta = "") => {
     try {
-      const response = await fetch(
-        `${API_URL}/api/chats/carpetas?ruta=${encodeURIComponent(ruta)}`,
+      const response = await fetchServicioChat(
+        `/api/chats/carpetas?ruta=${encodeURIComponent(ruta)}`,
       );
       const data = await response.json();
       setCarpetasDestinoMover(data.carpetas || []);
@@ -17008,14 +17088,14 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       let body = {};
 
       if (itemAMover.tipo === "chat") {
-        endpoint = `${API_URL}/api/chats/${itemAMover.id}/mover`;
+        endpoint = `/api/chats/${itemAMover.id}/mover`;
         body = { nueva_ruta: rutaDestinoMover };
       } else {
-        endpoint = `${API_URL}/api/chats/carpetas/${encodeURIComponent(itemAMover.id)}/mover`;
+        endpoint = `/api/chats/carpetas/${encodeURIComponent(itemAMover.id)}/mover`;
         body = { nueva_ruta: rutaDestinoMover };
       }
 
-      const response = await fetch(endpoint, {
+      const response = await fetchServicioChat(endpoint, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -17067,9 +17147,10 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     if (!nombre) return;
 
     try {
-      const response = await fetch(`${API_URL}/api/chats/guardar`, {
+      const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+      const response = await fetch(`${conexion.url}/api/chats/guardar`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...conexion.headers },
         body: JSON.stringify({
           id: chatActualId,
           nombre: nombre,
@@ -17078,6 +17159,9 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       });
 
       const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.detail || data.message || "El servidor no guardó el chat.");
+      }
       if (data.success) {
         setChatActualId(data.id);
         setMensaje({
@@ -17097,7 +17181,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
   // Cargar un chat del historial
   const cargarChat = async (id) => {
     try {
-      const response = await fetch(`${API_URL}/api/chats/${id}`);
+      const response = await fetchServicioChat(`/api/chats/${id}`);
       const data = await response.json();
 
       setMensajesChat(data.mensajes || []);
@@ -17123,7 +17207,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     if (!confirm(`¿Eliminar el chat "${nombre}"?`)) return;
 
     try {
-      const response = await fetch(`${API_URL}/api/chats/${id}`, {
+      const response = await fetchServicioChat(`/api/chats/${id}`, {
         method: "DELETE",
       });
 
@@ -17739,7 +17823,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
   // Cargar carpetas de chats
   const cargarCarpetasChats = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/chats/carpetas`);
+      const response = await fetchServicioChat("/api/chats/carpetas");
       const data = await response.json();
       setCarpetasChats(data.carpetas || []);
     } catch (error) {
@@ -17753,7 +17837,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     if (!nombre) return;
 
     try {
-      const response = await fetch(`${API_URL}/api/chats/carpetas`, {
+      const response = await fetchServicioChat("/api/chats/carpetas", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ nombre }),
@@ -17782,9 +17866,10 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       const nombre =
         nombreChatNuevo || `Chat ${new Date().toLocaleDateString("es-ES")}`;
 
-      const response = await fetch(`${API_URL}/api/chats/guardar`, {
+      const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+      const response = await fetch(`${conexion.url}/api/chats/guardar`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...conexion.headers },
         body: JSON.stringify({
           id: chatActualId,
           nombre: nombre,
@@ -17794,6 +17879,9 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       });
 
       const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.detail || data.message || "El servidor no guardó el chat.");
+      }
       if (data.success) {
         // Actualizar ID del chat si es nuevo
         if (!chatActualId) {
@@ -17803,6 +17891,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       }
     } catch (error) {
       console.error("Error en guardado automático:", error);
+      setMensaje({ tipo: "error", texto: `No se pudo guardar el chat: ${error.message}` });
     }
   };
 
@@ -17820,7 +17909,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       nombreChatNuevo || `Chat ${new Date().toLocaleDateString("es-ES")}`;
 
     try {
-      const response = await fetch(`${API_URL}/api/chats/guardar`, {
+      const response = await fetchServicioChat("/api/chats/guardar", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -19210,14 +19299,15 @@ JSON:`;
       let carpetaRuta = carpetaExamen?.ruta || "Examenes_Generales";
 
       const calificacionLocal =
-        esPractica && todasPreguntasMCQAutoCalificables(preguntasExamen);
+        todasPreguntasMCQAutoCalificables(preguntasExamen);
       let data;
       if (calificacionLocal) {
         data = calificarPracticaMCQ(preguntasExamen, respuestasUsuario);
       } else {
-        const response = await fetch(`${API_URL}/api/evaluar-examen`, {
+        const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+        const response = await fetch(`${conexion.url}/api/evaluar-examen`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...conexion.headers },
           body: JSON.stringify({
             preguntas: preguntasExamen,
             respuestas: respuestasUsuario,
@@ -19273,15 +19363,21 @@ JSON:`;
 
         // 🔥 BUSCAR POR ID ÚNICO si tenemos examenActivo
         let practicaIndex = -1;
-        if (examenActivo && examenActivo.id) {
-          practicaIndex = practicas.findIndex((p) => p.id === examenActivo.id);
+        if (esPractica && examenActivo?.id != null) {
+          practicaIndex = practicas.findIndex(
+            (p) => String(p.id) === String(examenActivo.id),
+          );
+          if (practicaIndex === -1 && typeof examenActivo === "object") {
+            practicas.push({ ...examenActivo, preguntas: preguntasExamen });
+            practicaIndex = practicas.length - 1;
+          }
           console.log(
             "🔍 Buscando práctica por ID:",
             examenActivo.id,
             "→ índice:",
             practicaIndex,
           );
-        } else {
+        } else if (esPractica) {
           // Fallback: buscar por características (método antiguo, menos confiable)
           practicaIndex = practicas.findIndex((p) => {
             if (p.completada) return false;
@@ -29513,6 +29609,161 @@ Generate an educational reading passage about this topic that would be suitable 
       },
     };
   };
+
+  const buscarEnPestana = async (seccion, rutaBase, consulta, signal) => {
+    const tipos = {
+      generar: "examenes",
+      practicas: "practicas",
+      notas: "notas",
+      flashcards: "flashcards",
+    };
+    const resultados = [];
+    let items = [];
+    if (tipos[seccion]) {
+      if (USAR_DATOS_OFFLINE) {
+        items = await leerDatoOffline(`datos:${tipos[seccion]}`, []);
+      } else {
+        const respuesta = await fetch(`${API_URL}/datos/${tipos[seccion]}`, { signal });
+        if (!respuesta.ok) throw new Error(`HTTP ${respuesta.status}`);
+        items = await respuesta.json();
+      }
+      if (!Array.isArray(items)) throw new Error("Los datos recibidos no son válidos.");
+      for (const item of items) {
+        const ruta = item.carpeta_ruta || item.carpeta || "";
+        if (estaEnCarpetaBusqueda(ruta, rutaBase) && contieneTextoBusqueda(item, consulta)) {
+          resultados.push({
+            tipo: seccion,
+            titulo: item.titulo || item.nombre || item.pregunta || "Sin título",
+            ruta,
+            id: item.id,
+            item,
+          });
+        }
+      }
+    }
+
+    let archivosLocales = [];
+    let carpetasLocales = [];
+    let categoriasLocales = [];
+    if (USAR_DATOS_OFFLINE) {
+      [carpetasLocales, archivosLocales, ...categoriasLocales] = await Promise.all([
+        leerDatoOffline("carpetas:locales", []),
+        leerDatoOffline("archivos:locales", []),
+        ...["examenes", "practicas", "notas", "flashcards"].map(
+          (tipo) => leerDatoOffline(`datos:${tipo}`, []),
+        ),
+      ]);
+    }
+    const fuentesCarpetas = [
+      ...categoriasLocales.flat().map((item) => ({ ruta: item.carpeta_ruta || item.carpeta || "" })),
+      ...archivosLocales.map((archivo) => ({
+        ruta: archivo.carpeta || normalizarRutaBusqueda(archivo.ruta || archivo.path).split("/").slice(0, -1).join("/"),
+      })),
+    ];
+    const pendientes = [rutaBase];
+    const visitadas = new Set();
+    while (pendientes.length) {
+      if (signal?.aborted) throw new DOMException("Búsqueda cancelada", "AbortError");
+      const ruta = pendientes.shift();
+      const clave = normalizarRutaBusqueda(ruta);
+      if (visitadas.has(clave)) continue;
+      visitadas.add(clave);
+      let carpetasEncontradas;
+      let documentosEncontrados = [];
+      if (USAR_DATOS_OFFLINE) {
+        carpetasEncontradas = listarSubcarpetasOffline(fuentesCarpetas, ruta, carpetasLocales);
+        if (seccion === "cursos") {
+          documentosEncontrados = filtrarArchivosPorCarpetaOffline(archivosLocales, ruta);
+        }
+      } else {
+        const respuesta = await fetch(`${API_URL}/api/carpetas?ruta=${encodeURIComponent(ruta)}`, { signal });
+        if (!respuesta.ok) throw new Error(`HTTP ${respuesta.status} al leer ${ruta || "la raíz"}`);
+        const estructura = await respuesta.json();
+        if (!Array.isArray(estructura.carpetas) || !Array.isArray(estructura.documentos)) {
+          throw new Error("La estructura de carpetas recibida no es válida.");
+        }
+        carpetasEncontradas = estructura.carpetas;
+        if (seccion === "cursos") documentosEncontrados = estructura.documentos;
+      }
+      for (const carpeta of carpetasEncontradas) {
+        pendientes.push(carpeta.ruta);
+        if (contieneTextoBusqueda(carpeta.nombre, consulta)) {
+          resultados.push({ tipo: "carpeta", titulo: carpeta.nombre, ruta: carpeta.ruta });
+        }
+      }
+      for (const documento of documentosEncontrados) {
+        if (signal?.aborted) throw new DOMException("Búsqueda cancelada", "AbortError");
+        const nombre = documento.nombre_completo || documento.nombre || normalizarRutaBusqueda(documento.ruta || documento.path).split("/").pop();
+        let contenido = documento.contenido;
+        if (!USAR_DATOS_OFFLINE && /\.(txt|md|json|html|htm)$/i.test(nombre)) {
+          const respuesta = await fetch(`${API_URL}/api/documentos/contenido?ruta=${encodeURIComponent(documento.ruta)}`, { signal });
+          if (!respuesta.ok) throw new Error(`No se pudo leer ${nombre} (HTTP ${respuesta.status}).`);
+          contenido = (await respuesta.json()).contenido;
+        }
+        if (contieneTextoBusqueda([nombre, contenido], consulta)) {
+          resultados.push({ tipo: "documento", titulo: nombre, ruta: documento.ruta || documento.path });
+        }
+      }
+    }
+    return resultados;
+  };
+
+  const abrirResultadoPestana = async (seccion, resultado) => {
+    if (resultado.tipo === "carpeta") {
+      const rutaWindows = normalizarRutaBusqueda(resultado.ruta).replace(/\//g, "\\");
+      if (seccion === "cursos") await cargarCarpeta(resultado.ruta);
+      if (seccion === "generar") await cargarCarpetasExamenes(resultado.ruta);
+      if (seccion === "practicas") await cargarCarpetasPracticas(rutaWindows);
+      if (seccion === "notas") {
+        setRutaNotasActual(rutaWindows);
+        await cargarCarpetasNotas(rutaWindows);
+      }
+      if (seccion === "flashcards") navegarRutaFlashcards(normalizarRutaBusqueda(resultado.ruta));
+    } else if (resultado.tipo === "documento") {
+      const carpeta = normalizarRutaBusqueda(resultado.ruta).split("/").slice(0, -1).join("/");
+      await cargarCarpeta(carpeta);
+      await verDocumento(resultado.ruta, resultado.titulo);
+    } else if (resultado.tipo === "notas") {
+      const ruta = normalizarRutaBusqueda(resultado.ruta).replace(/\//g, "\\");
+      setRutaNotasActual(ruta);
+      await cargarCarpetasNotas(ruta);
+      abrirNota(resultado.item);
+    } else if (resultado.tipo === "flashcards") {
+      await cargarCarpetasFlashcards(normalizarRutaBusqueda(resultado.ruta));
+      setCarpetaFlashcardActual(null);
+      setFlashcardVistaCompleta(resultado.item);
+    } else {
+      const item = resultado.item;
+      const esPracticaResultado = resultado.tipo === "practicas";
+      if (esPracticaResultado) {
+        await cargarCarpetasPracticas(normalizarRutaBusqueda(resultado.ruta).replace(/\//g, "\\"));
+      } else {
+        await cargarCarpetasExamenes(resultado.ruta);
+      }
+      const preguntas = esPracticaResultado
+        ? prepararPreguntasPractica(item)
+        : item.preguntas || [];
+      setPreguntasExamen(normalizarPreguntasCargadas(preguntas));
+      setRespuestasUsuario(item.respuestas || {});
+      setCalificacionesMCQ({});
+      setCalificacionesCloze({});
+      setCalificacionesVerdaderoFalso({});
+      setExamenActivo(item);
+      setEsPractica(esPracticaResultado);
+      setCarpetaExamen({ ruta: item.carpeta_ruta || item.carpeta || "", nombre: item.carpeta_nombre || "" });
+      setExamenCompletado(esPracticaResultado ? Boolean(item.completada) : Boolean(item.completado));
+      setResultadoExamen(item.resultado || null);
+      setModalExamenAbierto(true);
+    }
+  };
+
+  const renderBusquedaPestana = (seccion, ruta) => (
+    <BusquedaPestana
+      key={`${seccion}:${ruta}`}
+      buscar={(consulta, signal) => buscarEnPestana(seccion, ruta, consulta, signal)}
+      abrir={(resultado) => abrirResultadoPestana(seccion, resultado)}
+    />
+  );
 
   const buscarConIA = async () => {
     if (!queryBusqueda.trim()) {
@@ -69680,6 +69931,7 @@ Devuelve SOLO este JSON:
 
         {selectedMenu === "cursos" && (
           <div className="content-section">
+            {renderBusquedaPestana("cursos", rutaActual)}
             <div className="carpetas-header">
               <h1>
                 📁{" "}
@@ -70407,6 +70659,7 @@ Devuelve SOLO este JSON:
         {selectedMenu === "generar" && (
           <div className="content-section">
             <h1>📝 Mis Exámenes</h1>
+            {renderBusquedaPestana("generar", rutaActualExamenes)}
 
             {/* Navegación de ruta */}
             <div className="ruta-navegacion">
@@ -73199,6 +73452,7 @@ Devuelve SOLO este JSON:
                 ➕ Nueva Nota
               </button>
             </div>
+            {renderBusquedaPestana("notas", rutaNotasActual)}
 
             {/* Breadcrumb de navegación */}
             <div className="breadcrumb">
@@ -73356,7 +73610,9 @@ Devuelve SOLO este JSON:
             {/* Notas filtradas por carpeta actual */}
             {(() => {
               const notasFiltradas = (notasGuardadas || []).filter(
-                (nota) => (nota.carpeta || "") === rutaNotasActual,
+                (nota) =>
+                  normalizarRutaBusqueda(nota.carpeta || "") ===
+                  normalizarRutaBusqueda(rutaNotasActual),
               );
 
               if (notasFiltradas.length === 0 && carpetasNotas.length === 0) {
@@ -73448,8 +73704,8 @@ Devuelve SOLO este JSON:
                               onClick={(e) => {
                                 e.stopPropagation();
                                 const rutaCompleta = nota.carpeta
-                                  ? `notas/${nota.carpeta}/notas.json`
-                                  : "notas/notas.json";
+                                  ? `extracciones/${normalizarRutaBusqueda(nota.carpeta)}/notas.json`
+                                  : "extracciones/notas.json";
                                 mostrarRutaArchivo(
                                   rutaCompleta,
                                   nota.titulo,
@@ -73531,6 +73787,7 @@ Devuelve SOLO este JSON:
                 Ejercicios personalizados para reforzar tu aprendizaje
               </p>
             </div>
+            {renderBusquedaPestana("practicas", rutaPracticasActual)}
 
             {/* Navegación de carpetas */}
             <div className="breadcrumb-nav">
@@ -74614,6 +74871,7 @@ Devuelve SOLO este JSON:
                 </button>
               )}
             </div>
+            {renderBusquedaPestana("flashcards", carpetaFlashcardActual?.ruta || rutaFlashcardsActual)}
 
             {/* Breadcrumb de navegación */}
             {(rutaFlashcardsActual || carpetaFlashcardActual) && (
@@ -77272,6 +77530,144 @@ Devuelve SOLO este JSON:
               Ajusta Examinator a tus preferencias
             </p>
 
+            {!ES_APP_ANDROID && (
+              <section className="config-section">
+                <h2>Cuenta de Javier</h2>
+                <p className="subtitle">
+                  Crea la cuenta si aún no existe y copia los datos existentes de esta PC.
+                  Los originales se conservan; no se sobrescriben archivos de la cuenta.
+                  La copia usa el servidor local de esta computadora.
+                </p>
+                <input
+                  type="password"
+                  className="input-nota-titulo"
+                  placeholder="Contraseña de Javier (mínimo 8 caracteres)"
+                  value={claveJavierPC}
+                  onChange={(event) => setClaveJavierPC(event.target.value)}
+                />
+                <div className="api-connection-actions" style={{ marginTop: "0.75rem" }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={copiandoJavier}
+                    onClick={async () => {
+                      setCopiandoJavier(true);
+                      try {
+                        const response = await fetch("http://127.0.0.1:8000/api/accounts/register", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ username: "javier", password: claveJavierPC, displayName: "Javier" }),
+                        });
+                        const result = await response.json();
+                        if (!response.ok) throw new Error(result.detail || "No se pudo crear la cuenta.");
+                        setEstadoCopiaJavier("Cuenta creada. Ahora puedes copiar los datos.");
+                      } catch (error) {
+                        setEstadoCopiaJavier(`No se pudo crear la cuenta: ${error.message}`);
+                      } finally {
+                        setCopiandoJavier(false);
+                      }
+                    }}
+                  >
+                    Crear cuenta Javier
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    disabled={copiandoJavier}
+                    onClick={async () => {
+                      setCopiandoJavier(true);
+                      let token = "";
+                      try {
+                        const login = await fetch("http://127.0.0.1:8000/api/accounts/login", {
+                          method: "POST",
+                          headers: { "Content-Type": "application/json" },
+                          body: JSON.stringify({ username: "javier", password: claveJavierPC }),
+                        });
+                        const session = await login.json();
+                        if (!login.ok) throw new Error(session.detail || "No se pudo iniciar sesión.");
+                        token = session.token;
+                        if (!token) throw new Error("El servidor no devolvió una sesión válida.");
+                        const response = await fetch("http://127.0.0.1:8000/api/accounts/copy-javier-data", {
+                          method: "POST",
+                          headers: { Authorization: `Bearer ${token}` },
+                        });
+                        const result = await response.json();
+                        if (!response.ok) throw new Error(result.detail || "No se pudo copiar.");
+                        setEstadoCopiaJavier(`Copia completada: ${result.copied} archivo(s) nuevos. Los originales se conservaron.`);
+                      } catch (error) {
+                        setEstadoCopiaJavier(`No se completó la copia: ${error.message}`);
+                      } finally {
+                        if (token) {
+                          try {
+                            const logout = await fetch("http://127.0.0.1:8000/api/accounts/logout", {
+                              method: "POST",
+                              headers: { Authorization: `Bearer ${token}` },
+                            });
+                            if (!logout.ok) throw new Error(`HTTP ${logout.status}`);
+                          } catch (error) {
+                            setEstadoCopiaJavier((actual) => `${actual} No se pudo cerrar la sesión temporal: ${error.message}`);
+                          }
+                        }
+                        setClaveJavierPC("");
+                        setCopiandoJavier(false);
+                      }
+                    }}
+                  >
+                    Copiar datos de esta PC
+                  </button>
+                </div>
+                <p role="status">{estadoCopiaJavier}</p>
+              </section>
+            )}
+
+            {ES_APP_ANDROID && (
+              <section className="config-section">
+                <h2>🤖 IA de la PC</h2>
+                <p className="subtitle">
+                  Después de sincronizar con una PC autorizada, el chat y la
+                  calificación que requiere IA se envían a esa PC. La conexión
+                  local no está cifrada. Los exámenes solo de MCQ siguen
+                  calificándose en el teléfono.
+                </p>
+                <p role="status">
+                  {servidorIAPC
+                    ? `PC autorizada: ${servidorIAPC.baseUrl}`
+                    : "Sin PC autorizada. Sincroniza primero con Examinator en la PC."}
+                </p>
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={!servidorIAPC}
+                  onClick={async () => {
+                    try {
+                      const conexion = conexionIAPC(true, API_URL, servidorIAPC);
+                      const response = await fetch(`${conexion.url}/api/config`, {
+                        headers: conexion.headers,
+                      });
+                      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                      const config = await response.json();
+                      setEstadoIAPC(
+                        config.modelo_activo
+                          ? `Modelo activo: ${config.modelo_cargado || config.modelo_path}. Motor: ${config.tipo_motor || "desconocido"}. ${config.gpu_activa ? "GPU configurada" : "CPU configurada"}.`
+                          : config.modelo_pendiente
+                            ? `Modelo disponible, pero no cargado: ${config.modelo_pendiente}.`
+                            : "La PC no informa de un modelo activo. Configura uno en Examinator de la PC.",
+                      );
+                    } catch (error) {
+                      setEstadoIAPC(`No se pudo consultar la IA de la PC: ${error.message}`);
+                    }
+                  }}
+                >
+                  Comprobar modelo de la PC
+                </button>
+                {estadoIAPC && <p role="status">{estadoIAPC}</p>}
+                <p className="subtitle">
+                  Los modelos descargables y los embeddings locales en Android
+                  todavía no están integrados.
+                </p>
+              </section>
+            )}
+
             {ES_APP_ANDROID && (
               <section className="config-section">
                 <h2>🔄 Sincronización PC ↔ teléfono</h2>
@@ -77297,10 +77693,15 @@ Devuelve SOLO este JSON:
                         type="button"
                         className="btn-secondary"
                         onClick={() => {
-                          setCuentaSincronizacion("");
-                          setCuentaToken("");
+                          if (sincronizacionEnCurso.current) {
+                            setMensaje({ tipo: "warning", texto: "Espera a que termine la sincronización antes de cerrar sesión." });
+                            return;
+                          }
+                          localStorage.setItem("examinator_cuentas_activadas", "1");
                           localStorage.removeItem("examinator_cuenta_usuario");
                           localStorage.removeItem("examinator_cuenta_token");
+                          localStorage.removeItem("examinator_cuenta_id");
+                          window.location.reload();
                         }}
                       >
                         Cerrar sesión
@@ -77328,30 +77729,42 @@ Devuelve SOLO este JSON:
                           type="button"
                           className="btn-primary"
                           onClick={async () => {
-                            const baseUrl =
-                              servidorDetectado?.baseUrl || API_URL_GLOBAL;
-                            const response = await fetch(
-                              `${baseUrl}/api/accounts/login`,
-                              {
+                            if (sincronizacionEnCurso.current) {
+                              setMensaje({ tipo: "warning", texto: "Espera a que termine la sincronización antes de iniciar sesión." });
+                              return;
+                            }
+                            sincronizacionEnCurso.current = true;
+                            try {
+                              const baseUrl = servidorDetectado?.baseUrl || API_URL_GLOBAL;
+                              const response = await fetch(`${baseUrl}/api/accounts/login`, {
                                 method: "POST",
                                 headers: { "Content-Type": "application/json" },
                                 body: JSON.stringify({
                                   username: cuentaUsuarioInput,
                                   password: cuentaPasswordInput,
                                 }),
-                              },
-                            );
-                            const data = await response.json().catch(() => ({}));
-                            if (!response.ok) {
-                              setMensaje({ tipo: "error", texto: data.detail || "No se pudo iniciar sesión." });
-                              return;
+                              });
+                              const data = await response.json();
+                              if (!response.ok) {
+                                throw new Error(data.detail || "No se pudo iniciar sesión.");
+                              }
+                              if (!data.username || !data.token || !data.accountId) {
+                                throw new Error("Actualiza el servidor de la PC antes de iniciar sesión.");
+                              }
+                              if (data.username === "javier") {
+                                await copiarDatosLocalesACuenta(data.accountId);
+                                copiarProgresosLocalesACuenta(localStorage, data.accountId);
+                              }
+                              localStorage.setItem("examinator_cuenta_id", data.accountId);
+                              localStorage.setItem("examinator_cuenta_token", data.token);
+                              localStorage.setItem("examinator_cuentas_activadas", "1");
+                              localStorage.setItem("examinator_cuenta_usuario", data.username);
+                              window.location.reload();
+                            } catch (error) {
+                              setMensaje({ tipo: "error", texto: error.message || "No se pudo iniciar sesión." });
+                            } finally {
+                              sincronizacionEnCurso.current = false;
                             }
-                            setCuentaSincronizacion(data.username);
-                            setCuentaToken(data.token);
-                            localStorage.setItem("examinator_cuenta_usuario", data.username);
-                            localStorage.setItem("examinator_cuenta_token", data.token);
-                            setCuentaPasswordInput("");
-                            setMensaje({ tipo: "success", texto: `Sesión iniciada como ${data.username}` });
                           }}
                         >
                           Iniciar sesión
@@ -80686,8 +81099,8 @@ Devuelve SOLO este JSON:
                   <button
                     onClick={async () => {
                       setRutaCarpetasChat("");
-                      const resp = await fetch(
-                        `${API_URL}/api/chats/carpetas?ruta=`,
+                      const resp = await fetchServicioChat(
+                        "/api/chats/carpetas?ruta=",
                       );
                       const data = await resp.json();
                       setCarpetasChats(data.carpetas || []);
@@ -80708,8 +81121,8 @@ Devuelve SOLO este JSON:
                             <button
                               onClick={async () => {
                                 setRutaCarpetasChat(rutaParcial);
-                                const resp = await fetch(
-                                  `${API_URL}/api/chats/carpetas?ruta=${encodeURIComponent(rutaParcial)}`,
+                                const resp = await fetchServicioChat(
+                                  `/api/chats/carpetas?ruta=${encodeURIComponent(rutaParcial)}`,
                                 );
                                 const data = await resp.json();
                                 setCarpetasChats(data.carpetas || []);
@@ -80756,8 +81169,8 @@ Devuelve SOLO este JSON:
                           ? `${rutaCarpetasChat}\\${nombreCarpeta}`
                           : nombreCarpeta;
                         setRutaCarpetasChat(nuevaRuta);
-                        const resp = await fetch(
-                          `${API_URL}/api/chats/carpetas?ruta=${encodeURIComponent(nuevaRuta)}`,
+                        const resp = await fetchServicioChat(
+                          `/api/chats/carpetas?ruta=${encodeURIComponent(nuevaRuta)}`,
                         );
                         const data = await resp.json();
                         setCarpetasChats(data.carpetas || []);
@@ -93485,8 +93898,10 @@ Devuelve SOLO este JSON:
                       >
                         {generandoExamen
                           ? "⏳ Calificando..."
-                          : esPractica && todasPreguntasMCQAutoCalificables(preguntasExamen)
-                            ? "✅ Calificar práctica"
+                          : todasPreguntasMCQAutoCalificables(preguntasExamen)
+                            ? esPractica
+                              ? "✅ Calificar práctica"
+                              : "✅ Calificar examen"
                             : "✅ Enviar Examen"}
                       </button>
                         <button
@@ -110352,12 +110767,41 @@ Ejemplo:
                       type="text"
                       value={carpetaDestinoNota}
                       onChange={(e) => setCarpetaDestinoNota(e.target.value)}
-                      placeholder="Escribe una nueva carpeta o selecciona abajo..."
+                      aria-label="Ruta de la carpeta destino"
+                      placeholder="Raíz (o escribe una ruta relativa)"
                       className="input-nota-titulo"
                       style={{ marginBottom: "0.75rem" }}
                     />
                   </div>
 
+                  <div className="api-connection-actions" style={{ marginBottom: "0.75rem" }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => setCarpetaDestinoNota("")}
+                      disabled={!normalizarRutaBusqueda(carpetaDestinoNota)}
+                    >
+                      🏠 Ir a la raíz
+                    </button>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() =>
+                        setCarpetaDestinoNota(
+                          normalizarRutaBusqueda(carpetaDestinoNota)
+                            .split("/")
+                            .slice(0, -1)
+                            .join("/"),
+                        )
+                      }
+                      disabled={!normalizarRutaBusqueda(carpetaDestinoNota)}
+                    >
+                      ← Carpeta anterior
+                    </button>
+                  </div>
+                  <p className="config-hint">
+                    Destino: <strong>{normalizarRutaBusqueda(carpetaDestinoNota) || "Raíz"}</strong>
+                  </p>
                   <div
                     style={{
                       maxHeight: "250px",
@@ -110367,22 +110811,26 @@ Ejemplo:
                       padding: "0.5rem",
                     }}
                   >
-                    {carpetasDisponiblesNota.map((carpeta, idx) => (
+                    {cargandoCarpetasDestinoNota && <p role="status">Cargando subcarpetas…</p>}
+                    {errorCarpetasDestinoNota && <p role="alert">{errorCarpetasDestinoNota}</p>}
+                    {!cargandoCarpetasDestinoNota && !errorCarpetasDestinoNota &&
+                      carpetasDisponiblesNota.length === 0 && <p>No hay subcarpetas aquí.</p>}
+                    {carpetasDisponiblesNota.map((carpeta) => (
                       <button
-                        key={idx}
+                        key={carpeta.ruta}
                         type="button"
-                        onClick={() => setCarpetaDestinoNota(carpeta.ruta)}
+                        onClick={() => setCarpetaDestinoNota(normalizarRutaBusqueda(carpeta.ruta))}
                         style={{
                           width: "100%",
                           textAlign: "left",
                           marginBottom: "0.5rem",
                           padding: "0.75rem",
                           background:
-                            carpetaDestinoNota === carpeta.ruta
+                            normalizarRutaBusqueda(carpetaDestinoNota) === normalizarRutaBusqueda(carpeta.ruta)
                               ? "linear-gradient(135deg, #22c55e 0%, #16a34a 100%)"
                               : "rgba(255,255,255,0.05)",
                           border:
-                            carpetaDestinoNota === carpeta.ruta
+                            normalizarRutaBusqueda(carpetaDestinoNota) === normalizarRutaBusqueda(carpeta.ruta)
                               ? "1px solid #22c55e"
                               : "1px solid rgba(255,255,255,0.1)",
                           borderRadius: "8px",
@@ -110401,8 +110849,7 @@ Ejemplo:
                     ))}
                   </div>
                   <p className="config-hint" style={{ marginTop: "0.75rem" }}>
-                    💡 Puedes escribir una nueva carpeta o seleccionar una
-                    existente
+                    Selecciona una subcarpeta para entrar o escribe una ruta nueva.
                   </p>
                 </div>
               </div>
@@ -110417,7 +110864,11 @@ Ejemplo:
                 <button
                   onClick={moverNota}
                   className="btn-primary"
-                  disabled={carpetaDestinoNota === (notaAMover.carpeta || "")}
+                  disabled={
+                    moviendoNota ||
+                    !rutaDestinoNotaValida ||
+                    normalizarRutaBusqueda(carpetaDestinoNota) === normalizarRutaBusqueda(notaAMover.carpeta || "")
+                  }
                 >
                   📂 Mover Nota
                 </button>
