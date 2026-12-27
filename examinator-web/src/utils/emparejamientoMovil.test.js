@@ -124,3 +124,43 @@ test("invalidarTokenEmparejado clears cached token and pending request", async (
     null,
   );
 });
+
+test("auto-links immediately when an authenticated account token is provided", async () => {
+  const originalFetch = globalThis.fetch;
+  let capturedHeaders = null;
+  let pollCount = 0;
+  globalThis.fetch = async (url, options = {}) => {
+    if (String(url).endsWith("/api/mobile-sync/pair/request")) {
+      capturedHeaders = options.headers;
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            requestId: "req-auto",
+            serverId: "server-auto",
+            status: "approved",
+            token: "token-auto-linked",
+          };
+        },
+      };
+    }
+    pollCount += 1;
+    throw new Error(`Unexpected poll to ${url}`);
+  };
+
+  try {
+    const token = await obtenerTokenEmparejado("https://pc:8000", "server-auto", {
+      accountToken: "cuenta-token-123",
+    });
+    assert.equal(token, "token-auto-linked");
+    assert.equal(capturedHeaders.Authorization, "Bearer cuenta-token-123");
+    assert.equal(pollCount, 0);
+    assert.equal(
+      await leerDatoOffline("sincronizacion:token:server-auto", ""),
+      "token-auto-linked",
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

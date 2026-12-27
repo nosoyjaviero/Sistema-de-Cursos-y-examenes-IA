@@ -60,7 +60,7 @@ export async function invalidarTokenEmparejado(serverId) {
 export async function obtenerTokenEmparejado(
   baseUrl,
   serverId,
-  { signal, onPending } = {},
+  { signal, onPending, accountToken = "" } = {},
 ) {
   if (!serverId) {
     throw new Error("No se pudo identificar el servidor de Examinator.");
@@ -84,7 +84,10 @@ export async function obtenerTokenEmparejado(
         `${url}/api/mobile-sync/pair/request`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(accountToken ? { Authorization: `Bearer ${accountToken}` } : {}),
+          },
           body: JSON.stringify({
             deviceName: "Examinator Android",
             requestSecret,
@@ -96,13 +99,20 @@ export async function obtenerTokenEmparejado(
       if (result.serverId !== serverId) {
         throw new Error("El servidor detectado cambió durante el emparejamiento.");
       }
+      if (result.status === "approved" && result.token) {
+        await guardarDatoOffline(tokenKey, result.token);
+        await guardarDatoOffline(requestKey, null);
+        return result.token;
+      }
       solicitud = {
         requestId: result.requestId,
         requestSecret,
         createdAt: Date.now(),
       };
       await guardarDatoOffline(requestKey, solicitud);
-      onPending?.();
+      if (!accountToken) {
+        onPending?.();
+      }
     }
 
     while (!signal?.aborted) {

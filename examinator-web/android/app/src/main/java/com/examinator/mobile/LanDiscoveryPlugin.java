@@ -3,6 +3,9 @@ package com.examinator.mobile;
 import android.content.Context;
 import android.net.nsd.NsdManager;
 import android.net.nsd.NsdServiceInfo;
+import android.net.wifi.WifiManager;
+import android.os.Handler;
+import android.os.Looper;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -21,13 +24,23 @@ import java.util.Set;
 public class LanDiscoveryPlugin extends Plugin {
     private NsdManager nsdManager;
     private NsdManager.DiscoveryListener discoveryListener;
+    private WifiManager.MulticastLock multicastLock;
     private final Queue<NsdServiceInfo> pendingResolves = new ArrayDeque<>();
     private final Set<String> discoveredNames = new HashSet<>();
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private Runnable pendingRestart;
     private boolean resolving;
+    private boolean stopping;
+    private boolean wantDiscovery;
 
     @PluginMethod
     public void startDiscovery(PluginCall call) {
-        if (discoveryListener != null) {
+        wantDiscovery = true;
+        if (pendingRestart != null) {
+            mainHandler.removeCallbacks(pendingRestart);
+            pendingRestart = null;
+        }
+        if (discoveryListener != null && !stopping) {
             call.resolve();
             return;
         }
@@ -38,7 +51,58 @@ public class LanDiscoveryPlugin extends Plugin {
             return;
         }
 
-        discoveryListener = new NsdManager.DiscoveryListener() {
+        if (stopping) {
+            scheduleStartRetry(250);
+            call.resolve();
+            return;
+        }
+
+        beginDiscovery(call);
+    }
+
+    private void scheduleStartRetry(long delayMs) {
+        if (pendingRestart != null) {
+            mainHandler.removeCallbacks(pendingRestart);
+        }
+        pendingRestart = () -> {
+            pendingRestart = null;
+            if (wantDiscovery && discoveryListener == null && !stopping && nsdManager != null) {
+                beginDiscovery(null);
+            }
+        };
+        mainHandler.postDelayed(pendingRestart, delayMs);
+    }
+
+    private void acquireMulticastLock() {
+        try {
+            if (multicastLock == null) {
+                WifiManager wifi = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                if (wifi != null) {
+                    multicastLock = wifi.createMulticastLock("ExaminatorLanDiscovery");
+                    multicastLock.setReferenceCounted(false);
+                }
+            }
+            if (multicastLock != null && !multicastLock.isHeld()) {
+                multicastLock.acquire();
+            }
+        } catch (SecurityException | RuntimeException ignored) {
+            // Continue with NsdManager even if MulticastLock cannot be acquired.
+        }
+    }
+
+    private void releaseMulticastLock() {
+        try {
+            if (multicastLock != null && multicastLock.isHeld()) {
+                multicastLock.release();
+            }
+        } catch (RuntimeException ignored) {
+            // Ignore already-released lock.
+        }
+    }
+
+    private void beginDiscovery(PluginCall call) {
+        acquireMulticastLock();
+        final NsdManager.DiscoveryListener listener = new NsdManager.DiscoveryListener() {
             @Override
             public void onDiscoveryStarted(String serviceType) {}
 
@@ -67,36 +131,75 @@ public class LanDiscoveryPlugin extends Plugin {
             }
 
             @Override
-            public void onDiscoveryStopped(String serviceType) {}
+            public void onDiscoveryStopped(String serviceType) {
+                boolean wasStopping = stopping;
+                if (discoveryListener == this) {
+                    discoveryListener = null;
+                }
+                stopping = false;
+                if (wasStopping && wantDiscovery) {
+                    scheduleStartRetry(100);
+                }
+            }
 
             @Override
             public void onStartDiscoveryFailed(String serviceType, int errorCode) {
-                stopDiscoveryInternal();
+                if (discoveryListener == this) {
+                    discoveryListener = null;
+                }
+                stopping = false;
+                releaseMulticastLock();
+                if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE && wantDiscovery) {
+                    scheduleStartRetry(400);
+                    return;
+                }
                 notifyDiscoveryError("No se pudo buscar Examinator en la red.");
             }
 
             @Override
             public void onStopDiscoveryFailed(String serviceType, int errorCode) {
-                stopDiscoveryInternal();
-                notifyDiscoveryError("No se pudo detener la búsqueda de Examinator.");
+                boolean expectedStop = stopping;
+                if (discoveryListener == this) {
+                    discoveryListener = null;
+                }
+                stopping = false;
+                releaseMulticastLock();
+                if (!expectedStop) {
+                    notifyDiscoveryError("No se pudo detener la búsqueda de Examinator.");
+                } else if (wantDiscovery) {
+                    scheduleStartRetry(250);
+                }
             }
         };
 
+        discoveryListener = listener;
         try {
             nsdManager.discoverServices(
                 "_examinator._tcp.",
                 NsdManager.PROTOCOL_DNS_SD,
-                discoveryListener
+                listener
             );
-            call.resolve();
+            if (call != null) {
+                call.resolve();
+            }
         } catch (IllegalArgumentException error) {
             discoveryListener = null;
-            call.reject("No se pudo iniciar la búsqueda de Examinator.", error);
+            releaseMulticastLock();
+            if (call != null) {
+                call.reject("No se pudo iniciar la búsqueda de Examinator.", error);
+            } else {
+                notifyDiscoveryError("No se pudo iniciar la búsqueda de Examinator.");
+            }
         }
     }
 
     @PluginMethod
     public void stopDiscovery(PluginCall call) {
+        wantDiscovery = false;
+        if (pendingRestart != null) {
+            mainHandler.removeCallbacks(pendingRestart);
+            pendingRestart = null;
+        }
         stopDiscoveryInternal();
         call.resolve();
     }
@@ -115,24 +218,39 @@ public class LanDiscoveryPlugin extends Plugin {
             nsdManager.resolveService(serviceInfo, new NsdManager.ResolveListener() {
                 @Override
                 public void onResolveFailed(NsdServiceInfo failedInfo, int errorCode) {
-                    notifyDiscoveryError(
-                        "Se encontró Examinator, pero Android no pudo resolver su dirección en la red."
-                    );
+                    synchronized (pendingResolves) {
+                        discoveredNames.remove(failedInfo.getServiceName());
+                    }
+                    if (errorCode != NsdManager.FAILURE_ALREADY_ACTIVE) {
+                        notifyDiscoveryError(
+                            "Se encontró Examinator, pero Android no pudo resolver su dirección en la red."
+                        );
+                    }
                     finishResolve();
                 }
 
                 @Override
                 public void onServiceResolved(NsdServiceInfo resolvedInfo) {
                     if (resolvedInfo.getHost() == null) {
+                        synchronized (pendingResolves) {
+                            discoveredNames.remove(resolvedInfo.getServiceName());
+                        }
                         notifyDiscoveryError(
                             "Android encontró Examinator, pero no recibió la dirección de la PC."
                         );
                         finishResolve();
                         return;
                     }
+                    String hostAddress = resolvedInfo.getHost().getHostAddress();
+                    if (hostAddress != null) {
+                        int zoneIndex = hostAddress.indexOf('%');
+                        if (zoneIndex > 0) {
+                            hostAddress = hostAddress.substring(0, zoneIndex);
+                        }
+                    }
                     JSObject event = new JSObject();
                     event.put("name", resolvedInfo.getServiceName());
-                    event.put("host", resolvedInfo.getHost().getHostAddress());
+                    event.put("host", hostAddress);
                     event.put("port", resolvedInfo.getPort());
                     Map<String, byte[]> attributes = resolvedInfo.getAttributes();
                     byte[] serverId = attributes == null ? null : attributes.get("serverId");
@@ -160,6 +278,9 @@ public class LanDiscoveryPlugin extends Plugin {
                 }
             });
         } catch (IllegalArgumentException error) {
+            synchronized (pendingResolves) {
+                discoveredNames.remove(serviceInfo.getServiceName());
+            }
             notifyDiscoveryError(
                 "Android no pudo resolver Examinator en la red local."
             );
@@ -182,13 +303,15 @@ public class LanDiscoveryPlugin extends Plugin {
 
     private void stopDiscoveryInternal() {
         if (nsdManager != null && discoveryListener != null) {
+            stopping = true;
             try {
                 nsdManager.stopServiceDiscovery(discoveryListener);
             } catch (IllegalArgumentException ignored) {
-                // Discovery may already have stopped after a platform error.
+                discoveryListener = null;
+                stopping = false;
             }
         }
-        discoveryListener = null;
+        releaseMulticastLock();
         synchronized (pendingResolves) {
             pendingResolves.clear();
             discoveredNames.clear();
@@ -198,6 +321,11 @@ public class LanDiscoveryPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        wantDiscovery = false;
+        if (pendingRestart != null) {
+            mainHandler.removeCallbacks(pendingRestart);
+            pendingRestart = null;
+        }
         stopDiscoveryInternal();
         super.handleOnDestroy();
     }

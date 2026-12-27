@@ -5,6 +5,54 @@
       "displayName": "nosoyjaviero",
       "salt": "1ad40b1331e531f619e9c507d8590c54",
       "passwordHash": "1c4fb80241fdf385b3be069a0fca12721f014893f661954a399f68e4ce2684c7"
+    },
+    "javier": {
+      "id": "1344e1bf-6943-4edb-9f2d-df9129036ac7",
+      "displayName": "javier",
+      "salt": "b44505cef7af8e322e7ff5b42df68b9a",
+      "passwordHash": "a0b613812c1196b65ba90a72bf2b39a3acc6391762a4c8b35674acae77f872cf"
+    }
+  },
+  "sessions": {
+    "e348de17f22def828ba042c29dc67b1faac47cfcb02846ef2fe27837e6a98fa8": {
+      "username": "javier",
+      "expiresAt": 1800928805.5037894
+    },
+    "159783f19c4390c823b103b8b33420b0a37eb451bbd7ca05140926b3162a794d": {
+      "username": "javier",
+      "expiresAt": 1800929952.3714025
+    },
+    "d71073226d7213a049d30025ac1dfcde1e38def75800fa803e8a83b5f7311bcd": {
+      "username": "javier",
+      "expiresAt": 1800930630.576444
+    },
+    "469cd400653fcda24717c2d57a88c21b2e86634089cd7fcaa526edf8c1e8559e": {
+      "username": "javier",
+      "expiresAt": 1800931472.0729852
+    },
+    "7a82d1b6faff438d57951a32f9163d79f229bad30061838bbb71a8f645abd074": {
+      "username": "javier",
+      "expiresAt": 1800932185.8984275
+    },
+    "c1a0ece5c1f9bdb587065260f4f2dfa49816fbd5e834fac6992b46e2276732df": {
+      "username": "javier",
+      "expiresAt": 1800932413.8250575
+    },
+    "2eff57325d7d641a04da3d461725f734807d8a92a619badfe01b09a4e31850d7": {
+      "username": "javier",
+      "expiresAt": 1800933020.2400856
+    },
+    "6c246176580b9700dae68c8bd3f11be86a0103aa425350587fc1cffaa01ab394": {
+      "username": "javier",
+      "expiresAt": 1800933101.192255
+    },
+    "4ecd0c9978f91889844f0212b83a25f88e069483be8103b538a973b60e6308ff": {
+      "username": "javier",
+      "expiresAt": 1800933793.9376576
+    },
+    "10407e77ae5afc6dcdff3eb497a2d6e4bd71e36f9a1f9b8835efa1fd9a6cc89e": {
+      "username": "javier",
+      "expiresAt": 1800934006.013389
     }
   }
 }

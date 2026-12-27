@@ -401,11 +401,26 @@ if errorlevel 1 (
     )
 )
 
-REM Iniciar servidor backend
-echo [4/7]  Iniciando servidor Backend (Python/FastAPI)...
-start "Examinator Backend" /D "%CD%" cmd /k ""%PYTHON_VENV%" "%API_SERVER%""
+REM Iniciar servidor backend (con HTTPS si existen los certificados)
+echo [4/7]  Iniciando servidor Backend (Python/FastAPI^)...
+set "SSL_CERT=%LOCALAPPDATA%\Examinator\tls\servidor-publico.pem"
+set "SSL_KEY=%LOCALAPPDATA%\Examinator\tls\servidor-privado.pem"
+set "BACKEND_URL=http://localhost:8000"
+
+if exist "%SSL_CERT%" (
+    if exist "%SSL_KEY%" (
+        set "BACKEND_URL=https://localhost:8000"
+        start "Examinator Backend" /D "%CD%" cmd /k ""%PYTHON_VENV%" -m uvicorn api_server:app --host 0.0.0.0 --port 8000 --ssl-certfile "%SSL_CERT%" --ssl-keyfile "%SSL_KEY%""
+        echo    [OK] Backend iniciado con HTTPS en !BACKEND_URL!
+    ) else (
+        start "Examinator Backend" /D "%CD%" cmd /k ""%PYTHON_VENV%" "%API_SERVER%""
+        echo    [AVISO] No se encontro la llave SSL ^(%SSL_KEY%^), iniciando en !BACKEND_URL!
+    )
+) else (
+    start "Examinator Backend" /D "%CD%" cmd /k ""%PYTHON_VENV%" "%API_SERVER%""
+    echo    [AVISO] No se encontro el certificado SSL ^(%SSL_CERT%^), iniciando en !BACKEND_URL!
+)
 timeout /t 3 /nobreak > nul
-echo    [OK] Backend iniciado en http://localhost:8000
 echo.
 
 REM Iniciar servidor frontend (solo si Node.js esta disponible y archivos existen)
@@ -437,10 +452,10 @@ echo.
 if "!TIENE_NODE!"=="1" (
     echo  URLs disponibles:
     echo    - Frontend: http://localhost:5173
-    echo    - Backend:  http://localhost:8000
+    echo    - Backend:  !BACKEND_URL!
 ) else (
     echo  URL disponible:
-    echo    - Backend:  http://localhost:8000
+    echo    - Backend:  !BACKEND_URL!
     echo.
     echo ADVERTENCIA: Frontend no disponible - Instala Node.js para la interfaz web
 )
@@ -463,7 +478,7 @@ if "!TIENE_NODE_FINAL!"=="1" (
 ) else (
     echo.
     echo ADVERTENCIA: No se puede abrir el frontend - Node.js no detectado
-    echo    Backend disponible en: http://localhost:8000
+    echo    Backend disponible en: !BACKEND_URL!
 )
 echo.
 echo Presiona cualquier tecla para cerrar esta ventana...
