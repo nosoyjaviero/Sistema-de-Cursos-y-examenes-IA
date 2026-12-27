@@ -25,9 +25,11 @@ class ExaminatorDiscovery:
         self._zeroconf = None
         self._service_info = None
 
-    def start(self, server_id):
+    def start(self, server_id, scheme="http"):
         if self._zeroconf:
             return
+        if scheme not in ("http", "https"):
+            raise ValueError("El protocolo anunciado no es válido.")
 
         address = _lan_ipv4_address()
         instance = f"Examinator-{server_id[:8]}.{SERVICE_TYPE}"
@@ -37,7 +39,7 @@ class ExaminatorDiscovery:
             instance,
             addresses=[address],
             port=SERVICE_PORT,
-            properties={"serverId": server_id.encode("ascii"), "protocol": b"1"},
+            properties={"serverId": server_id.encode("ascii"), "protocol": b"1", "scheme": scheme.encode("ascii")},
             server=server,
         )
         zeroconf = Zeroconf(

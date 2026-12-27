@@ -70,7 +70,7 @@ def safe_relative_path(value):
     if not normalized:
         return ""
     path = PurePosixPath(normalized)
-    if path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
+    if path == PurePosixPath(".") or path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
         if normalized:
             raise ValueError("La ruta de sincronización no es válida.")
         return ""

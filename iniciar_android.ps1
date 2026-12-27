@@ -1,6 +1,11 @@
 ﻿$ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
+$ocupantes = @(Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue)
+if ($ocupantes.Count -gt 0) {
+    throw "El puerto 8000 ya está en uso. Cierra manualmente el servidor de Examinator anterior y vuelve a iniciar este lanzador; no se ha detenido ningún proceso."
+}
+
 $pythonExe = Join-Path $PSScriptRoot "venv\Scripts\python.exe"
 if (-not (Test-Path $pythonExe)) {
     throw "No se encontró el Python del entorno virtual: $pythonExe"
@@ -15,17 +20,19 @@ if ($LASTEXITCODE -ne 0) {
     }
 }
 
-Write-Host "Iniciando Examinator para sincronizar automáticamente con Android en la misma red."
-Write-Host "La app encontrará este servidor y solicitará aprobación la primera vez."
-
 $lanIp = (& $pythonExe -c "from examinator_discovery import obtener_ip_local_lan; print(obtener_ip_local_lan())" 2>$null | Out-String).Trim()
-if ($LASTEXITCODE -eq 0 -and $lanIp) {
-    Write-Host "IP de esta PC en la red local: $lanIp" -ForegroundColor Cyan
-    Write-Host "Dirección para Android (si usas conexión manual): http://$($lanIp):8000" -ForegroundColor Green
+if ($LASTEXITCODE -ne 0 -or -not $lanIp) {
+    throw "No se pudo detectar una IP de red local. HTTPS no se iniciará sin una dirección válida."
 }
-else {
-    Write-Warning "No se pudo detectar una IP de red local. Verifica tu conexión Wi-Fi o Ethernet."
-}
+
+$tlsDirectory = Join-Path $env:LOCALAPPDATA "Examinator\tls"
+& (Join-Path $PSScriptRoot "configurar_https_windows.ps1") -DireccionIP $lanIp
+$env:EXAMINATOR_TLS_CERT = Join-Path $tlsDirectory "servidor-publico.pem"
+$env:EXAMINATOR_TLS_KEY = Join-Path $tlsDirectory "servidor-privado.pem"
+Write-Host "Dirección para Android: https://$($lanIp):8000" -ForegroundColor Green
+Write-Host "En la interfaz de la PC selecciona https://localhost:8000."
+Write-Host "En Android sigue la guía de conexión HTTPS y verifica la huella contra esta ventana."
+Write-Host "No transfieras los archivos privados de la autoridad ni del servidor."
 
 $frontendDir = Join-Path $PSScriptRoot "examinator-web"
 $frontendProcess = Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue

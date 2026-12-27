@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { modeloDescargado } from "../utils/modelosLocales";
 import "./BusquedaPestana.css";
 
 const ETIQUETAS = {
@@ -10,17 +11,33 @@ const ETIQUETAS = {
   flashcards: ["🃏", "Flashcard"],
 };
 
-export default function BusquedaPestana({ buscar, abrir }) {
+export default function BusquedaPestana({ buscar, abrir, permitirSemantica = false, todasLasSecciones = false }) {
   const [consulta, setConsulta] = useState("");
   const [resultados, setResultados] = useState(null);
   const [buscando, setBuscando] = useState(false);
   const [error, setError] = useState("");
+  const [semantica, setSemantica] = useState(false);
   const buscarRef = useRef(buscar);
+  const consultaRef = useRef("");
   const revision = useRef(0);
 
   useEffect(() => {
     buscarRef.current = buscar;
   }, [buscar]);
+
+  useEffect(() => {
+    if (!permitirSemantica) return undefined;
+    let activo = true;
+    modeloDescargado("embeddings").then((descargado) => {
+      if (activo) {
+        setSemantica(descargado);
+        if (descargado && consultaRef.current.trim()) setBuscando(true);
+      }
+    }).catch((fallo) => {
+      if (activo) setError(`No se pudo consultar el modelo de búsqueda: ${fallo.message}`);
+    });
+    return () => { activo = false; };
+  }, [permitirSemantica]);
 
   useEffect(() => {
     const termino = consulta.trim();
@@ -29,10 +46,17 @@ export default function BusquedaPestana({ buscar, abrir }) {
     const revisionActual = revision.current;
     const timer = setTimeout(async () => {
       try {
-        const encontrados = await buscarRef.current(termino, controlador.signal);
+        const encontrados = await buscarRef.current(termino, controlador.signal, false);
         if (!controlador.signal.aborted && revision.current === revisionActual) {
           setResultados(encontrados);
-          setBuscando(false);
+          if (!semantica) setBuscando(false);
+        }
+        if (semantica && !controlador.signal.aborted) {
+          const ampliados = await buscarRef.current(termino, controlador.signal, true);
+          if (!controlador.signal.aborted && revision.current === revisionActual) {
+            setResultados(ampliados);
+            setBuscando(false);
+          }
         }
       } catch (fallo) {
         if (!controlador.signal.aborted && revision.current === revisionActual) {
@@ -45,10 +69,11 @@ export default function BusquedaPestana({ buscar, abrir }) {
       clearTimeout(timer);
       controlador.abort();
     };
-  }, [consulta]);
+  }, [consulta, semantica]);
 
   const cambiarConsulta = (valor) => {
     revision.current += 1;
+    consultaRef.current = valor;
     setConsulta(valor);
     setResultados(null);
     setError("");
@@ -63,16 +88,20 @@ export default function BusquedaPestana({ buscar, abrir }) {
     }
   };
 
+  const etiqueta = todasLasSecciones
+    ? "Buscar en todas las secciones"
+    : "Buscar en esta carpeta y subcarpetas";
+
   return (
-    <section className="busqueda-pestana" aria-label="Búsqueda en esta sección">
+    <section className="busqueda-pestana" aria-label={etiqueta}>
       <div className="busqueda-pestana-campo">
         <span aria-hidden="true">🔍</span>
         <input
           type="search"
           value={consulta}
           onChange={(evento) => cambiarConsulta(evento.target.value)}
-          placeholder="Buscar en esta carpeta y subcarpetas"
-          aria-label="Buscar en esta carpeta y subcarpetas"
+          placeholder={etiqueta}
+          aria-label={etiqueta}
         />
         {consulta && (
           <button type="button" onClick={() => cambiarConsulta("")} aria-label="Limpiar búsqueda">
@@ -81,9 +110,12 @@ export default function BusquedaPestana({ buscar, abrir }) {
         )}
       </div>
       <p className="busqueda-pestana-ayuda">
-        Carpetas y contenido de esta sección. En archivos binarios se busca por nombre.
+        {todasLasSecciones ? "Carpetas y contenido de todas las secciones." : "Carpetas y contenido de esta sección."} En archivos binarios se busca por nombre.
+        {semantica && " La búsqueda por significado está activada."}
       </p>
-      {buscando && <p className="busqueda-pestana-estado" role="status">Buscando...</p>}
+      {buscando && <p className="busqueda-pestana-estado" role="status">
+        {semantica && resultados ? "Buscando también por significado..." : "Buscando..."}
+      </p>}
       {error && <p className="busqueda-pestana-error" role="alert">{error}</p>}
       {resultados && (
         <div className="busqueda-pestana-resultados">

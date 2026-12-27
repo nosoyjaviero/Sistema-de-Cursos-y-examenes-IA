@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import MathEditor from "./MathEditor";
 import MathToolbar from "./MathToolbar";
 import EjercicioTimer from "./EjercicioTimer";
+import EditorGrafica from "./EditorGrafica";
 import { renderMixedContent } from "../utils/renderMixedContent";
 import {
   leerTranscripcionLatex,
@@ -545,6 +546,15 @@ export default function PreguntaLatexStudio({
           >
             {plantillaActual.latex}
           </pre>
+          <EditorGrafica onInsertar={(codigo) => {
+            const actualizar = {
+              pregunta: setPregunta,
+              solucion: setSolucion,
+              respuesta: setRespuestaLatex,
+            }[editorDestino];
+            actualizar((actual) => `${actual}${actual ? "\n\n" : ""}${codigo}`);
+            setResultadoEvaluacion(null);
+          }} />
           <div className="latex-preview" aria-label={`Vista previa de ${materia}`}>
             {renderMixedContent(plantillaActual.latex)}
           </div>

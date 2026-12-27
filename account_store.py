@@ -9,6 +9,26 @@ import uuid
 from pathlib import Path
 
 
+def validate_storage_username(username):
+    safe = "".join(
+        character
+        for character in username
+        if character.isalnum() or character in "-_."
+    )
+    reserved = {"con", "prn", "aux", "nul"} | {
+        f"{prefix}{number}"
+        for prefix in ("com", "lpt")
+        for number in range(1, 10)
+    }
+    if (
+        safe != username
+        or username.endswith(".")
+        or username.split(".", 1)[0].casefold() in reserved
+    ):
+        raise ValueError("El usuario no es válido como nombre de carpeta.")
+    return safe
+
+
 class AccountStore:
     SESSION_LIFETIME_SECONDS = 30 * 24 * 60 * 60
 
@@ -92,22 +112,7 @@ class AccountStore:
             return account_id
 
     def _validate_storage_username(self, username):
-        safe = "".join(
-            character
-            for character in username
-            if character.isalnum() or character in "-_."
-        )
-        reserved = {"con", "prn", "aux", "nul"} | {
-            f"{prefix}{number}"
-            for prefix in ("com", "lpt")
-            for number in range(1, 10)
-        }
-        if (
-            safe != username
-            or username.endswith(".")
-            or username.split(".", 1)[0].casefold() in reserved
-        ):
-            raise ValueError("El usuario no es válido como nombre de carpeta.")
+        safe = validate_storage_username(username)
         for existing in self._accounts:
             if existing == username:
                 continue

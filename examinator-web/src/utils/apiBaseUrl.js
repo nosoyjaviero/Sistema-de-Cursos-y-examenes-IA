@@ -24,6 +24,22 @@ export function normalizeApiBaseUrl(value) {
   return url.origin;
 }
 
+export function exigirHttpsMovil(value) {
+  const url = normalizeApiBaseUrl(value);
+  if (new URL(url).protocol !== "https:") {
+    throw new Error("La sincronización y las cuentas requieren HTTPS. Configura la autoridad local y actualiza el servidor de la PC.");
+  }
+  return url;
+}
+
+export function exigirHttpsRemoto(value) {
+  const url = new URL(normalizeApiBaseUrl(value));
+  if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+    throw new Error("La conexión remota requiere HTTPS.");
+  }
+  return url.origin;
+}
+
 export function getApiBaseUrl() {
   return localStorage.getItem(STORAGE_KEY) || DEFAULT_API_BASE_URL;
 }

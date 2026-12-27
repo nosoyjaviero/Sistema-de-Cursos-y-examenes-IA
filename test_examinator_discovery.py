@@ -17,17 +17,23 @@ class ExaminatorDiscoveryTests(unittest.TestCase):
         lan_address.return_value = socket.inet_aton(address)
         discovery = ExaminatorDiscovery()
 
-        discovery.start("server-id")
+        discovery.start("server-id", "https")
 
         zeroconf_class.assert_called_once_with(
             interfaces=[address],
             ip_version=IPVersion.V4Only,
         )
         zeroconf_class.return_value.register_service.assert_called_once()
+        info = zeroconf_class.return_value.register_service.call_args.args[0]
+        self.assertEqual(info.properties[b"scheme"], b"https")
 
         discovery.stop()
         zeroconf_class.return_value.unregister_service.assert_called_once()
         zeroconf_class.return_value.close.assert_called_once()
+
+    def test_rejects_unknown_schemes(self):
+        with self.assertRaises(ValueError):
+            ExaminatorDiscovery().start("server-id", "ftp")
 
     @patch("examinator_discovery._lan_ipv4_address")
     def test_returns_detected_lan_ip_as_string(self, lan_address):

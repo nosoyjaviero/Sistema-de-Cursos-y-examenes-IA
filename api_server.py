@@ -34,7 +34,7 @@ from mobile_sync import (
 )
 from mobile_sync_pairing import MobilePairingStore, PairingLimitError
 from account_store import AccountStore
-from account_migration import copy_existing_data
+from account_workspace import AccountWorkspace
 from examinator_discovery import ExaminatorDiscovery, obtener_ip_local_lan
 from practica_imagenes import reubicar_imagenes_practica
 
@@ -100,13 +100,11 @@ async def require_pairing_for_lan_requests(request: Request, call_next):
         path == "/api/mobile-sync/pair/request"
         or path.startswith("/api/mobile-sync/pair/status/")
     )
-    is_account_request = path.startswith("/api/accounts/")
     if (
         request.method == "OPTIONS"
         or path == "/api/health"
-        or _request_is_local(request)
         or is_pairing_handshake
-        or is_account_request
+        or path in ("/api/accounts/register", "/api/accounts/login")
     ):
         return await call_next(request)
 
@@ -116,14 +114,26 @@ async def require_pairing_for_lan_requests(request: Request, call_next):
         if authorization.lower().startswith("bearer ")
         else ""
     )
-    if token:
-        if _mobile_pairings().is_authorized(token):
-            return await call_next(request)
-        if _account_store().username_from_token(token):
-            return await call_next(request)
+    if not token or not _account_store().username_from_token(token):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Inicia sesión con una cuenta para acceder a los datos."},
+        )
+    permitted = {
+        "/api/accounts/logout",
+        "/api/accounts/workspace-status",
+        "/api/accounts/prepare-workspace",
+        "/api/accounts/copy-javier-data",
+        "/api/accounts/workspace-data",
+        "/api/mobile-sync/snapshot",
+        "/api/mobile-sync/apply",
+        "/api/mobile-sync/pair/pending",
+    }
+    if path in permitted or path.startswith("/api/mobile-sync/pair/pending/"):
+        return await call_next(request)
     return JSONResponse(
-        status_code=401,
-        content={"detail": "Empareja este dispositivo con Examinator para sincronizar."},
+        status_code=423,
+        content={"detail": "Esta función está bloqueada temporalmente hasta completar el aislamiento por cuenta."},
     )
 
 # Inicializar gestor de carpetas
@@ -569,6 +579,7 @@ async def startup_event():
         await asyncio.to_thread(
             MOBILE_DISCOVERY.start,
             _mobile_pairings().server_id,
+            "https" if getattr(app.state, "mobile_https", False) else "http",
         )
         print("📡 Examinator se anuncia para sincronización automática en la red local.")
     except (EventLoopBlocked, OSError, RuntimeError, ValueError) as error:
@@ -9538,26 +9549,16 @@ def _account_username_from_request(request):
 def _mobile_sync_root(request):
     username = _account_username_from_request(request)
     if not username:
-        authorization = request.headers.get("authorization", "")
-        if authorization:
-            token = (
-                authorization[7:].strip()
-                if authorization.lower().startswith("bearer ")
-                else ""
-            )
-            if not token or not _mobile_pairings().is_authorized(token):
-                raise HTTPException(
-                    status_code=401,
-                    detail="La sesión no es válida o expiró. Vuelve a iniciar sesión.",
-                )
-        return EXTRACCIONES_PATH
+        raise HTTPException(status_code=401, detail="Inicia sesión para sincronizar.")
     try:
         safe_username = _account_store().storage_username(username)
-    except ValueError as error:
+        return _account_workspace().root(safe_username)
+    except (ValueError, OSError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    root = (Path("datos_persistentes") / "users" / safe_username / "extracciones")
-    root.mkdir(parents=True, exist_ok=True)
-    return root
+
+
+def _account_workspace():
+    return AccountWorkspace(EXTRACCIONES_PATH, Path("datos_persistentes") / "users")
 
 
 def _mobile_sync_response_data(response):
@@ -9590,8 +9591,10 @@ def _mobile_sync_categories(root=None):
                         continue
                     try:
                         values = json.loads(source.read_text(encoding="utf-8"))
-                    except (json.JSONDecodeError, OSError):
-                        continue
+                    except (json.JSONDecodeError, OSError) as error:
+                        raise ValueError(
+                            f"No se pudo leer el archivo de sincronización {source.relative_to(root)}: {error}"
+                        ) from error
                     if isinstance(values, dict) and pattern in ("practica_*.json", "examen_*.json"):
                         values = [values]
                     if not isinstance(values, list):
@@ -9864,6 +9867,9 @@ def _mobile_sync_write_item(category, key, value, root=None):
                     for item in container_items[target_container]
                     if not isinstance(item, dict) or str(item.get("id")) != str(key)
                 ]
+            updated_items.append(value)
+            target_container.parent.mkdir(parents=True, exist_ok=True)
+            _write_note_json_atomic(target_container, updated_items)
             for source, current in container_items.items():
                 if source == target_container:
                     continue
@@ -9873,16 +9879,7 @@ def _mobile_sync_write_item(category, key, value, root=None):
                     if not isinstance(item, dict) or str(item.get("id")) != str(key)
                 ]
                 if len(remaining) != len(current):
-                    source.write_text(
-                        json.dumps(remaining, ensure_ascii=False, indent=2),
-                        encoding="utf-8",
-                    )
-            updated_items.append(value)
-            target_container.parent.mkdir(parents=True, exist_ok=True)
-            target_container.write_text(
-                json.dumps(updated_items, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+                    _write_note_json_atomic(source, remaining)
             for source in root.rglob("practica_*.json"):
                 try:
                     existing = json.loads(source.read_text(encoding="utf-8"))
@@ -9899,6 +9896,7 @@ def _mobile_sync_write_item(category, key, value, root=None):
         filename = "notas.json" if category == "notas" else "flashcards.json"
         target = folder_path / filename
         merged = []
+        updates = []
         for source in _mobile_sync_find_category_files(category, root):
             if is_internal_path(source.relative_to(root).as_posix()):
                 continue
@@ -9910,20 +9908,16 @@ def _mobile_sync_write_item(category, key, value, root=None):
                 remaining = [
                     item
                     for item in current
-                    if str(item.get("id")) != str(key)
+                    if not isinstance(item, dict) or str(item.get("id")) != str(key)
                 ]
                 if source.resolve() == target.resolve():
                     merged = remaining
                 elif len(remaining) != len(current):
-                    source.write_text(
-                        json.dumps(remaining, ensure_ascii=False, indent=2),
-                        encoding="utf-8",
-                    )
+                    updates.append((source, remaining))
         merged.append(value)
-        target.write_text(
-            json.dumps(merged, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        _write_note_json_atomic(target, merged)
+        for source, remaining in updates:
+            _write_note_json_atomic(source, remaining)
         return
 
     patterns = ("examen_*.json",) if category == "examenes" else ("practica_*.json",)
@@ -10015,12 +10009,56 @@ def copy_javier_account_data(request: Request):
         raise HTTPException(status_code=403, detail="Inicia sesión con la cuenta de Javier.")
     try:
         with MOBILE_SYNC_LOCK:
-            copied = copy_existing_data(EXTRACCIONES_PATH, _mobile_sync_root(request))
+            copied = _account_workspace().copy_shared("javier")
         return {"ok": True, "copied": copied}
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except OSError as error:
         raise HTTPException(status_code=500, detail=f"No se pudo completar la copia: {error}") from error
+
+
+@app.get("/api/accounts/workspace-status")
+def account_workspace_status(request: Request):
+    username = _account_username_from_request(request)
+    try:
+        with MOBILE_SYNC_LOCK:
+            return _account_workspace().status(username)
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@app.post("/api/accounts/prepare-workspace")
+def account_workspace_prepare(request: Request):
+    if not _request_is_local(request):
+        raise HTTPException(status_code=403, detail="La preparación debe iniciarse desde la PC.")
+    username = _account_username_from_request(request)
+    try:
+        with MOBILE_SYNC_LOCK:
+            copied = _account_workspace().prepare(username)
+        return {"ok": True, "copied": copied}
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+
+
+@app.get("/api/accounts/workspace-data")
+def account_workspace_data(request: Request):
+    try:
+        with MOBILE_SYNC_LOCK:
+            categories = _mobile_sync_categories(root=_mobile_sync_root(request))
+            return {
+                **{
+                    category: [entity["value"] for entity in entities.values()]
+                    for category, entities in categories.items()
+                },
+                "noteVersions": {
+                    key: entity["version"]
+                    for key, entity in categories["notas"].items()
+                },
+            }
+    except HTTPException:
+        raise
+    except (ValueError, OSError) as error:
+        raise HTTPException(status_code=500, detail=str(error)) from error
 
 
 @app.get("/api/mobile-sync/snapshot")
@@ -10089,7 +10127,12 @@ async def mobile_sync_apply(request: Request):
                     sync_root,
                 )
                 operation = folder_change.get("operation")
-                if not relative or is_internal_path(relative) or operation not in ("create", "delete"):
+                if (
+                    not relative
+                    or target == sync_root.resolve()
+                    or is_internal_path(relative)
+                    or operation not in ("create", "delete")
+                ):
                     raise HTTPException(
                         status_code=400,
                         detail="Cambio de carpeta no válido.",
@@ -10222,9 +10265,16 @@ async def mobile_sync_apply(request: Request):
 
 if __name__ == "__main__":
     import uvicorn
+    certificado = os.environ.get("EXAMINATOR_TLS_CERT")
+    clave = os.environ.get("EXAMINATOR_TLS_KEY")
+    if bool(certificado) != bool(clave):
+        raise RuntimeError("HTTPS requiere tanto EXAMINATOR_TLS_CERT como EXAMINATOR_TLS_KEY.")
+    app.state.mobile_https = bool(certificado)
     uvicorn.run(
         app,
         host=os.environ.get("EXAMINATOR_HOST", "0.0.0.0"),
         port=8000,
         log_level="info",
+        ssl_certfile=certificado,
+        ssl_keyfile=clave,
     )

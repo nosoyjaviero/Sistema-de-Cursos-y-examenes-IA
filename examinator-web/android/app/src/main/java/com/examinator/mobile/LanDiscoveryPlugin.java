@@ -147,6 +147,14 @@ public class LanDiscoveryPlugin extends Plugin {
                     if (serverId != null) {
                         event.put("serverId", new String(serverId, StandardCharsets.UTF_8));
                     }
+                    if (attributes != null) {
+                        for (Map.Entry<String, byte[]> attribute : attributes.entrySet()) {
+                            if ("scheme".equalsIgnoreCase(attribute.getKey()) && attribute.getValue() != null) {
+                                event.put("scheme", new String(attribute.getValue(), StandardCharsets.UTF_8));
+                                break;
+                            }
+                        }
+                    }
                     notifyListeners("serverFound", event);
                     finishResolve();
                 }

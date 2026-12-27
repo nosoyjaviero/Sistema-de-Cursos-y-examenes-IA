@@ -13799,3 +13799,28 @@
   background-color: rgba(217, 70, 70, 0.1);
   border-radius: 6px;
 }
+
+.config-indice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 1rem 0;
+}
+
+.config-indice a {
+  padding: 0.55rem 0.8rem;
+  border: 1px solid #494968;
+  border-radius: 8px;
+  color: #d7d7ff;
+  text-decoration: none;
+}
+
+.config-indice a:focus-visible,
+.config-indice a:hover {
+  border-color: #9b9eff;
+}
+
+#config-modelos > summary {
+  cursor: pointer;
+  font-size: 1.15rem;
+}

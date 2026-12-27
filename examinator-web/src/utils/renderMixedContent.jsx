@@ -1,6 +1,7 @@
 import { InlineMath, BlockMath } from "react-katex";
 import "katex/dist/katex.min.css";
 import "katex/contrib/mhchem";
+import GraficaTikz from "../components/GraficaTikz";
 import {
   esDesarrolloLatexMultilinea,
   normalizarSaltosLineaLatex,
@@ -323,6 +324,25 @@ const ColorMix = ({ colors, result }) => {
  */
 export const renderMixedContent = (text) => {
   if (!text) return null;
+
+  if (text.includes("\\begin{tikzpicture}")) {
+    const patron = /\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}/g;
+    const partes = [];
+    let inicio = 0;
+    let coincidencia;
+    while ((coincidencia = patron.exec(text)) !== null) {
+      if (coincidencia.index > inicio) {
+        partes.push(<div key={`texto-${inicio}`}>{renderMixedContent(text.slice(inicio, coincidencia.index))}</div>);
+      }
+      partes.push(<GraficaTikz key={`grafica-${coincidencia.index}`} codigo={coincidencia[0]} />);
+      inicio = patron.lastIndex;
+    }
+    if (!partes.length || text.slice(inicio).includes("\\begin{tikzpicture}")) {
+      return <div role="alert">La gráfica TikZ está incompleta o tiene un formato no compatible.<pre>{text}</pre></div>;
+    }
+    if (inicio < text.length) partes.push(<div key={`texto-${inicio}`}>{renderMixedContent(text.slice(inicio))}</div>);
+    return <div>{partes}</div>;
+  }
 
   // Preprocesar documentos LaTeX completos (detectar \documentclass o \begin{document})
   if (text.includes("\\documentclass") || text.includes("\\begin{document}")) {

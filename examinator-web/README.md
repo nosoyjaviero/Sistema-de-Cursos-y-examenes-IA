@@ -1,12 +1,12 @@
 # Examinator
 
-La app Android empaqueta la misma interfaz React que Examinator para PC. Exámenes, prácticas, notas, flashcards, carpetas y archivos compatibles se guardan localmente en el teléfono y se pueden usar sin conexión. Cuando Examinator está abierto en una PC de la misma red Wi-Fi, el teléfono la detecta y sincroniza automáticamente después de una aprobación inicial en la PC. También se puede iniciar la sincronización manualmente.
+Exámenes, prácticas, notas, flashcards, carpetas y archivos compatibles se guardan localmente en Android y se pueden usar sin conexión. La sincronización con la PC requiere una cuenta y una autorización inicial del teléfono. Durante la transición a cuentas aisladas, la PC muestra una vista limitada que permite editar notas y bloquea las funciones antiguas que aún no están aisladas.
 
 ## Temporizador por ejercicio
 
-En el panel de práctica con preguntas en pantalla, cada ejercicio tiene su cronómetro y temporizador independientes; pulsa **Iniciar** para activar el cronómetro y así los demás no avanzan en segundo plano. En los repasos de aciertos y errores el cronómetro empieza al abrir cada ejercicio. Para usar el límite, elige una duración de 1 a 180 minutos y pulsa **Iniciar**. Puedes pausar o reiniciar ambos relojes. Al llegar a cero aparece un aviso dentro de la interfaz; no envía la respuesta ni avanza automáticamente. Los temporizadores están en la interfaz compartida de PC y Android.
+En Android, cada ejercicio tiene su cronómetro y temporizador independientes; pulsa **Iniciar** para activar el cronómetro y así los demás no avanzan en segundo plano. En los repasos de aciertos y errores el cronómetro empieza al abrir cada ejercicio. Para usar el límite, elige una duración de 1 a 180 minutos y pulsa **Iniciar**. Puedes pausar o reiniciar ambos relojes. Al llegar a cero aparece un aviso dentro de la interfaz; no envía la respuesta ni avanza automáticamente.
 
-La función está en la interfaz compartida de PC y Android. Para incluir los cambios en el proyecto Android y generar un APK actualizado, ejecuta `npm run android:sync` y luego compílalo desde Android Studio.
+Para incluir cambios de interfaz en el proyecto Android y generar un APK actualizado, ejecuta `npm run android:sync` y luego compílalo desde Android Studio.
 
 ## Calificación de preguntas de opción múltiple
 
@@ -14,13 +14,27 @@ Las preguntas MCQ que incluyen `respuesta_correcta` en el JSON se pueden calific
 
 ## Búsqueda en cada sección
 
-En Mis Cursos, Exámenes, Prácticas, Notas y Flashcards puedes buscar desde la carpeta abierta y sus subcarpetas. Los resultados aparecen mientras escribes; al seleccionarlos se abre su carpeta y, si corresponde, el elemento. La búsqueda incluye nombres de carpetas y el contenido de los elementos de la sección, incluidos los bloques de notas y preguntas. En Mis Cursos busca el contenido de archivos de texto compatibles y el nombre de los archivos binarios, pero no el contenido de PDF u otros binarios. Sin conexión busca únicamente datos y archivos guardados o sincronizados en el teléfono.
+En Android, en Mis Cursos, Exámenes, Prácticas, Notas y Flashcards puedes buscar desde la carpeta abierta y sus subcarpetas. Los resultados aparecen mientras escribes; al seleccionarlos se abre su carpeta y, si corresponde, el elemento. La búsqueda incluye nombres de carpetas y el contenido de los elementos de la sección, incluidos los bloques de notas y preguntas. En Mis Cursos busca el contenido de archivos de texto compatibles y el nombre de los archivos binarios, pero no el contenido de PDF u otros binarios. Sin conexión busca únicamente datos y archivos guardados o sincronizados en el teléfono.
 
-Al mover una nota, usa **Ir a la raíz** o **Carpeta anterior** y selecciona las subcarpetas para navegar hasta el destino. También puedes escribir una ruta nueva. En la PC la nota se guarda en el destino antes de quitarla del origen; si ocurre un error se informa y se conserva la nota original.
+Al mover una nota en Android, usa **Ir a la raíz** o **Carpeta anterior** y selecciona las subcarpetas para navegar hasta el destino. También puedes escribir una ruta nueva.
 
 ## Usar la IA de la PC desde Android
 
-Sincroniza primero con una PC autorizada. El chat y la calificación que necesita IA usan el modelo de esa PC mientras esté disponible; en Configuración puedes comprobar si hay un modelo activo. Las consultas y el chat se envían a la PC por la red local sin cifrar. La descarga de modelos y la búsqueda por embeddings en el teléfono todavía no están integradas.
+Durante la transición de cuentas, la IA de la PC está bloqueada, tanto para el chat como para la calificación desde Android. El chat local de Android sigue disponible después de descargar y seleccionar un modelo.
+
+## Modelos y búsqueda local en Android
+
+En **Configuración > Modelos en el teléfono**, confirma la descarga del modelo de chat básico, el modelo más grande o el modelo de búsqueda. Se recomienda usar Wi-Fi; la aplicación no comprueba ni bloquea el uso de datos móviles. Los tamaños son aproximados y la descarga y ejecución requieren memoria y espacio adicionales. Los modelos se almacenan en la caché de la aplicación, que Android puede borrar si necesita espacio; es posible eliminar también los archivos de descargas incompletas desde Configuración.
+
+En la variante **moderno**, Configuración también consulta la disponibilidad de Gemini Nano mediante ML Kit y AICore. Si el dispositivo lo permite, puedes autorizar su descarga y seleccionarlo como motor para el chat y la evaluación estimada de respuestas textuales breves. Android gestiona el modelo y el acelerador disponible: la versión de Android o la presencia de una NPU no garantizan compatibilidad ni que se use la NPU. La variante **legacy** no incluye este motor. Los modelos externos ONNX actuales, incluido el de búsqueda, funcionan mediante WebAssembly en la CPU con un solo hilo; todavía no se admite su ejecución en la NPU.
+
+Selecciona el modelo local como motor del chat y de la calificación. El chat procesa los últimos seis mensajes y admite hasta 6000 caracteres por mensaje o contexto; no realiza búsqueda web. Los chats locales se guardan por cuenta en el teléfono, pero todavía no se sincronizan ni admiten carpetas. Los textos se procesan en el teléfono, pero la descarga de los modelos utiliza Hugging Face. Los modelos pequeños pueden equivocarse, y algunos dispositivos pueden no tener suficiente memoria o tardar mucho.
+
+Para buscar por significado en Android, descarga el modelo de búsqueda: se activa automáticamente en cada pestaña y en **Buscar**. Las coincidencias textuales aparecen primero; los resultados semánticos se añaden después y pueden tardar. La búsqueda semántica analiza hasta los primeros 1200 caracteres de cada elemento y mantiene los vectores solo en memoria, separados por cuenta y actualizados al cambiar el contenido. Los archivos binarios se buscan por nombre. Esta opción no modifica la búsqueda global de la PC.
+
+En Android, las prácticas mixtas de MCQ, verdadero/falso y Cloze con claves válidas se califican sin descargar IA. Al seleccionar un modelo local disponible, también se pueden intentar evaluar respuestas textuales breves con **Calificar con IA del teléfono**. La opción **Calificar con ChatGPT (manual)** es independiente. Las evaluaciones de IA son estimaciones, pueden contener errores y deben revisarse. Se rechazan respuestas estructuradas sin evaluador específico, respuestas inválidas del modelo y preguntas multimedia o demasiado largas. No todos los tipos de práctica ni las funciones individuales de repaso están verificados con el modelo local.
+
+En una prueba con Android 17, Qwen 0.5B respondió al chat y la búsqueda semántica encontró una nota, pero no calificó de forma fiable una respuesta sencilla. Qwen 1.5B no pudo cargarse por falta de memoria. No se ha comprobado la compatibilidad en Android 16.
 
 ## Calificación individual de ejercicios Cloze
 
@@ -38,6 +52,10 @@ El botón fijo **Guardar ejercicio** está debajo del flujo de transcripción y 
 
 El desplegable para escribir una corrección LaTeX en los repasos aparece solo en ejercicios que declaran explícitamente LaTeX mediante `latex`, `requiere_latex`, `usa_latex`, `pregunta_latex` o `enunciado_latex`. Tener únicamente una respuesta esperada en formato LaTeX no activa ese editor en una pregunta normal.
 
+El editor de ejercicios incluye un editor de funciones que inserta PGFPlots en el enunciado, la solución o la respuesta. Acepta una función explícita `f(x)`, límites finitos, un dominio, puntos abiertos o cerrados y asíntotas introducidas manualmente. La vista es una aproximación numérica; no calcula intersecciones, límites ni asíntotas automáticamente. Los ángulos se interpretan en radianes. La aplicación solo representa el formato PGFPlots generado por este editor, no TikZ o PGFPlots general; si encuentra comandos no admitidos, muestra un error y el código original. No ejecuta código TeX.
+
+En **Prácticas > Crear Práctica**, marca **Incluir una gráfica de funciones a partir de una imagen** y selecciona los tipos de pregunta. Copia las instrucciones, adjunta la imagen al chat que elijas y pega el JSON devuelto. La vista previa muestra los bloques PGFPlots de los enunciados antes de cargar la práctica. Al crearla desde la raíz, se guarda en **Sin carpeta**; si estás dentro de una carpeta, se guarda en ella. En el JSON deben duplicarse las barras invertidas de LaTeX; si hay barras mal escapadas, corrige el JSON antes de importarlo. Compara la gráfica aproximada con la imagen: la IA puede interpretar mal puntos o curvas. Este flujo también está limitado a una función explícita por gráfica, con puntos y asíntotas manuales; no admite regiones sombreadas ni todo TikZ.
+
 ## Preparar el APK
 
 Requisitos: Node.js/npm, Android Studio y Android SDK instalados.
@@ -48,22 +66,30 @@ npm run android:sync
 npm run android:open
 ```
 
-En Android Studio, usa **Build > Build Bundle(s) / APK(s) > Build APK(s)**. El APK de depuración se genera en `android/app/build/outputs/apk/debug/app-debug.apk`.
+En Android Studio, selecciona en **Build Variants** la variante `legacyDebug` para Android 6–7 o `modernoDebug` para Android 8 y posteriores; después usa **Build > Build Bundle(s) / APK(s) > Build APK(s)**. Los APK de depuración se generan respectivamente en `android/app/build/outputs/apk/legacy/debug/app-legacy-debug.apk` y `android/app/build/outputs/apk/moderno/debug/app-moderno-debug.apk`. La variante moderna también puede instalarse en Android 16 o 17, pero la disponibilidad de IA depende del dispositivo.
 
 ## Sincronización automática entre Android y PC
 
 **Cuentas familiares:** Android separa los datos locales de sincronización y los borradores de prácticas por cuenta. Las sesiones sobreviven a los reinicios del servidor y caducan a los 30 días. Si ya tenías una sesión iniciada antes de esta actualización, ciérrala y vuelve a entrar para activar esa separación.
 
-En Configuración de la PC puedes crear la cuenta `javier` con tu propia contraseña y elegir **Copiar datos de esta PC**. La copia conserva los originales de `extracciones`, no sobrescribe archivos distintos y se puede repetir; si encuentra un conflicto, lo informa. En el primer inicio de sesión de Javier en Android también se copian sus datos locales anteriores sin borrar los originales. Las copias se hacen solo al utilizar esas opciones, no durante la actualización.
+Al solicitar la primera sincronización en Android, elige una cuenta existente o crea una nueva; si ya tienes una sesión vinculada no se vuelve a preguntar. En la PC inicia sesión con la misma cuenta y pulsa **Preparar carpeta de cuenta**. Si existen datos en `datos_persistentes/users/<usuario>/extracciones`, se copian a `extracciones/usuarios/<usuario>` sin borrar los originales ni sobrescribir conflictos. La preparación es explícita; no se migran datos automáticamente. Si no existen datos anteriores de esa cuenta, se prepara una carpeta vacía.
 
-La integración familiar **aún no está completa**: la interfaz normal de PC sigue mostrando los datos compartidos, no los datos privados de la cuenta; los datos sincronizados de las cuentas están por ahora en `datos_persistentes/users/<usuario>/extracciones`, fuera de `extracciones`. Algunos resultados antiguos en carpetas internas tampoco se transfieren todavía. No dependas de esta función como única copia de seguridad ni para aislar información confidencial.
+Para Javier, **Copiar datos compartidos a Javier** copia además los datos antiguos de `extracciones`, excluyendo las carpetas de otras cuentas. La copia no sobrescribe archivos diferentes y se puede repetir. Si hay un conflicto, revísalo antes de continuar. En el primer inicio de sesión de Javier en Android también se copian sus datos locales anteriores sin borrar los originales.
+
+La vista de PC permite consultar las cuatro categorías sincronizadas y próximas revisiones, y editar el título y contenido de notas existentes. El contenido con formato se muestra como HTML; conserva el formato al editarlo. Si la nota cambia en otro dispositivo durante la edición, se avisa sin sobrescribirla. Todavía no permite editar otras categorías, practicar ni abrir documentos. Se bloquean las rutas antiguas de PC y la IA de la PC para evitar mezclas mientras se adaptan. Algunos resultados antiguos en carpetas internas tampoco se transfieren todavía. Conserva una copia de seguridad de los originales y no uses esta función como aislamiento frente a otras personas con acceso a los archivos de Windows.
 
 El modo local no requiere conexión. Para sincronizar, conecta ambos dispositivos a la misma red Wi-Fi privada e inicia Examinator en la PC:
 
-1. En Windows, ejecuta `iniciar_servidor_android.bat` desde la carpeta del proyecto. Mantén abierta la ventana del servidor.
-2. Abre Examinator en el teléfono. Android buscará el servidor automáticamente; no hace falta escribir la IP.
-3. La primera vez, confirma en la PC que permites sincronizar con el teléfono detectado. Si Windows solicita permiso de red, permite el acceso solo en redes privadas.
-4. Después del emparejamiento, la app sincroniza al encontrar la PC, al abrirse y cada minuto mientras esté disponible. **Sincronizar ahora** y la dirección manual siguen disponibles en Configuración.
+1. Los instaladores de Windows preparan la autoridad local, solicitan permiso para instalarla para el usuario actual y ofrecen mostrar el archivo público en el Explorador. Si se omite o no había red, ejecuta `iniciar_servidor_android.bat`: volverá a ofrecer la instalación. La ventana muestra la dirección HTTPS, la huella SHA-256 y la ruta del certificado público. Mantén la ventana abierta.
+2. Solo la primera vez, conecta y desbloquea el teléfono por USB y permite transferir archivos. En Windows puedes pulsar Win+R y abrir `%LOCALAPPDATA%\Examinator\tls`; copia únicamente `autoridad-publica.crt` a Descargas del teléfono. En Android abre **Configuración > Sincronización > Preparar conexión HTTPS**, selecciona el archivo y compara su huella con la mostrada directamente en la PC. Después abre los ajustes de seguridad desde la guía y selecciona ese mismo archivo para instalarlo como certificado de CA. En Android 11 y posteriores el sistema requiere esta confirmación manual; la app no puede instalarlo silenciosamente. Los nombres de los menús varían según Android. Reinicia el navegador o la app si no reconoce la autoridad.
+3. En la interfaz de la PC, guarda `https://localhost:8000` como servidor. En Android, usa la detección automática o introduce la dirección `https://<IP-de-la-PC>:8000` que muestra la ventana. Si cambia la IP, reinicia el servidor para renovar su certificado; no es necesario reinstalar la autoridad.
+4. En la PC, crea la cuenta o inicia sesión y prepara su carpeta. En Android inicia sesión con la misma cuenta desde Configuración.
+5. La primera vez, autoriza la solicitud del teléfono en la vista de PC. Si Windows solicita permiso de red, permite el acceso solo en redes privadas.
+6. Después del emparejamiento, la app sincroniza al encontrar la PC, al abrirse y cada minuto mientras esté disponible. **Sincronizar ahora** y la dirección manual siguen disponibles en Configuración.
+
+Si el lanzador indica que el puerto 8000 está ocupado, cierra manualmente la ventana del servidor anterior y vuelve a iniciarlo. No se detienen otros procesos automáticamente. Para crear una cuenta en la PC, elige tu propio usuario (3–40 caracteres, sin espacios) y contraseña (al menos 8 caracteres), pulsa **Crear cuenta** y luego inicia sesión con esos mismos datos. No hay credenciales predeterminadas.
+
+La autoridad privada y la clave del servidor están en `%LOCALAPPDATA%\Examinator\tls`: **nunca las copies al teléfono, las compartas ni las subas al repositorio**. Conserva una copia segura de la autoridad pública y privada: perder la autoridad exige instalar otra en todos los dispositivos. Si la clave privada se filtra, elimina esa autoridad de los dispositivos y crea otra antes de volver a confiar en la conexión. Instalar una autoridad raíz amplía la confianza del dispositivo; hazlo solo si reconoces su origen. Examinator para Android acepta autoridades instaladas por el usuario para sus conexiones HTTPS, no únicamente la de Examinator. No se desactiva la validación del certificado ni del nombre del servidor.
 
 La sincronización incluye las cuatro categorías (exámenes, prácticas, flashcards y notas), carpetas vacías y documentos compatibles. Los cambios hechos en un solo dispositivo se aplican al otro; si ambos modificaron o eliminaron la misma carpeta o elemento, se conservan los datos locales y la app permite elegir la versión del teléfono o de la PC. La PC debe permanecer encendida y Examinator abierto; fuera de la red, los cambios se quedan en el teléfono hasta reconectar.
 
@@ -71,7 +97,7 @@ Para usar sin conexión archivos o materiales que solo existen en la PC, hace fa
 
 Cada archivo puede medir hasta 50 MB y una sincronización inspecciona hasta 250 MB en total. Los archivos binarios se transfieren completos cuando cambian.
 
-El servidor requiere aprobación para emparejar teléfonos y protege los endpoints de sincronización con un token por dispositivo. Úsalo solo en redes privadas de confianza; la conexión local no está cifrada. El backend corre en la PC, no dentro del APK.
+El servidor requiere una sesión de cuenta para sincronizar, además de la aprobación inicial del teléfono en la app. El lanzador anterior configura HTTPS; los demás modos de arranque antiguos pueden seguir usando HTTP. La app actual de Android bloquea el inicio de sesión y la sincronización por HTTP. Mantén el servidor en redes privadas de confianza: HTTPS no sustituye el aislamiento por cuenta ni protege un dispositivo comprometido. El backend corre en la PC, no dentro del APK.
 
 ## Sincronizar cambios web con Android
 

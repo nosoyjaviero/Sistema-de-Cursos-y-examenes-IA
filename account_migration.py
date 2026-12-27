@@ -4,6 +4,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from account_store import AccountStore, validate_storage_username
+
 
 def _digest(path):
     digest = hashlib.sha256()
@@ -29,9 +31,27 @@ def _raise_walk_error(error):
 
 
 def copy_existing_data(source_root, target_root):
+    return _copy_existing_data(source_root, target_root)
+
+
+def copy_shared_data_to_account(source_root, username):
+    source_root = Path(source_root).resolve(strict=True)
+    if not isinstance(username, str) or AccountStore._normalize_username(username) != username:
+        raise ValueError("El usuario debe estar normalizado.")
+    validate_storage_username(username)
+    target_relative = Path("usuarios") / username
+    target_root = _validate_target(source_root, target_relative)
+    return _copy_existing_data(
+        source_root, target_root, excluded_directory=source_root / "usuarios"
+    )
+
+
+def _copy_existing_data(source_root, target_root, excluded_directory=None):
     source_root = Path(source_root).resolve(strict=True)
     target_root = Path(target_root).resolve()
-    if source_root == target_root or source_root in target_root.parents:
+    if source_root == target_root or (
+        source_root in target_root.parents and excluded_directory is None
+    ):
         raise ValueError("El destino no puede estar dentro de los datos originales.")
     if target_root in source_root.parents:
         raise ValueError("El destino no puede contener los datos originales.")
@@ -46,6 +66,10 @@ def copy_existing_data(source_root, target_root):
             path = current / name
             if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
                 raise ValueError(f"No se puede copiar un enlace: {path.relative_to(source_root)}")
+        if excluded_directory is not None and current == source_root:
+            subdirs[:] = [
+                name for name in subdirs if current / name != excluded_directory
+            ]
         directories.append(current.relative_to(source_root))
         for name in names:
             source = current / name

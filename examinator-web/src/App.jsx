@@ -45,7 +45,11 @@ import ClozeRespuestaResultado from "./components/ClozeRespuestaResultado";
 import CalificacionVerdaderoFalso from "./components/CalificacionVerdaderoFalso";
 import HistorialFallosRepaso from "./components/HistorialFallosRepaso";
 import BusquedaPestana from "./components/BusquedaPestana";
+import ModelosLocales from "./components/ModelosLocales";
+import CertificadoSincronizacion from "./components/CertificadoSincronizacion";
 import PreguntaLatexStudio from "./components/PreguntaLatexStudio";
+import VistaGraficasPractica from "./components/VistaGraficasPractica";
+import { detectarLatexCorrompido, instruccionesGraficaImagen } from "./utils/graficasPractica";
 import CorreccionLatexRepaso from "./components/CorreccionLatexRepaso";
 import ChemEditor from "./components/ChemEditor";
 import ChemToolbar from "./components/ChemToolbar";
@@ -80,6 +84,10 @@ import ArtToolbar from "./components/ArtToolbar";
 import { normalizarExamenes } from "./utils/normalizarExamenes";
 import { prepararPreguntasPractica } from "./utils/prepararPractica";
 import { conexionIAPC } from "./utils/conexionIAPC";
+import { detenerModelo, ejecutarModelo, modeloDescargado } from "./utils/modelosLocales";
+import { calificarExamenLocal, todasPreguntasConCalificacionLocal } from "./utils/evaluacionLocal";
+import { solicitarChatLocal } from "./utils/chatsLocales";
+import { buscarSemanticoLocal } from "./utils/busquedaSemanticaLocal";
 import {
   contieneTextoBusqueda,
   estaEnCarpetaBusqueda,
@@ -139,6 +147,7 @@ import {
 } from "./utils/renderMixedContent";
 import {
   getApiBaseUrl,
+  exigirHttpsMovil,
   normalizeApiBaseUrl,
   saveApiBaseUrl,
 } from "./utils/apiBaseUrl";
@@ -645,12 +654,19 @@ function App() {
   );
   const [cuentaUsuarioInput, setCuentaUsuarioInput] = useState("");
   const [cuentaPasswordInput, setCuentaPasswordInput] = useState("");
+  const [modoCuentaSincronizacion, setModoCuentaSincronizacion] = useState("elegir");
+  const [autenticandoCuenta, setAutenticandoCuenta] = useState(false);
+  const cuentaSincronizacionRef = useRef(null);
+  const sincronizacionPendienteRef = useRef(false);
   const [claveJavierPC, setClaveJavierPC] = useState("");
   const [estadoCopiaJavier, setEstadoCopiaJavier] = useState("");
   const [copiandoJavier, setCopiandoJavier] = useState(false);
   const [servidorDetectado, setServidorDetectado] = useState(null);
   const [servidorIAPC, setServidorIAPC] = useState(null);
   const [estadoIAPC, setEstadoIAPC] = useState("");
+  const [modeloChatLocal, setModeloChatLocal] = useState(
+    () => localStorage.getItem("examinator_modelo_chat_android") || "pc",
+  );
   const [solicitudesEmparejamiento, setSolicitudesEmparejamiento] = useState([]);
   const [solicitudEmparejamientoActiva, setSolicitudEmparejamientoActiva] =
     useState("");
@@ -703,16 +719,15 @@ function App() {
         );
         return;
       }
-      if (cuentaSincronizacion && !localStorage.getItem("examinator_cuenta_id")) {
+      if (!cuentaSincronizacion || !cuentaToken || !localStorage.getItem("examinator_cuenta_id")) {
         setEstadoSincronizacion(
-          "Vuelve a iniciar sesión para separar los datos de tu cuenta antes de sincronizar.",
+          "Elige una cuenta existente o crea una nueva antes de sincronizar.",
         );
-        return;
-      }
-      if (!cuentaSincronizacion && localStorage.getItem("examinator_cuentas_activadas")) {
-        setEstadoSincronizacion(
-          "Inicia sesión para sincronizar. Los datos sin cuenta permanecen en este dispositivo.",
-        );
+        if (manual) {
+          sincronizacionPendienteRef.current = true;
+          setModoCuentaSincronizacion("elegir");
+          cuentaSincronizacionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
         return;
       }
       let serverId = destino?.serverId || "";
@@ -725,6 +740,7 @@ function App() {
       const baseUrl = destino?.baseUrl || API_URL_GLOBAL;
       setEstadoSincronizacion(`Conectando con Examinator en ${baseUrl}…`);
       try {
+        exigirHttpsMovil(baseUrl);
         if (!serverId) {
           const healthResponse = await fetchConTimeoutAndroid(
             `${baseUrl}/api/health`,
@@ -842,6 +858,72 @@ function App() {
     [servidorDetectado, cuentaToken, cuentaSincronizacion],
   );
 
+  const autenticarCuentaSincronizacion = async (registro) => {
+    if (sincronizacionEnCurso.current || autenticandoCuenta) return;
+    sincronizacionEnCurso.current = true;
+    setAutenticandoCuenta(true);
+    let cuentaCreada = false;
+    try {
+      const baseUrl = servidorDetectado?.baseUrl || API_URL_GLOBAL;
+      exigirHttpsMovil(baseUrl);
+      const body = JSON.stringify({
+        username: cuentaUsuarioInput,
+        password: cuentaPasswordInput,
+        ...(registro ? { displayName: cuentaUsuarioInput } : {}),
+      });
+      if (registro) {
+        const registroResponse = await fetch(`${baseUrl}/api/accounts/register`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+        });
+        const registroData = await registroResponse.json();
+        if (!registroResponse.ok) throw new Error(registroData.detail || "No se pudo crear la cuenta.");
+        cuentaCreada = true;
+      }
+      const response = await fetch(`${baseUrl}/api/accounts/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body,
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || "No se pudo iniciar sesión.");
+      if (!data.username || !data.token || !data.accountId) {
+        throw new Error("Actualiza el servidor de la PC antes de iniciar sesión.");
+      }
+      if (data.username === "javier") {
+        await copiarDatosLocalesACuenta(data.accountId);
+        copiarProgresosLocalesACuenta(localStorage, data.accountId);
+      }
+      localStorage.setItem("examinator_cuenta_id", data.accountId);
+      localStorage.setItem("examinator_cuenta_token", data.token);
+      localStorage.setItem("examinator_cuentas_activadas", "1");
+      localStorage.setItem("examinator_cuenta_usuario", data.username);
+      if (sincronizacionPendienteRef.current) {
+        sessionStorage.setItem("examinator_sincronizacion_pendiente", baseUrl);
+      }
+      window.location.reload();
+    } catch (error) {
+      setMensaje({
+        tipo: "error",
+        texto: cuentaCreada
+          ? `La cuenta se creó, pero no se pudo iniciar sesión: ${error.message}. Elige «Usar cuenta existente» para reintentar.`
+          : error.message || "No se pudo iniciar sesión.",
+      });
+    } finally {
+      sincronizacionEnCurso.current = false;
+      setAutenticandoCuenta(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!ES_APP_ANDROID || !cuentaSincronizacion || !cuentaToken) return;
+    const baseUrl = sessionStorage.getItem("examinator_sincronizacion_pendiente");
+    if (!baseUrl) return;
+    sessionStorage.removeItem("examinator_sincronizacion_pendiente");
+    void ejecutarSincronizacionMovil(true, { baseUrl });
+  }, [cuentaSincronizacion, cuentaToken, ejecutarSincronizacionMovil]);
+
   useEffect(() => {
     if (!ES_APP_ANDROID) return undefined;
     let cancelado = false;
@@ -906,9 +988,13 @@ function App() {
               );
               return;
             }
+            if (info.scheme !== "https") {
+              setEstadoSincronizacion("La PC encontrada no anuncia HTTPS. Actualiza e inicia el servidor seguro antes de sincronizar.");
+              return;
+            }
             const host = String(info.host);
             const urlHost = host.includes(":") ? `[${host}]` : host;
-            const baseUrl = new URL(`http://${urlHost}:${Number(info.port)}`).origin;
+            const baseUrl = new URL(`https://${urlHost}:${Number(info.port)}`).origin;
             const servidor = {
               name: info.name || "Examinator",
               serverId: String(info.serverId || ""),
@@ -16531,31 +16617,53 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
         contextoFinal ? `${contextoFinal.length} caracteres` : "null",
       );
 
-      const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
-      const response = await fetch(`${conexion.url}/api/chat`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...conexion.headers },
-        body: JSON.stringify({
-          mensaje,
-          contexto: contextoFinal,
-          buscar_web: busquedaWebActiva,
-          historial: historialCompleto, // Enviar historial COMPLETO incluyendo mensaje actual
-          ajustes: ajustesAvanzados, // Enviar configuración avanzada
-        }),
-        signal: controller.signal,
-      });
-
-      const data = await response.json();
+      let data;
+      if (ES_APP_ANDROID && modeloChatLocal !== "pc") {
+        if (busquedaWebActiva) {
+          throw new Error("Desactiva la búsqueda web para usar el chat local.");
+        }
+        if (!await modeloDescargado(modeloChatLocal)) {
+          throw new Error("El modelo de chat elegido no está disponible. Compruébalo en Configuración.");
+        }
+        if ((contextoFinal?.length || 0) > 6000) {
+          throw new Error("El contexto es demasiado largo para el chat local (máximo 6000 caracteres).");
+        }
+        const mensajes = [
+          { role: "system", content: `Responde en español de forma clara.${contextoFinal ? `\nContexto:\n${contextoFinal}` : ""}` },
+          ...historialCompleto.slice(-6).map((entrada) => ({
+            role: entrada.tipo === "usuario" ? "user" : "assistant",
+            content: entrada.texto,
+          })),
+        ];
+        if (mensajes.some((entrada) => entrada.content.length > 6000)) {
+          throw new Error("Un mensaje es demasiado largo para el chat local (máximo 6000 caracteres).");
+        }
+        data = { respuesta: await ejecutarModelo(modeloChatLocal, "generar", { mensajes }, {
+          signal: controller.signal,
+        }) };
+      } else {
+        const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+        const response = await fetch(`${conexion.url}/api/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...conexion.headers },
+          body: JSON.stringify({
+            mensaje,
+            contexto: contextoFinal,
+            buscar_web: busquedaWebActiva,
+            historial: historialCompleto,
+            ajustes: ajustesAvanzados,
+          }),
+          signal: controller.signal,
+        });
+        data = await response.json();
+        if (!response.ok) {
+          throw new Error(data?.detail || "El servidor no pudo generar una respuesta.");
+        }
+      }
 
       // Validar que data no sea null
       if (!data || typeof data !== "object") {
         throw new Error("El servidor no respondió correctamente.");
-      }
-
-      if (!response.ok) {
-        throw new Error(
-          data.detail || "El servidor no pudo generar una respuesta.",
-        );
       }
 
       if (!data.respuesta) {
@@ -16587,12 +16695,8 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
           minute: "2-digit",
         }),
       };
-      setMensajesChat((prev) => {
-        const nuevosMensajes = [...prev, nuevaRespuesta];
-        // Guardar automáticamente después de cada respuesta
-        guardarAutomaticamente(nuevosMensajes);
-        return nuevosMensajes;
-      });
+      setMensajesChat((prev) => [...prev, nuevaRespuesta]);
+      await guardarAutomaticamente([...historialCompleto, nuevaRespuesta]);
     } catch (error) {
       if (error.name === "AbortError") {
         setMensajesChat((prev) => [
@@ -16795,6 +16899,9 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
   };
 
   const fetchServicioChat = async (ruta, opciones = {}) => {
+    if (ES_APP_ANDROID && modeloChatLocal !== "pc") {
+      return solicitarChatLocal(ruta, opciones);
+    }
     const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
     const headers = new Headers(opciones.headers);
     Object.entries(conexion.headers).forEach(([nombre, valor]) => headers.set(nombre, valor));
@@ -17147,10 +17254,9 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     if (!nombre) return;
 
     try {
-      const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
-      const response = await fetch(`${conexion.url}/api/chats/guardar`, {
+      const response = await fetchServicioChat("/api/chats/guardar", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...conexion.headers },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: chatActualId,
           nombre: nombre,
@@ -17866,10 +17972,9 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       const nombre =
         nombreChatNuevo || `Chat ${new Date().toLocaleDateString("es-ES")}`;
 
-      const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
-      const response = await fetch(`${conexion.url}/api/chats/guardar`, {
+      const response = await fetchServicioChat("/api/chats/guardar", {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...conexion.headers },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           id: chatActualId,
           nombre: nombre,
@@ -19300,9 +19405,25 @@ JSON:`;
 
       const calificacionLocal =
         todasPreguntasMCQAutoCalificables(preguntasExamen);
+      const calificacionClavesLocales =
+        !calificacionLocal && ES_APP_ANDROID && todasPreguntasConCalificacionLocal(preguntasExamen);
+      const calificacionModeloLocal =
+        !calificacionLocal && !calificacionClavesLocales && ES_APP_ANDROID && modeloChatLocal !== "pc";
       let data;
       if (calificacionLocal) {
         data = calificarPracticaMCQ(preguntasExamen, respuestasUsuario);
+      } else if (calificacionClavesLocales) {
+        data = await calificarExamenLocal(preguntasExamen, respuestasUsuario);
+      } else if (calificacionModeloLocal) {
+        if (!await modeloDescargado(modeloChatLocal)) {
+          throw new Error("El modelo de chat elegido no está disponible. Compruébalo en Configuración.");
+        }
+        if (!window.confirm(
+          "La IA del teléfono puede dar notas incorrectas. El resultado se guardará para tus repasos. ¿Quieres continuar y revisarlo?",
+        )) return;
+        data = await calificarExamenLocal(preguntasExamen, respuestasUsuario, (mensajes) =>
+          ejecutarModelo(modeloChatLocal, "generar", { mensajes }),
+        );
       } else {
         const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
         const response = await fetch(`${conexion.url}/api/evaluar-examen`, {
@@ -19320,7 +19441,7 @@ JSON:`;
           throw new Error(data.detail || data.message || "Error al evaluar");
         }
       }
-      if (!calificacionLocal && Array.isArray(data.resultados)) {
+      if (!calificacionLocal && !calificacionClavesLocales && !calificacionModeloLocal && Array.isArray(data.resultados)) {
         data.resultados = data.resultados.map((resultado, idx) => {
           const preguntaOriginal = preguntasExamen[idx] || {};
           const respuestaCorrecta =
@@ -20559,6 +20680,7 @@ JSON:`;
   const [modalPracticaLatexAbierto, setModalPracticaLatexAbierto] =
     useState(false);
   const [preguntasPropiasJSON, setPreguntasPropiasJSON] = useState("");
+  const [graficasDesdeImagen, setGraficasDesdeImagen] = useState(false);
   const [preguntasPropiasConfig, setPreguntasPropiasConfig] = useState({
     mcq: 0,
     true_false: 0,
@@ -20938,6 +21060,30 @@ JSON:`;
         },
       },
     }));
+  };
+
+  const abrirPreguntasPropias = (carpeta) => {
+    setPreguntasPropiasConfig({
+      mcq: 0,
+      true_false: 0,
+      cloze: 0,
+      short_answer: 0,
+      open_question: 0,
+      case_study: 0,
+      tipo_caso: "descriptivo",
+      experimental_caso_descriptivo: 0,
+      experimental_tipo_caso: "descriptivo",
+      imagenes_por_tipo: {},
+      reading_true_false: 0,
+      reading_true_false_lang: "ingles",
+      idioma_tipo: "",
+      idioma_lang: "ingles",
+    });
+    setPreguntasPropiasJSON("");
+    setGraficasDesdeImagen(false);
+    setMostrarInstruccionesChatGPT(false);
+    setCarpetaPractica(carpeta || "");
+    setModalPreguntasPropiasAbierto(true);
   };
 
   // 🎯 Generar instrucciones para ChatGPT
@@ -23566,6 +23712,7 @@ Si el texto pegado no tiene contenido claro, usa el tema más relacionado al niv
 
 Ahora convierte SOLO el contenido de arriba a JSON:`;
 
+    if (graficasDesdeImagen) instrucciones += `\n\n${instruccionesGraficaImagen()}`;
     return instrucciones;
   };
 
@@ -23915,6 +24062,9 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
 
       if (preguntas.length === 0) {
         throw new Error("El array de preguntas está vacío");
+      }
+      if (detectarLatexCorrompido(preguntas)) {
+        throw new Error("El LaTeX contiene barras sin escapar. En JSON cada barra invertida debe escribirse dos veces; pide a ChatGPT que corrija el JSON.");
       }
 
       // Normalizar y validar cada pregunta
@@ -24737,33 +24887,17 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
       );
       console.log("✅ Imágenes procesadas");
 
-      // 🔥 Guardar práctica en carpeta si hay carpeta válida
-      if (carpetaNombre && carpetaNombre !== "Sin carpeta") {
-        try {
-          console.log(
-            "💾 Guardando práctica personalizada en carpeta:",
-            carpetaNombre,
-          );
-          nuevaPractica = await guardarPracticaIndividualNueva(
-            nuevaPractica,
-            carpetaNombre,
-          );
-
-          // Agregar a la lista de prácticas
-          const practicas = await getDatos("practicas");
-          setPracticas([
-            nuevaPractica,
-            ...practicas.filter(
-              (item) => String(item.id) !== String(nuevaPractica.id),
-            ),
-          ]);
-        } catch (error) {
-          console.error("Error guardando práctica personalizada:", error);
-          setMensaje({
-            tipo: "error",
-            texto: `No se pudo guardar la práctica: ${error.message}`,
-          });
-        }
+      try {
+        nuevaPractica = await guardarPracticaIndividualNueva(nuevaPractica, carpetaNombre);
+        const practicas = await getDatos("practicas");
+        setPracticas([
+          nuevaPractica,
+          ...practicas.filter(
+            (item) => String(item.id) !== String(nuevaPractica.id),
+          ),
+        ]);
+      } catch (error) {
+        throw new Error(`No se pudo guardar la práctica: ${error.message}`);
       }
 
       setExamenActivo(nuevaPractica);
@@ -24774,6 +24908,7 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
       // Cerrar modales de configuración
       setModalPreguntasPropiasAbierto(false);
       setPreguntasPropiasJSON("");
+      setGraficasDesdeImagen(false);
       setMostrarInstruccionesChatGPT(false);
 
       // � Aleatorizar párrafos en reading_matching antes de abrir
@@ -24787,7 +24922,7 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
 
       setMensaje({
         tipo: "exito",
-        texto: `✅ ${preguntasNormalizadas.length} preguntas cargadas${carpetaPractica ? ` (guardadas en ${carpetaNombre})` : ""}. ¡A practicar!`,
+        texto: `✅ ${preguntasNormalizadas.length} preguntas cargadas (guardadas en ${carpetaNombre}). ¡A practicar!`,
       });
     } catch (error) {
       console.error("Error al parsear JSON:", error);
@@ -29610,7 +29745,7 @@ Generate an educational reading passage about this topic that would be suitable 
     };
   };
 
-  const buscarEnPestana = async (seccion, rutaBase, consulta, signal) => {
+  const buscarEnPestana = async (seccion, rutaBase, consulta, signal, semantica = false, soloElementos = false) => {
     const tipos = {
       generar: "examenes",
       practicas: "practicas",
@@ -29618,6 +29753,7 @@ Generate an educational reading passage about this topic that would be suitable 
       flashcards: "flashcards",
     };
     const resultados = [];
+    const candidatosSemanticos = [];
     let items = [];
     if (tipos[seccion]) {
       if (USAR_DATOS_OFFLINE) {
@@ -29630,16 +29766,25 @@ Generate an educational reading passage about this topic that would be suitable 
       if (!Array.isArray(items)) throw new Error("Los datos recibidos no son válidos.");
       for (const item of items) {
         const ruta = item.carpeta_ruta || item.carpeta || "";
-        if (estaEnCarpetaBusqueda(ruta, rutaBase) && contieneTextoBusqueda(item, consulta)) {
-          resultados.push({
+        if (estaEnCarpetaBusqueda(ruta, rutaBase)) {
+          const resultado = {
             tipo: seccion,
             titulo: item.titulo || item.nombre || item.pregunta || "Sin título",
             ruta,
             id: item.id,
             item,
-          });
+          };
+          if (contieneTextoBusqueda(item, consulta)) resultados.push(resultado);
+          else if (semantica) candidatosSemanticos.push({ resultado, contenido: item });
         }
       }
+    }
+
+    if (soloElementos) {
+      if (semantica && ES_APP_ANDROID) {
+        resultados.push(...await buscarSemanticoLocal(consulta, candidatosSemanticos, signal));
+      }
+      return resultados;
     }
 
     let archivosLocales = [];
@@ -29689,6 +29834,11 @@ Generate an educational reading passage about this topic that would be suitable 
         pendientes.push(carpeta.ruta);
         if (contieneTextoBusqueda(carpeta.nombre, consulta)) {
           resultados.push({ tipo: "carpeta", titulo: carpeta.nombre, ruta: carpeta.ruta });
+        } else if (semantica) {
+          candidatosSemanticos.push({
+            resultado: { tipo: "carpeta", titulo: carpeta.nombre, ruta: carpeta.ruta },
+            contenido: carpeta.nombre,
+          });
         }
       }
       for (const documento of documentosEncontrados) {
@@ -29702,8 +29852,16 @@ Generate an educational reading passage about this topic that would be suitable 
         }
         if (contieneTextoBusqueda([nombre, contenido], consulta)) {
           resultados.push({ tipo: "documento", titulo: nombre, ruta: documento.ruta || documento.path });
+        } else if (semantica) {
+          candidatosSemanticos.push({
+            resultado: { tipo: "documento", titulo: nombre, ruta: documento.ruta || documento.path },
+            contenido: [nombre, contenido],
+          });
         }
       }
+    }
+    if (semantica && ES_APP_ANDROID) {
+      resultados.push(...await buscarSemanticoLocal(consulta, candidatosSemanticos, signal));
     }
     return resultados;
   };
@@ -29760,10 +29918,22 @@ Generate an educational reading passage about this topic that would be suitable 
   const renderBusquedaPestana = (seccion, ruta) => (
     <BusquedaPestana
       key={`${seccion}:${ruta}`}
-      buscar={(consulta, signal) => buscarEnPestana(seccion, ruta, consulta, signal)}
+      buscar={(consulta, signal, semantica) => buscarEnPestana(seccion, ruta, consulta, signal, semantica)}
       abrir={(resultado) => abrirResultadoPestana(seccion, resultado)}
+      permitirSemantica={ES_APP_ANDROID}
     />
   );
+
+  const buscarEnTodasLasPestanas = async (consulta, signal, semantica) => {
+    const resultados = [];
+    for (const seccion of ["cursos", "generar", "practicas", "notas", "flashcards"]) {
+      const encontrados = await buscarEnPestana(
+        seccion, "", consulta, signal, semantica, seccion !== "cursos",
+      );
+      resultados.push(...encontrados.map((resultado) => ({ ...resultado, seccion })));
+    }
+    return resultados;
+  };
 
   const buscarConIA = async () => {
     if (!queryBusqueda.trim()) {
@@ -70194,30 +70364,7 @@ Devuelve SOLO este JSON:
               </div>
               <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
                 <button
-                  onClick={() => {
-                    setPreguntasPropiasConfig({
-                      mcq: 0,
-                      true_false: 0,
-                      cloze: 0,
-                      short_answer: 0,
-                      open_question: 0,
-                      case_study: 0,
-                      tipo_caso: "descriptivo",
-                      experimental_caso_descriptivo: 0,
-                      experimental_tipo_caso: "descriptivo",
-                      imagenes_por_tipo: {},
-                      reading_true_false: 0,
-                      reading_true_false_lang: "ingles",
-                      idioma_tipo: "",
-                      idioma_lang: "ingles",
-                    });
-                    setPreguntasPropiasJSON("");
-                    setMostrarInstruccionesChatGPT(false);
-                    if (rutaActual) {
-                      setCarpetaPractica(rutaActual);
-                    }
-                    setModalPreguntasPropiasAbierto(true);
-                  }}
+                  onClick={() => abrirPreguntasPropias(rutaActual)}
                   style={{
                     padding: "0.75rem 1.25rem",
                     background:
@@ -72749,6 +72896,28 @@ Devuelve SOLO este JSON:
           <div className="content-section buscador-container">
             <h1>🔍 Búsqueda Inteligente con IA</h1>
 
+            {ES_APP_ANDROID ? (
+              <>
+                <p className="subtitle">
+                  Busca en tus carpetas, archivos, exámenes, prácticas, notas y flashcards.
+                  Si descargas el modelo de búsqueda, también se buscan ideas relacionadas
+                  aunque no uses las mismas palabras.
+                </p>
+                <button type="button" className="btn-secondary" onClick={() => setSelectedMenu("configuracion")}>
+                  Configurar el modelo de búsqueda en el teléfono
+                </button>
+                <BusquedaPestana
+                  buscar={buscarEnTodasLasPestanas}
+                  abrir={async (resultado) => {
+                    setSelectedMenu(resultado.seccion);
+                    await abrirResultadoPestana(resultado.seccion, resultado);
+                  }}
+                  permitirSemantica
+                  todasLasSecciones
+                />
+              </>
+            ) : (
+              <>
             {/* Panel de inicio del buscador cuando no está corriendo */}
             {buscadorCorriendo === false && !iniciandoBuscador && (
               <div
@@ -73441,6 +73610,8 @@ Devuelve SOLO este JSON:
                   )}
               </>
             )}
+              </>
+            )}
           </div>
         )}
 
@@ -73786,6 +73957,10 @@ Devuelve SOLO este JSON:
               <p className="section-subtitle">
                 Ejercicios personalizados para reforzar tu aprendizaje
               </p>
+              <button type="button" className="btn-primary"
+                onClick={() => abrirPreguntasPropias(rutaPracticasActual)}>
+                ✨ Crear Práctica
+              </button>
             </div>
             {renderBusquedaPestana("practicas", rutaPracticasActual)}
 
@@ -74003,8 +74178,8 @@ Devuelve SOLO este JSON:
                     <div className="empty-icon">📝</div>
                     <h3>No tienes prácticas todavía</h3>
                     <p>
-                      Ve a "Mis Cursos" y genera una práctica desde cualquier
-                      documento o carpeta
+                      Crea una práctica aquí o ve a "Mis Cursos" para generarla
+                      desde un documento o carpeta.
                     </p>
                     <button
                       className="btn-primary"
@@ -76361,6 +76536,7 @@ Devuelve SOLO este JSON:
           <div className="chat-section">
             <div className="chat-header">
               <div className="chat-header-actions">
+                {(!ES_APP_ANDROID || modeloChatLocal === "pc") && <>
                 {/* Botón de diagnóstico Ollama */}
                 <button
                   className={`btn-chat-action btn-diagnostico ${diagnosticoOllama?.corriendo ? "ok" : "error"}`}
@@ -76451,6 +76627,7 @@ Devuelve SOLO este JSON:
                     </select>
                   </div>
                 )}
+                </>}
                 <button
                   className="btn-chat-action"
                   onClick={abrirModalHistorial}
@@ -76946,7 +77123,8 @@ Devuelve SOLO este JSON:
               </div>
             )}
 
-            {!configuracion?.modelo_path || !configuracion?.modelo_activo ? (
+            {(!ES_APP_ANDROID || modeloChatLocal === "pc") &&
+            (!configuracion?.modelo_path || !configuracion?.modelo_activo) ? (
               <div className="no-data">
                 {!configuracion?.modelo_path ? (
                   <>
@@ -77530,6 +77708,24 @@ Devuelve SOLO este JSON:
               Ajusta Examinator a tus preferencias
             </p>
 
+            {ES_APP_ANDROID && (
+              <>
+                <nav className="config-indice" aria-label="Secciones de configuración">
+                  <a href="#config-modelos">Modelos y recomendaciones</a>
+                  <a href="#config-sincronizacion">Cuenta y sincronización</a>
+                  <a href="#config-conexion">Conexión</a>
+                  <a href="#config-avisos">Avisos</a>
+                </nav>
+                <ModelosLocales modeloChat={modeloChatLocal} cambiarModeloChat={(modelo) => {
+                  if (modeloChatLocal !== "pc" && modeloChatLocal !== modelo) {
+                    detenerModelo(modeloChatLocal);
+                  }
+                  localStorage.setItem("examinator_modelo_chat_android", modelo);
+                  setModeloChatLocal(modelo);
+                }} />
+              </>
+            )}
+
             {!ES_APP_ANDROID && (
               <section className="config-section">
                 <h2>Cuenta de Javier</h2>
@@ -77624,10 +77820,11 @@ Devuelve SOLO este JSON:
               <section className="config-section">
                 <h2>🤖 IA de la PC</h2>
                 <p className="subtitle">
-                  Después de sincronizar con una PC autorizada, el chat y la
-                  calificación que requiere IA se envían a esa PC. La conexión
-                  local no está cifrada. Los exámenes solo de MCQ siguen
-                  calificándose en el teléfono.
+                  Puedes elegir un modelo del teléfono para el chat y la
+                  calificación. La IA de la PC permanece bloqueada mientras se
+                  completa el aislamiento por cuenta. La sincronización requiere
+                  HTTPS configurado en la PC. Las preguntas MCQ, verdadero/falso y Cloze
+                  compatibles se pueden calificar en el teléfono sin IA.
                 </p>
                 <p role="status">
                   {servidorIAPC
@@ -77661,15 +77858,11 @@ Devuelve SOLO este JSON:
                   Comprobar modelo de la PC
                 </button>
                 {estadoIAPC && <p role="status">{estadoIAPC}</p>}
-                <p className="subtitle">
-                  Los modelos descargables y los embeddings locales en Android
-                  todavía no están integrados.
-                </p>
               </section>
             )}
 
             {ES_APP_ANDROID && (
-              <section className="config-section">
+              <section className="config-section" id="config-sincronizacion">
                 <h2>🔄 Sincronización PC ↔ teléfono</h2>
                 <p className="subtitle">
                   Los datos se guardan en este teléfono. Examinator busca la PC
@@ -77684,9 +77877,10 @@ Devuelve SOLO este JSON:
                   el mismo elemento en ambos dispositivos, podrás elegir qué
                   versión conservar.
                 </p>
-                <div className="config-section" style={{ marginBottom: "1rem" }}>
+                <CertificadoSincronizacion primeraVez={!cuentaSincronizacion} />
+                <div ref={cuentaSincronizacionRef} className="config-section" style={{ marginBottom: "1rem" }}>
                   <h3>👤 Cuenta de sincronización</h3>
-                  {cuentaSincronizacion ? (
+                  {cuentaSincronizacion && cuentaToken && localStorage.getItem("examinator_cuenta_id") ? (
                     <>
                       <p>Sesión iniciada como <strong>{cuentaSincronizacion}</strong></p>
                       <button
@@ -77709,95 +77903,53 @@ Devuelve SOLO este JSON:
                     </>
                   ) : (
                     <>
-                      <input
-                        type="text"
-                        className="input-nota-titulo"
-                        placeholder="Usuario"
-                        value={cuentaUsuarioInput}
-                        onChange={(event) => setCuentaUsuarioInput(event.target.value)}
-                      />
-                      <input
-                        type="password"
-                        className="input-nota-titulo"
-                        placeholder="Contraseña"
-                        value={cuentaPasswordInput}
-                        onChange={(event) => setCuentaPasswordInput(event.target.value)}
-                        style={{ display: "block", marginTop: "0.5rem" }}
-                      />
-                      <div className="api-connection-actions" style={{ marginTop: "0.75rem" }}>
-                        <button
-                          type="button"
-                          className="btn-primary"
-                          onClick={async () => {
-                            if (sincronizacionEnCurso.current) {
-                              setMensaje({ tipo: "warning", texto: "Espera a que termine la sincronización antes de iniciar sesión." });
-                              return;
-                            }
-                            sincronizacionEnCurso.current = true;
-                            try {
-                              const baseUrl = servidorDetectado?.baseUrl || API_URL_GLOBAL;
-                              const response = await fetch(`${baseUrl}/api/accounts/login`, {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({
-                                  username: cuentaUsuarioInput,
-                                  password: cuentaPasswordInput,
-                                }),
-                              });
-                              const data = await response.json();
-                              if (!response.ok) {
-                                throw new Error(data.detail || "No se pudo iniciar sesión.");
-                              }
-                              if (!data.username || !data.token || !data.accountId) {
-                                throw new Error("Actualiza el servidor de la PC antes de iniciar sesión.");
-                              }
-                              if (data.username === "javier") {
-                                await copiarDatosLocalesACuenta(data.accountId);
-                                copiarProgresosLocalesACuenta(localStorage, data.accountId);
-                              }
-                              localStorage.setItem("examinator_cuenta_id", data.accountId);
-                              localStorage.setItem("examinator_cuenta_token", data.token);
-                              localStorage.setItem("examinator_cuentas_activadas", "1");
-                              localStorage.setItem("examinator_cuenta_usuario", data.username);
-                              window.location.reload();
-                            } catch (error) {
-                              setMensaje({ tipo: "error", texto: error.message || "No se pudo iniciar sesión." });
-                            } finally {
-                              sincronizacionEnCurso.current = false;
-                            }
-                          }}
-                        >
-                          Iniciar sesión
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          onClick={async () => {
-                            const baseUrl =
-                              servidorDetectado?.baseUrl || API_URL_GLOBAL;
-                            const response = await fetch(
-                              `${baseUrl}/api/accounts/register`,
-                              {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({
-                                  username: cuentaUsuarioInput,
-                                  password: cuentaPasswordInput,
-                                  displayName: cuentaUsuarioInput,
-                                }),
-                              },
-                            );
-                            const data = await response.json().catch(() => ({}));
-                            if (!response.ok) {
-                              setMensaje({ tipo: "error", texto: data.detail || "No se pudo crear la cuenta." });
-                              return;
-                            }
-                            setMensaje({ tipo: "success", texto: "Cuenta creada. Ahora inicia sesión." });
-                          }}
-                        >
-                          Crear cuenta
-                        </button>
-                      </div>
+                      {(servidorDetectado?.baseUrl || API_URL_GLOBAL).startsWith("http://") && <p className="subtitle">
+                        La dirección actual no usa HTTPS. Configura la conexión segura
+                        antes de iniciar sesión.
+                      </p>}
+                      {modoCuentaSincronizacion === "elegir" ? (
+                        <>
+                          <p>¿Quieres usar una cuenta existente o crear una nueva?</p>
+                          <div className="api-connection-actions">
+                            <button type="button" className="btn-primary" onClick={() => setModoCuentaSincronizacion("existente")}>Usar cuenta existente</button>
+                            <button type="button" className="btn-secondary" onClick={() => setModoCuentaSincronizacion("nueva")}>Crear cuenta nueva</button>
+                          </div>
+                        </>
+                      ) : (
+                        <form onSubmit={(event) => {
+                          event.preventDefault();
+                          void autenticarCuentaSincronizacion(modoCuentaSincronizacion === "nueva");
+                        }}>
+                          <p>{modoCuentaSincronizacion === "nueva" ? "Crear cuenta en la PC" : "Iniciar sesión con una cuenta de la PC"}</p>
+                          <input
+                            type="text"
+                            className="input-nota-titulo"
+                            placeholder="Usuario"
+                            aria-label="Usuario"
+                            autoComplete="username"
+                            value={cuentaUsuarioInput}
+                            onChange={(event) => setCuentaUsuarioInput(event.target.value)}
+                            required
+                          />
+                          <input
+                            type="password"
+                            className="input-nota-titulo"
+                            placeholder="Contraseña"
+                            aria-label="Contraseña"
+                            autoComplete={modoCuentaSincronizacion === "nueva" ? "new-password" : "current-password"}
+                            value={cuentaPasswordInput}
+                            onChange={(event) => setCuentaPasswordInput(event.target.value)}
+                            style={{ display: "block", marginTop: "0.5rem" }}
+                            required
+                          />
+                          <div className="api-connection-actions" style={{ marginTop: "0.75rem" }}>
+                            <button type="submit" className="btn-primary" disabled={autenticandoCuenta}>
+                              {modoCuentaSincronizacion === "nueva" ? "Crear cuenta e iniciar sesión" : "Iniciar sesión"}
+                            </button>
+                            <button type="button" className="btn-secondary" disabled={autenticandoCuenta} onClick={() => setModoCuentaSincronizacion("elegir")}>Volver</button>
+                          </div>
+                        </form>
+                      )}
                     </>
                   )}
                 </div>
@@ -77841,6 +77993,7 @@ Devuelve SOLO este JSON:
                         try {
                           const baseUrl =
                             servidorDetectado?.baseUrl || API_URL_GLOBAL;
+                          exigirHttpsMovil(baseUrl);
                           let serverId = servidorDetectado?.serverId || "";
                           if (!serverId) {
                             const healthResponse = await fetchConTimeoutAndroid(
@@ -78115,7 +78268,7 @@ Devuelve SOLO este JSON:
               </section>
             )}
 
-            <section className="config-section">
+            <section className="config-section" id="config-conexion">
               <h2>
                 {ES_APP_ANDROID
                   ? "🔌 Conexión con Examinator en la PC"
@@ -78139,7 +78292,7 @@ Devuelve SOLO este JSON:
                     setApiBaseUrlDraft(event.target.value);
                     setApiConnectionStatus("");
                   }}
-                  placeholder="http://192.168.1.20:8000"
+                  placeholder="https://192.168.1.20:8000"
                 />
               </label>
               <div className="api-connection-actions">
@@ -78149,6 +78302,7 @@ Devuelve SOLO este JSON:
                   onClick={async () => {
                     try {
                       const baseUrl = normalizeApiBaseUrl(apiBaseUrlDraft);
+                      if (ES_APP_ANDROID) exigirHttpsMovil(baseUrl);
                       const response = await fetchConTimeoutAndroid(
                         `${baseUrl}/api/health`,
                         { cache: "no-store" },
@@ -78173,6 +78327,7 @@ Devuelve SOLO este JSON:
                   className="btn-primary"
                   onClick={() => {
                     try {
+                      if (ES_APP_ANDROID) exigirHttpsMovil(apiBaseUrlDraft);
                       saveApiBaseUrl(apiBaseUrlDraft);
                       window.location.reload();
                     } catch (error) {
@@ -78206,7 +78361,7 @@ Devuelve SOLO este JSON:
               )}
             </section>
 
-            <section className="config-section">
+            {!ES_APP_ANDROID && <section className="config-section">
               <h2>💻 Inicio del sistema</h2>
               <p className="subtitle">
                 Abre Examinator automáticamente cuando inicies sesión en tu
@@ -78259,9 +78414,9 @@ Devuelve SOLO este JSON:
                   aria-label="Iniciar Examinator automáticamente al iniciar sesión"
                 />
               </label>
-            </section>
+            </section>}
 
-            <section className="config-section">
+            <section className="config-section" id="config-avisos">
               <h2>🔔 Avisos diarios de repaso</h2>
               <p className="subtitle">
                 {ES_APP_ANDROID
@@ -78399,18 +78554,7 @@ Devuelve SOLO este JSON:
               )}
             </section>
 
-            {ES_APP_ANDROID ? (
-              <section className="config-section">
-                <h2>🤖 IA y modelos</h2>
-                <p className="subtitle">
-                  La configuración de Ollama y los modelos locales pertenece a
-                  la computadora y no se ejecuta en Android. Puedes continuar
-                  creando y contestando exámenes, prácticas, notas y flashcards
-                  sin conexión. Para explorar los archivos de la PC, configura
-                  la conexión opcional de arriba.
-                </p>
-              </section>
-            ) : cargandoConfig ? (
+            {ES_APP_ANDROID ? null : cargandoConfig ? (
               <p className="loading">Cargando configuración...</p>
             ) : (
               <>
@@ -93902,7 +94046,10 @@ Devuelve SOLO este JSON:
                             ? esPractica
                               ? "✅ Calificar práctica"
                               : "✅ Calificar examen"
-                            : "✅ Enviar Examen"}
+                            : ES_APP_ANDROID && modeloChatLocal !== "pc" &&
+                                !todasPreguntasConCalificacionLocal(preguntasExamen)
+                              ? "✅ Calificar con IA del teléfono"
+                              : "✅ Enviar Examen"}
                       </button>
                         <button
                           onClick={() => {
@@ -93918,7 +94065,7 @@ Devuelve SOLO este JSON:
                             Object.keys(respuestasUsuario).length === 0
                           }
                         >
-                          🤖 Calificar con IA
+                          🤖 Calificar con ChatGPT (manual)
                         </button>
                       <button
                         onClick={pausarExamen}
@@ -100636,6 +100783,15 @@ Devuelve SOLO este JSON:
                       <h3 style={{ color: "#e2e8f0", marginBottom: "1rem" }}>
                         📊 Paso 1: Configura las cantidades
                       </h3>
+                      <label style={{ display: "block", marginBottom: "1rem" }}>
+                        <input type="checkbox" checked={graficasDesdeImagen}
+                          onChange={(event) => setGraficasDesdeImagen(event.target.checked)} />
+                        {" "}Incluir una gráfica de funciones a partir de una imagen
+                      </label>
+                      {graficasDesdeImagen && <p className="config-hint">
+                        Adjunta la imagen al chat junto con las instrucciones. La vista admite una función explícita,
+                        puntos y asíntotas manuales; revisa la gráfica antes de practicar.
+                      </p>}
 
                       <div
                         style={{
@@ -106229,6 +106385,7 @@ Devuelve SOLO este JSON:
                           resize: "vertical",
                         }}
                       />
+                      {graficasDesdeImagen && <VistaGraficasPractica json={preguntasPropiasJSON} />}
                     </div>
 
                     <button

@@ -71,6 +71,8 @@ examinator-web/.vite/
 .env.development.local
 .env.test.local
 .env.production.local
+autoridad-privada.pem
+servidor-privado.pem
 
 # Logs de npm/yarn
 npm-debug.log*

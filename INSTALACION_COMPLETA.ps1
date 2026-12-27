@@ -100,6 +100,8 @@ $paquetes = @(
     "flask",
     "flask-cors",
     "waitress",
+    "zeroconf",
+    "cryptography>=42.0.0",
     "requests",
     "PyPDF2",
     "python-docx",
@@ -113,6 +115,12 @@ foreach ($paquete in $paquetes) {
 }
 
 Write-Host "✓ Dependencias Python instaladas" -ForegroundColor Green
+
+try {
+    & (Join-Path $PSScriptRoot "configurar_https_windows.ps1") -GuiaAndroid
+} catch {
+    Write-Warning "HTTPS quedó pendiente: $($_.Exception.Message). Ejecuta iniciar_servidor_android.bat para configurarlo."
+}
 
 # ----------------------------------------------------------------------------
 # 7. INSTALAR DEPENDENCIAS NODE.JS

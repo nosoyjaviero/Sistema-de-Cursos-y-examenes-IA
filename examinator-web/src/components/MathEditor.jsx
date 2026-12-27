@@ -9,6 +9,7 @@ import { BlockMath } from "react-katex";
 import "katex/dist/katex.min.css";
 import {
   normalizarSaltosLineaLatex,
+  renderMixedContent,
 } from "../utils/renderMixedContent";
 
 // Importar MathLive directamente
@@ -302,6 +303,9 @@ const MathEditor = forwardRef(
     // Renderizar vista previa con KaTeX - maneja documentos LaTeX completos
     const renderPreview = () => {
       if (!value || !mostrarPreview) return null;
+      if (value.includes("\\begin{tikzpicture}")) {
+        return <div className="latex-preview">{renderMixedContent(value)}</div>;
+      }
 
       // 🔥 Función para parsear y renderizar documento LaTeX mixto
       const renderContenidoMixto = (texto) => {

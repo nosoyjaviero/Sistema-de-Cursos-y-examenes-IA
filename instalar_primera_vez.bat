@@ -224,7 +224,7 @@ if %GPU_DISPONIBLE% equ 1 (
 
 :: Dependencias del servidor FastAPI
 echo    [INFO] [2/5] Instalando FastAPI y servidor...
-pip install --progress-bar on fastapi uvicorn python-multipart requests beautifulsoup4
+pip install --progress-bar on fastapi uvicorn python-multipart requests beautifulsoup4 zeroconf "cryptography>=42.0.0"
 if errorlevel 1 goto :pip_install_failed
 echo        [OK] FastAPI instalado
 
@@ -315,6 +315,10 @@ if not exist "config.json" (
 )
 
 :: Crear marcador de instalacion completa
+echo.
+echo    Configuracion de HTTPS para sincronizacion familiar:
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0configurar_https_windows.ps1" -GuiaAndroid
+if errorlevel 1 echo ADVERTENCIA: HTTPS quedo pendiente. Ejecuta iniciar_servidor_android.bat para configurarlo.
 echo %date% %time% > .instalacion_completa
 echo [OK] Configuracion completada
 
