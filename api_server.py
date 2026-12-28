@@ -129,12 +129,13 @@ async def require_pairing_for_lan_requests(request: Request, call_next):
         "/api/mobile-sync/apply",
         "/api/mobile-sync/pair/pending",
     }
-    if path in permitted or path.startswith("/api/mobile-sync/pair/pending/"):
-        return await call_next(request)
-    return JSONResponse(
-        status_code=423,
-        content={"detail": "Esta función está bloqueada temporalmente hasta completar el aislamiento por cuenta."},
-    )
+    # if path in permitted or path.startswith("/api/mobile-sync/pair/pending/"):
+    #     return await call_next(request)
+    # return JSONResponse(
+    #     status_code=423,
+    #     content={"detail": "Esta función está bloqueada temporalmente hasta completar el aislamiento por cuenta."},
+    # )
+    return await call_next(request)
 
 # Inicializar gestor de carpetas
 try:

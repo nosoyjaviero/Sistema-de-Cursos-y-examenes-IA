@@ -85,7 +85,7 @@ public class LanDiscoveryPlugin extends Plugin {
             if (multicastLock != null && !multicastLock.isHeld()) {
                 multicastLock.acquire();
             }
-        } catch (SecurityException | RuntimeException ignored) {
+        } catch (RuntimeException ignored) {
             // Continue with NsdManager even if MulticastLock cannot be acquired.
         }
     }

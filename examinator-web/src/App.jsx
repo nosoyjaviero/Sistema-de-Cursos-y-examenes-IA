@@ -946,7 +946,7 @@ function App() {
     const cargarSolicitudes = async () => {
       try {
         const response = await fetch(
-          "http://127.0.0.1:8000/api/mobile-sync/pair/pending",
+          "https://127.0.0.1:8000/api/mobile-sync/pair/pending",
           { cache: "no-store" },
         );
         if (!response.ok) {
@@ -31348,7 +31348,7 @@ Generate an educational reading passage about this topic that would be suitable 
                     setSolicitudEmparejamientoActiva(solicitud.id);
                     try {
                       const response = await fetch(
-                        `http://127.0.0.1:8000/api/mobile-sync/pair/pending/${encodeURIComponent(solicitud.id)}/approve`,
+                        `https://127.0.0.1:8000/api/mobile-sync/pair/pending/${encodeURIComponent(solicitud.id)}/approve`,
                         { method: "POST" },
                       );
                       if (!response.ok) {
@@ -31384,7 +31384,7 @@ Generate an educational reading passage about this topic that would be suitable 
                     setSolicitudEmparejamientoActiva(solicitud.id);
                     try {
                       const response = await fetch(
-                        `http://127.0.0.1:8000/api/mobile-sync/pair/pending/${encodeURIComponent(solicitud.id)}/reject`,
+                        `https://127.0.0.1:8000/api/mobile-sync/pair/pending/${encodeURIComponent(solicitud.id)}/reject`,
                         { method: "POST" },
                       );
                       if (!response.ok) {
@@ -77749,7 +77749,7 @@ Devuelve SOLO este JSON:
                     onClick={async () => {
                       setCopiandoJavier(true);
                       try {
-                        const response = await fetch("http://127.0.0.1:8000/api/accounts/register", {
+                        const response = await fetch("https://127.0.0.1:8000/api/accounts/register", {
                           method: "POST",
                           headers: { "Content-Type": "application/json" },
                           body: JSON.stringify({ username: "javier", password: claveJavierPC, displayName: "Javier" }),
@@ -77774,7 +77774,7 @@ Devuelve SOLO este JSON:
                       setCopiandoJavier(true);
                       let token = "";
                       try {
-                        const login = await fetch("http://127.0.0.1:8000/api/accounts/login", {
+                        const login = await fetch("https://127.0.0.1:8000/api/accounts/login", {
                           method: "POST",
                           headers: { "Content-Type": "application/json" },
                           body: JSON.stringify({ username: "javier", password: claveJavierPC }),
@@ -77783,7 +77783,7 @@ Devuelve SOLO este JSON:
                         if (!login.ok) throw new Error(session.detail || "No se pudo iniciar sesión.");
                         token = session.token;
                         if (!token) throw new Error("El servidor no devolvió una sesión válida.");
-                        const response = await fetch("http://127.0.0.1:8000/api/accounts/copy-javier-data", {
+                        const response = await fetch("https://127.0.0.1:8000/api/accounts/copy-javier-data", {
                           method: "POST",
                           headers: { Authorization: `Bearer ${token}` },
                         });
@@ -77795,7 +77795,7 @@ Devuelve SOLO este JSON:
                       } finally {
                         if (token) {
                           try {
-                            const logout = await fetch("http://127.0.0.1:8000/api/accounts/logout", {
+                            const logout = await fetch("https://127.0.0.1:8000/api/accounts/logout", {
                               method: "POST",
                               headers: { Authorization: `Bearer ${token}` },
                             });
@@ -78343,7 +78343,7 @@ Devuelve SOLO este JSON:
                     className="btn-secondary"
                     onClick={() => {
                       try {
-                        saveApiBaseUrl("http://localhost:8000");
+                        saveApiBaseUrl("https://localhost:8000");
                         window.location.reload();
                       } catch (error) {
                         setApiConnectionStatus(error.message);
