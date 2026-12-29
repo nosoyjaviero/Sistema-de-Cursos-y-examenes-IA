@@ -80,8 +80,14 @@ def safe_relative_path(value):
 
 
 def is_internal_path(value):
-    parts = PurePosixPath(str(value).replace("\\", "/")).parts
-    return any(part.lower() in SYNC_INTERNAL_DIRECTORIES for part in parts)
+    parts = [
+        part.lower()
+        for part in PurePosixPath(str(value).replace("\\", "/")).parts
+        if part not in ("/", "")
+    ]
+    if parts and parts[0] == "usuarios":
+        return True
+    return any(part in SYNC_INTERNAL_DIRECTORIES for part in parts)
 
 
 def is_sync_category_file(value):

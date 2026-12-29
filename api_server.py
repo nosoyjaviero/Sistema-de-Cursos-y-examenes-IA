@@ -114,7 +114,8 @@ async def require_pairing_for_lan_requests(request: Request, call_next):
         if authorization.lower().startswith("bearer ")
         else ""
     )
-    if not token or not _account_store().username_from_token(token):
+    username = _account_store().username_from_token(token) if token else None
+    if not username:
         return JSONResponse(
             status_code=401,
             content={"detail": "Inicia sesión con una cuenta para acceder a los datos."},
@@ -129,13 +130,22 @@ async def require_pairing_for_lan_requests(request: Request, call_next):
         "/api/mobile-sync/apply",
         "/api/mobile-sync/pair/pending",
     }
-    # if path in permitted or path.startswith("/api/mobile-sync/pair/pending/"):
-    #     return await call_next(request)
-    # return JSONResponse(
-    #     status_code=423,
-    #     content={"detail": "Esta función está bloqueada temporalmente hasta completar el aislamiento por cuenta."},
-    # )
-    return await call_next(request)
+    user_root = None
+    if path not in permitted and not path.startswith("/api/mobile-sync/pair/pending/"):
+        try:
+            user_root = _account_workspace().root(username)
+        except (ValueError, OSError) as error:
+            return JSONResponse(
+                status_code=409,
+                content={"detail": str(error)},
+            )
+    user_token = _USUARIO_ACTIVO.set(username)
+    root_token = _EXTRACCIONES_USUARIO.set(user_root)
+    try:
+        return await call_next(request)
+    finally:
+        _EXTRACCIONES_USUARIO.reset(root_token)
+        _USUARIO_ACTIVO.reset(user_token)
 
 # Inicializar gestor de carpetas
 try:
@@ -161,9 +171,9 @@ app.add_middleware(
 
 # 🖼️ Montar archivos estáticos de extracciones para servir imágenes
 # Esto permite acceder a imágenes directamente con URLs como /extracciones/carpeta/imagen.png
-if Path("extracciones").exists():
-    app.mount("/extracciones", StaticFiles(directory="extracciones"), name="extracciones")
-    print("✅ Carpeta extracciones montada para servir archivos estáticos")
+@app.get("/extracciones/{ruta:path}")
+async def servir_extraccion_usuario(ruta: str):
+    return await obtener_imagen(ruta)
 
 # Estado global
 config_path = Path("config.json")
@@ -1377,9 +1387,9 @@ async def guardar_nota_txt(datos: dict):
         
         # Construir ruta completa
         if carpeta:
-            ruta_completa = cursos_db.base_path / carpeta / nombre_archivo
+            ruta_completa = _cursos_db_usuario().base_path / carpeta / nombre_archivo
         else:
-            ruta_completa = cursos_db.base_path / nombre_archivo
+            ruta_completa = _cursos_db_usuario().base_path / nombre_archivo
         
         # Crear carpeta si no existe
         ruta_completa.parent.mkdir(parents=True, exist_ok=True)
@@ -1402,9 +1412,9 @@ async def subir_imagen_nota(file: UploadFile = File(...), carpeta: str = Form(""
         
         # Crear carpeta de imágenes dentro de la carpeta de la nota
         if carpeta:
-            carpeta_imagenes = cursos_db.base_path / carpeta / "imagenes"
+            carpeta_imagenes = _cursos_db_usuario().base_path / carpeta / "imagenes"
         else:
-            carpeta_imagenes = cursos_db.base_path / "imagenes"
+            carpeta_imagenes = _cursos_db_usuario().base_path / "imagenes"
         
         carpeta_imagenes.mkdir(parents=True, exist_ok=True)
         
@@ -1419,7 +1429,7 @@ async def subir_imagen_nota(file: UploadFile = File(...), carpeta: str = Form(""
             f.write(contenido)
         
         # Retornar ruta relativa para usar en el frontend
-        ruta_relativa = str(ruta_imagen.relative_to(cursos_db.base_path))
+        ruta_relativa = str(ruta_imagen.relative_to(_cursos_db_usuario().base_path))
         
         print(f"✅ Imagen guardada: {ruta_imagen}")
         
@@ -1436,15 +1446,31 @@ async def subir_imagen_nota(file: UploadFile = File(...), carpeta: str = Form(""
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _resolver_imagen_usuario(ruta: str) -> Path:
+    base = _extracciones_usuario().resolve()
+    limpia = (ruta or "").replace("\\", "/")
+    if not limpia or limpia.startswith("/") or "\x00" in limpia:
+        raise HTTPException(status_code=400, detail="Ruta de imagen no valida.")
+    partes = [part for part in limpia.split("/") if part]
+    if not partes or any(part in (".", "..") or ":" in part for part in partes):
+        raise HTTPException(status_code=400, detail="Ruta de imagen no valida.")
+    candidata = (base / Path(*partes)).resolve()
+    if candidata == base or not candidata.is_relative_to(base):
+        raise HTTPException(status_code=400, detail="Ruta de imagen fuera de la cuenta.")
+    if any(part.startswith(".examinator-") for part in partes) or candidata.name.startswith(".examinator-"):
+        raise HTTPException(status_code=404, detail="Imagen no encontrada")
+    return candidata
+
+
 @app.get("/api/imagen/{ruta:path}")
 async def obtener_imagen(ruta: str):
     """Sirve una imagen guardada"""
     try:
         from fastapi.responses import FileResponse
         
-        ruta_imagen = cursos_db.base_path / ruta
+        ruta_imagen = _resolver_imagen_usuario(ruta)
         
-        if not ruta_imagen.exists():
+        if not ruta_imagen.is_file():
             raise HTTPException(status_code=404, detail="Imagen no encontrada")
         
         # Determinar tipo MIME
@@ -1455,11 +1481,22 @@ async def obtener_imagen(ruta: str):
             '.jpeg': 'image/jpeg',
             '.gif': 'image/gif',
             '.webp': 'image/webp',
-            '.svg': 'image/svg+xml'
+            '.svg': 'image/svg+xml',
+            '.bmp': 'image/bmp',
+            '.ico': 'image/x-icon',
+            '.heic': 'image/heic',
+            '.avif': 'image/avif',
+            '.tif': 'image/tiff',
+            '.tiff': 'image/tiff',
         }
-        mime = mimes.get(extension, 'application/octet-stream')
+        mime = mimes.get(extension)
+        if not mime:
+            raise HTTPException(status_code=404, detail="Archivo no es una imagen valida.")
         
-        return FileResponse(ruta_imagen, media_type=mime)
+        headers = {"X-Content-Type-Options": "nosniff"}
+        if extension == '.svg':
+            headers["Content-Security-Policy"] = "sandbox"
+        return FileResponse(ruta_imagen, media_type=mime, headers=headers)
     except HTTPException:
         raise
     except Exception as e:
@@ -1471,17 +1508,21 @@ async def obtener_imagen(ruta: str):
 async def eliminar_imagen(ruta: str):
     """Elimina una imagen del servidor"""
     try:
-        ruta_imagen = cursos_db.base_path / ruta
+        ruta_imagen = _resolver_imagen_usuario(ruta)
         
         if not ruta_imagen.exists():
             # Si no existe, igual retornamos éxito (ya fue eliminada)
             return {"success": True, "mensaje": "Imagen ya eliminada o no encontrada"}
         
         # Eliminar el archivo
+        if not ruta_imagen.is_file():
+            raise HTTPException(status_code=400, detail="La ruta no es un archivo valido.")
         ruta_imagen.unlink()
         print(f"🗑️ Imagen eliminada: {ruta_imagen}")
         
         return {"success": True, "mensaje": "Imagen eliminada correctamente"}
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"❌ Error eliminando imagen: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1501,7 +1542,7 @@ async def guardar_contexto_ejercicio(datos: dict):
         nombre_archivo = nombre_archivo.replace('/', '_').replace('\\', '_')
         
         # Construir ruta completa
-        ruta_completa = cursos_db.base_path / carpeta / nombre_archivo
+        ruta_completa = _cursos_db_usuario().base_path / carpeta / nombre_archivo
         
         # Crear carpeta si no existe
         ruta_completa.parent.mkdir(parents=True, exist_ok=True)
@@ -1523,7 +1564,7 @@ async def guardar_contexto_ejercicio(datos: dict):
         return {
             "success": True,
             "message": f"Contexto guardado exitosamente",
-            "ruta": str(ruta_completa.relative_to(cursos_db.base_path)),
+            "ruta": str(ruta_completa.relative_to(_cursos_db_usuario().base_path)),
             "archivo": nombre_archivo
         }
     except Exception as e:
@@ -1746,10 +1787,10 @@ async def extraer_pdf(file: UploadFile = File(...), carpeta: str = Form("")):
         
         # Determinar carpeta de destino
         if carpeta:
-            carpeta_destino = Path("extracciones") / carpeta
+            carpeta_destino = _extracciones_usuario() / carpeta
         else:
             # Si no se especifica carpeta, usar la raíz de extracciones
-            carpeta_destino = Path("extracciones")
+            carpeta_destino = _extracciones_usuario()
         
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         
@@ -1769,7 +1810,7 @@ async def extraer_pdf(file: UploadFile = File(...), carpeta: str = Form("")):
         return {
             "success": True,
             "mensaje": "Archivo procesado exitosamente",
-            "archivo": str(archivo_salida.relative_to(Path("extracciones"))),
+            "archivo": str(archivo_salida.relative_to(_extracciones_usuario())),
             "ruta_completa": str(archivo_salida),
             "caracteres": len(texto),
             "palabras": len(texto.split()),
@@ -1790,7 +1831,7 @@ async def extraer_pdf(file: UploadFile = File(...), carpeta: str = Form("")):
 @app.get("/api/documentos")
 async def listar_documentos():
     """Lista todos los documentos extraídos"""
-    extracciones_dir = Path("extracciones")
+    extracciones_dir = _extracciones_usuario()
     if not extracciones_dir.exists():
         return {"documentos": []}
     
@@ -1819,10 +1860,10 @@ async def obtener_archivos_recientes(limite: int = 30):
         
         # 1. Obtener archivos de cursos recursivamente
         def obtener_archivos_recursivo(ruta_relativa: str = ""):
-            datos = cursos_db.listar_documentos(ruta_relativa)
+            datos = _cursos_db_usuario().listar_documentos(ruta_relativa)
             
             for doc in datos:
-                ruta_completa = cursos_db.base_path / doc['ruta']
+                ruta_completa = _cursos_db_usuario().base_path / doc['ruta']
                 if ruta_completa.exists() and ruta_completa.is_file():
                     stat = ruta_completa.stat()
                     archivos.append({
@@ -1836,7 +1877,7 @@ async def obtener_archivos_recientes(limite: int = 30):
                     })
             
             # Buscar en subcarpetas
-            carpetas = cursos_db.listar_carpetas(ruta_relativa)
+            carpetas = _cursos_db_usuario().listar_carpetas(ruta_relativa)
             for carpeta in carpetas:
                 obtener_archivos_recursivo(carpeta['ruta'])
         
@@ -1844,7 +1885,9 @@ async def obtener_archivos_recientes(limite: int = 30):
         obtener_archivos_recursivo()
         
         # 2. Obtener notas desde extracciones/*/notas.json
-        extracciones_base = EXTRACCIONES_PATH
+        # extracciones_base = EXTRACCIONES_PATH
+        extracciones_base = _extracciones_usuario()
+
         if extracciones_base.exists():
             for carpeta in extracciones_base.iterdir():
                 if carpeta.is_dir():
@@ -1895,7 +1938,8 @@ async def obtener_archivos_recientes(limite: int = 30):
                 })
         
         # 4. Obtener prácticas desde extracciones/*/resultados_practicas/*.json
-        extracciones_base = EXTRACCIONES_PATH
+        # extracciones_base = EXTRACCIONES_PATH
+        extracciones_base = _extracciones_usuario()
         if extracciones_base.exists():
             practicas_encontradas = 0
             for carpeta in extracciones_base.iterdir():
@@ -1952,9 +1996,10 @@ async def listar_documentos_carpeta(carpeta: str = "", recursivo: bool = False):
         
         # Base path
         if carpeta:
-            carpeta_base = EXTRACCIONES_PATH / carpeta
+            # carpeta_base = EXTRACCIONES_PATH / carpeta
+            carpeta_base = _extracciones_usuario() / carpeta
         else:
-            carpeta_base = EXTRACCIONES_PATH
+            carpeta_base = _extracciones_usuario()
         
         if not carpeta_base.exists():
             return {"documentos": []}
@@ -1971,7 +2016,7 @@ async def listar_documentos_carpeta(carpeta: str = "", recursivo: bool = False):
                 
                 try:
                     stat = archivo.stat()
-                    nombre_relativo = str(archivo.relative_to(EXTRACCIONES_PATH))
+                    nombre_relativo = str(archivo.relative_to(_extracciones_usuario()))
                     
                     docs_encontrados.append({
                         'nombre': archivo.name,
@@ -2020,7 +2065,9 @@ async def explorar_archivos_por_tipo(tipo: str, ruta: str = ""):
         
         # Para notas y flashcards, leer desde extracciones/*/
         if tipo in ['notas', 'flashcards']:
-            extracciones_base = EXTRACCIONES_PATH
+
+            # extracciones_base = EXTRACCIONES_PATH
+            extracciones_base = _extracciones_usuario()
             
             if not extracciones_base.exists():
                 return {
@@ -2211,7 +2258,7 @@ async def explorar_archivos_por_tipo(tipo: str, ruta: str = ""):
         
         # Para prácticas, buscar en extracciones/*/practicas.json
         if tipo == 'practicas':
-            extracciones_base = EXTRACCIONES_PATH
+            extracciones_base = _extracciones_usuario()
             carpetas_practicas = []
             
             if extracciones_base.exists():
@@ -2312,12 +2359,12 @@ async def explorar_archivos_por_tipo(tipo: str, ruta: str = ""):
             extensiones_permitidas = ['.pdf', '.html', '.txt', '.md']
             
             # Obtener contenido de la carpeta
-            datos_carpetas = cursos_db.listar_carpetas(ruta)
-            datos_docs = cursos_db.listar_documentos(ruta)
+            datos_carpetas = _cursos_db_usuario().listar_carpetas(ruta)
+            datos_docs = _cursos_db_usuario().listar_documentos(ruta)
             
             # Filtrar archivos por extensión
             for doc in datos_docs:
-                ruta_completa = cursos_db.base_path / doc['ruta']
+                ruta_completa = _cursos_db_usuario().base_path / doc['ruta']
                 if ruta_completa.suffix in extensiones_permitidas:
                     stat = ruta_completa.stat()
                     archivos.append({
@@ -2378,7 +2425,7 @@ async def leer_contenido_archivo(data: dict):
             tipo = partes[2]  # 'notas', 'flashcards' o 'practicas'
             idx = int(partes[3])  # índice del item
             
-            archivo_json = EXTRACCIONES_PATH / carpeta_nombre / f"{tipo}.json"
+            archivo_json = _extracciones_usuario() / carpeta_nombre / f"{tipo}.json"
             if archivo_json.exists():
                 with open(archivo_json, "r", encoding="utf-8") as f:
                     datos = json.load(f)
@@ -2614,7 +2661,16 @@ async def leer_contenido_archivo(data: dict):
             raise HTTPException(status_code=404, detail="Práctica no encontrada")
         
         # Ruta normal del sistema de archivos
-        ruta_completa = cursos_db.base_path / ruta
+        if "\x00" in str(ruta or ""):
+            raise HTTPException(status_code=400, detail="Ruta de archivo no valida.")
+        try:
+            rel_ruta, ruta_completa = _mobile_sync_path(ruta)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        if not rel_ruta or ruta_completa == _extracciones_usuario().resolve():
+            raise HTTPException(status_code=400, detail="Ruta de archivo no valida.")
+        if any(part.startswith(".examinator-") for part in rel_ruta.split("/")) or ruta_completa.name.startswith(".examinator-"):
+            raise HTTPException(status_code=404, detail="Archivo no encontrado")
         
         if not ruta_completa.exists():
             raise HTTPException(status_code=404, detail="Archivo no encontrado")
@@ -2656,8 +2712,8 @@ async def leer_contenido_archivo(data: dict):
 async def listar_carpetas(ruta: str = ""):
     """Lista todas las carpetas en una ruta específica"""
     try:
-        carpetas = cursos_db.listar_carpetas(ruta)
-        documentos = cursos_db.listar_documentos(ruta)
+        carpetas = _cursos_db_usuario().listar_carpetas(ruta)
+        documentos = _cursos_db_usuario().listar_documentos(ruta)
         return {
             "ruta_actual": ruta,
             "carpetas": carpetas,
@@ -2688,7 +2744,7 @@ async def crear_carpeta(datos: dict):
         raise HTTPException(status_code=400, detail="El nombre de la carpeta es requerido")
     
     try:
-        resultado = cursos_db.crear_carpeta(ruta_padre, nombre)
+        resultado = _cursos_db_usuario().crear_carpeta(ruta_padre, nombre)
         return {"success": True, **resultado}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -2700,7 +2756,7 @@ async def crear_carpeta(datos: dict):
 async def eliminar_carpeta(ruta: str, forzar: bool = False):
     """Elimina una carpeta (forzar=true elimina con contenido)"""
     try:
-        if cursos_db.eliminar_carpeta(ruta, forzar=forzar):
+        if _cursos_db_usuario().eliminar_carpeta(ruta, forzar=forzar):
             return {"success": True, "mensaje": "Carpeta eliminada"}
         raise HTTPException(status_code=404, detail="Carpeta no encontrada")
     except ValueError as e:
@@ -2723,7 +2779,7 @@ async def renombrar_carpeta(data: dict):
     
     try:
         # Usar el método de base de datos para renombrar
-        resultado = cursos_db.renombrar_carpeta(ruta_actual, nuevo_nombre)
+        resultado = _cursos_db_usuario().renombrar_carpeta(ruta_actual, nuevo_nombre)
         return {"success": True, **resultado}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -2741,7 +2797,7 @@ async def mover_carpeta(datos: dict):
         raise HTTPException(status_code=400, detail="La ruta de origen es requerida")
     
     try:
-        resultado = cursos_db.mover_carpeta(ruta_origen, ruta_destino)
+        resultado = _cursos_db_usuario().mover_carpeta(ruta_origen, ruta_destino)
         return {"success": True, **resultado}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -2753,7 +2809,7 @@ async def mover_carpeta(datos: dict):
 async def eliminar_documento(ruta: str):
     """Elimina un documento"""
     try:
-        if cursos_db.eliminar_documento(ruta):
+        if _cursos_db_usuario().eliminar_documento(ruta):
             return {"success": True, "mensaje": "Documento eliminado"}
         raise HTTPException(status_code=404, detail="Documento no encontrado")
     except Exception as e:
@@ -2777,7 +2833,7 @@ async def renombrar_documento(data: dict):
         raise HTTPException(status_code=400, detail="El nuevo nombre no puede estar vacío")
     
     try:
-        resultado = cursos_db.renombrar_documento(ruta_actual, nuevo_nombre)
+        resultado = _cursos_db_usuario().renombrar_documento(ruta_actual, nuevo_nombre)
         print(f"   ✅ Resultado: {resultado}")
         return {"success": True, **resultado}
     except ValueError as e:
@@ -2791,7 +2847,7 @@ async def renombrar_documento(data: dict):
 async def obtener_arbol():
     """Obtiene el árbol completo de carpetas"""
     try:
-        return cursos_db.obtener_arbol()
+        return _cursos_db_usuario().obtener_arbol()
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -2801,8 +2857,8 @@ async def obtener_info_carpeta(ruta: str = ""):
     """Obtiene información detallada de una carpeta específica"""
     try:
         # listar_carpetas retorna una lista de dicts, listar_documentos otra lista
-        subcarpetas = cursos_db.listar_carpetas(ruta)
-        documentos = cursos_db.listar_documentos(ruta)
+        subcarpetas = _cursos_db_usuario().listar_carpetas(ruta)
+        documentos = _cursos_db_usuario().listar_documentos(ruta)
         
         return {
             "num_documentos": len(documentos),
@@ -2823,7 +2879,7 @@ async def obtener_archivos_recursivos(ruta: str = ""):
         print(f"{'='*70}")
         print(f"📁 Ruta: {ruta}")
         
-        archivos = cursos_db.listar_documentos_recursivo(ruta)
+        archivos = _cursos_db_usuario().listar_documentos_recursivo(ruta)
         print(f"📚 Archivos encontrados: {len(archivos)}")
         
         return {
@@ -2872,7 +2928,7 @@ async def generar_examen_bloque(datos: dict):
                 else:
                     ruta_archivo = archivo_obj
                 
-                resultado = cursos_db.obtener_contenido_documento(ruta_archivo)
+                resultado = _cursos_db_usuario().obtener_contenido_documento(ruta_archivo)
                 if resultado and 'contenido' in resultado:
                     contenido_texto = resultado['contenido']
                     nombre_archivo = Path(ruta_archivo).stem
@@ -3047,7 +3103,7 @@ async def generar_examen_bloque(datos: dict):
 async def obtener_arbol(ruta: str = "", profundidad: int = 3):
     """Obtiene el árbol completo de carpetas y documentos"""
     try:
-        arbol = cursos_db.obtener_arbol(ruta, max_depth=profundidad)
+        arbol = _cursos_db_usuario().obtener_arbol(ruta, max_depth=profundidad)
         return arbol
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -3060,7 +3116,7 @@ async def buscar_documentos(q: str):
         raise HTTPException(status_code=400, detail="La búsqueda debe tener al menos 2 caracteres")
     
     try:
-        resultados = cursos_db.buscar_documentos(q)
+        resultados = _cursos_db_usuario().buscar_documentos(q)
         return {"query": q, "resultados": resultados, "total": len(resultados)}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -3310,7 +3366,7 @@ async def obtener_contenido_documento(ruta: str):
         nombre_archivo = Path(ruta).name
         print(f"📄 Cargando: {nombre_archivo}")
         
-        contenido = cursos_db.obtener_contenido_documento(ruta)
+        contenido = _cursos_db_usuario().obtener_contenido_documento(ruta)
         return contenido
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -3341,7 +3397,7 @@ async def actualizar_contenido_documento(data: dict):
         raise HTTPException(status_code=400, detail="La ruta no puede estar vacía")
     
     try:
-        resultado = cursos_db.actualizar_contenido_documento(ruta, contenido)
+        resultado = _cursos_db_usuario().actualizar_contenido_documento(ruta, contenido)
         return {"success": True, **resultado}
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
@@ -3687,7 +3743,7 @@ async def generar_practica(datos: dict):
                 
                 # Si la ruta no es absoluta, intentar desde extracciones/
                 if not ruta_path.exists():
-                    ruta_alternativa = EXTRACCIONES_PATH / ruta_doc
+                    ruta_alternativa = _extracciones_usuario() / ruta_doc
                     if ruta_alternativa.exists():
                         ruta_path = ruta_alternativa
                 
@@ -3713,7 +3769,7 @@ async def generar_practica(datos: dict):
     elif tipo_fuente == "carpeta" and ruta:
         print(f"⚠️ No se recibieron documentos pero es tipo carpeta. Buscando archivos en: {ruta}")
         try:
-            carpeta_path = EXTRACCIONES_PATH / ruta
+            carpeta_path = _extracciones_usuario() / ruta
             print(f"   📂 Carpeta completa: {carpeta_path}")
             
             if carpeta_path.exists() and carpeta_path.is_dir():
@@ -3757,7 +3813,7 @@ async def generar_practica(datos: dict):
             
             # Si la ruta no existe, intentar desde extracciones/
             if not ruta_path.exists():
-                ruta_alternativa = Path("extracciones") / ruta
+                ruta_alternativa = _extracciones_usuario() / ruta
                 print(f"   Intentando ruta alternativa: {ruta_alternativa}")
                 print(f"   Existe alternativa? {ruta_alternativa.exists()}")
                 if ruta_alternativa.exists():
@@ -4573,7 +4629,7 @@ async def evaluar_examen(datos: dict):
             archivo_existente = None
             if es_practica and carpeta_path:
                 carpeta_limpia = carpeta_path.replace('/', '\\')
-                carpeta_destino = EXTRACCIONES_PATH / carpeta_limpia
+                carpeta_destino = _extracciones_usuario() / carpeta_limpia
                 # Buscar archivos de práctica (pausados o normales)
                 archivos_practica = list(carpeta_destino.glob("practica_*.json"))
                 if archivos_practica:
@@ -4590,7 +4646,7 @@ async def evaluar_examen(datos: dict):
                         # Sin carpeta: usar carpeta por defecto en extracciones
                         carpeta_path = "Examenes_Generales"
                         carpeta_nombre = "Exámenes Generales"
-                        carpeta_destino = EXTRACCIONES_PATH / carpeta_path
+                        carpeta_destino = _extracciones_usuario() / carpeta_path
                         print(f"💾 Guardando en carpeta por defecto: {carpeta_destino}")
                     else:
                         # 🔥 GUARDAR EN LA MISMA CARPETA DE EXTRACCIONES (NUNCA en Practicas/)
@@ -4601,7 +4657,7 @@ async def evaluar_examen(datos: dict):
                         carpeta_nombre = carpeta_path.split('/')[-1] if '/' in carpeta_path else carpeta_path.split('\\')[-1]
                         
                         # 🔥 GUARDAR DIRECTAMENTE EN extracciones/{carpeta}/ (NO en Practicas/)
-                        carpeta_destino = EXTRACCIONES_PATH / carpeta_path
+                        carpeta_destino = _extracciones_usuario() / carpeta_path
                         print(f"🔥 CARPETA DESTINO FINAL = {carpeta_destino}")
                     
                     # Crear estructura de carpetas
@@ -5364,9 +5420,9 @@ async def pausar_examen(datos: dict):
                 raise HTTPException(status_code=400, detail="Nombre de archivo de práctica no válido.")
             candidatos = [carpeta_destino / nombre_archivo]
             if es_practica and carpeta_destino.resolve().is_relative_to(
-                EXTRACCIONES_PATH.resolve()
+                _extracciones_usuario().resolve()
             ):
-                candidatos.extend(EXTRACCIONES_PATH.rglob(nombre_archivo))
+                candidatos.extend(_extracciones_usuario().rglob(nombre_archivo))
             for archivo_existente in dict.fromkeys(candidatos):
                 if not archivo_existente.is_file():
                     continue
@@ -5545,7 +5601,7 @@ async def eliminar_examen(ruta: str, archivo: str):
         ubicaciones_busqueda = []
         
         # 🔥 BUSCAR EN TODAS LAS UBICACIONES POSIBLES (eliminar duplicados)
-        base_examenes = EXTRACCIONES_PATH
+        base_examenes = _extracciones_usuario()
         
         # 1. extracciones/{ruta}/archivo
         ubicaciones_busqueda.append(base_examenes / ruta / archivo)
@@ -5595,7 +5651,7 @@ async def listar_carpetas_examenes(ruta: str = ""):
         print(f"🔍 GET /api/examenes/carpetas - ruta: '{ruta}'")
         print(f"{'='*60}")
         
-        base_examenes = EXTRACCIONES_PATH  # 🔥 Cambio: buscar en extracciones/
+        base_examenes = _extracciones_usuario()  # 🔥 Cambio: buscar en extracciones/
         
         # Construir ruta completa
         if ruta:
@@ -5874,6 +5930,27 @@ async def actualizar_examen(datos: dict):
 # GESTIÓN DE DATOS PERSISTENTES (NOTAS, FLASHCARDS, PRÁCTICAS)
 # =============================
 EXTRACCIONES_PATH = Path("extracciones")
+
+from contextvars import ContextVar
+
+_USUARIO_ACTIVO: ContextVar[Optional[str]] = ContextVar("usuario_activo", default=None)
+_EXTRACCIONES_USUARIO: ContextVar[Optional[Path]] = ContextVar("extracciones_usuario", default=None)
+
+
+def _extracciones_usuario() -> Path:
+    ruta = _EXTRACCIONES_USUARIO.get()
+    if ruta is None:
+        raise HTTPException(
+            status_code=409,
+            detail="Prepara la carpeta de esta cuenta en la PC antes de acceder a los datos.",
+        )
+    return ruta
+
+
+def _cursos_db_usuario() -> CursosDatabase:
+    return CursosDatabase(str(_extracciones_usuario()))
+
+
 EXAMENES_PATH = Path("examenes")  # 🔥 NUEVA RUTA PARA EXÁMENES (paralela a extracciones/)
 PRACTICAS_PATH = Path("practicas")  # 🔥 NUEVA RUTA PARA PRÁCTICAS (paralela a extracciones/)
 
@@ -5886,7 +5963,7 @@ def get_datos(tipo: str):
             archivos_modificados = []  # Archivos que necesitan actualización
             
             # Leer flashcards.json central (legacy)
-            archivo_central = EXTRACCIONES_PATH / tipo / f"{tipo}.json"
+            archivo_central = _extracciones_usuario() / tipo / f"{tipo}.json"
             if archivo_central.exists():
                 with open(archivo_central, "r", encoding="utf-8") as f:
                     flashcards_central = json.load(f)
@@ -5894,13 +5971,13 @@ def get_datos(tipo: str):
                         flashcards_por_id[str(fc.get("id"))] = fc
             
             # Leer flashcards.json de cada carpeta recursivamente
-            for archivo_flashcard in EXTRACCIONES_PATH.rglob("flashcards.json"):
+            for archivo_flashcard in _extracciones_usuario().rglob("flashcards.json"):
                 # Saltar el archivo central
                 if archivo_flashcard == archivo_central:
                     continue
                 try:
                     # Calcular la carpeta real basada en la ubicación física
-                    carpeta_real = str(archivo_flashcard.parent.relative_to(EXTRACCIONES_PATH)).replace("\\", "/")
+                    carpeta_real = str(archivo_flashcard.parent.relative_to(_extracciones_usuario())).replace("\\", "/")
                     if carpeta_real == ".":
                         carpeta_real = ""
                     
@@ -5948,13 +6025,13 @@ def get_datos(tipo: str):
             
             # 🔥 BUSCAR EN MÚLTIPLES UBICACIONES
             carpetas_busqueda = [
-                EXTRACCIONES_PATH,  # extracciones/
+                _extracciones_usuario(),  # extracciones/
                 Path("practicas"),   # practicas/
                 Path("examenes")     # examenes/ (por si hay prácticas allí)
             ]
             
             # Leer practicas.json central (legacy)
-            archivo_central = EXTRACCIONES_PATH / tipo / f"{tipo}.json"
+            archivo_central = _extracciones_usuario() / tipo / f"{tipo}.json"
             if archivo_central.exists():
                 with open(archivo_central, "r", encoding="utf-8") as f:
                     practicas_central = json.load(f)
@@ -5989,13 +6066,13 @@ def get_datos(tipo: str):
             
             # 🔥 BUSCAR EN MÚLTIPLES UBICACIONES
             carpetas_busqueda = [
-                EXTRACCIONES_PATH,  # extracciones/
+                _extracciones_usuario(),  # extracciones/
                 Path("examenes"),    # examenes/
                 Path("practicas")    # practicas/ (por si hay exámenes allí)
             ]
             
             # Leer examenes.json central (legacy)
-            archivo_central = EXTRACCIONES_PATH / tipo / f"{tipo}.json"
+            archivo_central = _extracciones_usuario() / tipo / f"{tipo}.json"
             if archivo_central.exists():
                 with open(archivo_central, "r", encoding="utf-8") as f:
                     examenes_central = json.load(f)
@@ -6030,7 +6107,7 @@ def get_datos(tipo: str):
             archivos_modificados = []  # Archivos que necesitan actualización
             
             # Leer notas.json central (legacy)
-            archivo_central = EXTRACCIONES_PATH / tipo / f"{tipo}.json"
+            archivo_central = _extracciones_usuario() / tipo / f"{tipo}.json"
             if archivo_central.exists():
                 with open(archivo_central, "r", encoding="utf-8") as f:
                     notas_central = json.load(f)
@@ -6038,13 +6115,13 @@ def get_datos(tipo: str):
                         notas_por_id[str(nota.get("id"))] = nota
             
             # Leer notas.json de cada carpeta recursivamente
-            for archivo_nota in EXTRACCIONES_PATH.rglob("notas.json"):
+            for archivo_nota in _extracciones_usuario().rglob("notas.json"):
                 # Saltar el archivo central
                 if archivo_nota == archivo_central:
                     continue
                 try:
                     # Calcular la carpeta real basada en la ubicación física
-                    carpeta_real = str(archivo_nota.parent.relative_to(EXTRACCIONES_PATH))
+                    carpeta_real = str(archivo_nota.parent.relative_to(_extracciones_usuario()))
                     if carpeta_real == ".":
                         carpeta_real = ""
                     
@@ -6104,7 +6181,7 @@ def get_datos(tipo: str):
                     print(f"⚠️ Error leyendo banco de errores: {e}")
             
             # También buscar errores.json en extracciones (legacy)
-            archivo_legacy = EXTRACCIONES_PATH / "errores" / "errores.json"
+            archivo_legacy = _extracciones_usuario() / "errores" / "errores.json"
             if archivo_legacy.exists():
                 try:
                     with open(archivo_legacy, "r", encoding="utf-8") as f:
@@ -6115,7 +6192,7 @@ def get_datos(tipo: str):
                     print(f"⚠️ Error leyendo errores legacy: {e}")
             
             # Buscar errores.json en cada carpeta
-            for archivo_error in EXTRACCIONES_PATH.rglob("errores.json"):
+            for archivo_error in _extracciones_usuario().rglob("errores.json"):
                 if archivo_error == archivo_legacy:
                     continue
                 try:
@@ -6131,7 +6208,7 @@ def get_datos(tipo: str):
         
         else:
             # Para otros tipos, usar el archivo central
-            archivo = EXTRACCIONES_PATH / tipo / f"{tipo}.json"
+            archivo = _extracciones_usuario() / tipo / f"{tipo}.json"
             if archivo.exists():
                 with open(archivo, "r", encoding="utf-8") as f:
                     data = json.load(f)
@@ -6153,7 +6230,7 @@ async def set_datos(tipo: str, request: Request):
                 },
                 status_code=400,
             )
-        carpeta = EXTRACCIONES_PATH / tipo
+        carpeta = _extracciones_usuario() / tipo
         carpeta.mkdir(parents=True, exist_ok=True)
         archivo = carpeta / f"{tipo}.json"
         with open(archivo, "w", encoding="utf-8") as f:
@@ -6175,10 +6252,10 @@ async def guardar_flashcard_carpeta(request: Request):
         
         # Determinar ruta del archivo
         if carpeta_ruta:
-            carpeta_destino = EXTRACCIONES_PATH / carpeta_ruta
+            carpeta_destino = _extracciones_usuario() / carpeta_ruta
         else:
             # Si no hay carpeta, usar carpeta central de flashcards
-            carpeta_destino = EXTRACCIONES_PATH / "flashcards"
+            carpeta_destino = _extracciones_usuario() / "flashcards"
         
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         archivo_flashcards = carpeta_destino / "flashcards.json"
@@ -6228,9 +6305,9 @@ def get_flashcards_carpeta(carpeta_ruta: str):
     """Obtiene flashcards de una carpeta específica"""
     try:
         if carpeta_ruta:
-            archivo = EXTRACCIONES_PATH / carpeta_ruta / "flashcards.json"
+            archivo = _extracciones_usuario() / carpeta_ruta / "flashcards.json"
         else:
-            archivo = EXTRACCIONES_PATH / "flashcards" / "flashcards.json"
+            archivo = _extracciones_usuario() / "flashcards" / "flashcards.json"
         
         if archivo.exists():
             with open(archivo, "r", encoding="utf-8") as f:
@@ -6249,13 +6326,13 @@ def delete_flashcard(flashcard_id: str, carpeta: str = ""):
         print(f"   Carpeta especificada: '{carpeta}'")
         
         if carpeta:
-            archivo = EXTRACCIONES_PATH / carpeta / "flashcards.json"
+            archivo = _extracciones_usuario() / carpeta / "flashcards.json"
             print(f"   Buscando en: {archivo}")
         else:
             # Buscar en todas las carpetas
             print(f"   Buscando en todas las carpetas...")
             archivo = None
-            for carpeta_path in EXTRACCIONES_PATH.rglob("flashcards.json"):
+            for carpeta_path in _extracciones_usuario().rglob("flashcards.json"):
                 with open(carpeta_path, "r", encoding="utf-8") as f:
                     flashcards = json.load(f)
                 
@@ -6322,7 +6399,7 @@ async def mover_carpeta_flashcards(request: Request):
         ruta_origen = ruta_origen.replace("\\", "/")
         ruta_destino = ruta_destino.replace("\\", "/")
 
-        carpeta_origen = EXTRACCIONES_PATH / ruta_origen
+        carpeta_origen = _extracciones_usuario() / ruta_origen
         if not carpeta_origen.exists():
             raise HTTPException(status_code=404, detail=f"La carpeta origen no existe: {ruta_origen}")
 
@@ -6330,9 +6407,9 @@ async def mover_carpeta_flashcards(request: Request):
 
         # Construir ruta de destino final
         if ruta_destino:
-            carpeta_destino_final = EXTRACCIONES_PATH / ruta_destino / nombre_carpeta
+            carpeta_destino_final = _extracciones_usuario() / ruta_destino / nombre_carpeta
         else:
-            carpeta_destino_final = EXTRACCIONES_PATH / nombre_carpeta
+            carpeta_destino_final = _extracciones_usuario() / nombre_carpeta
 
         # Validar que no se mueva a sí misma
         if carpeta_origen.resolve() == carpeta_destino_final.resolve():
@@ -6347,7 +6424,7 @@ async def mover_carpeta_flashcards(request: Request):
 
         # Validar que el destino no exista ya
         if carpeta_destino_final.exists():
-            raise HTTPException(status_code=400, detail=f"Ya existe una carpeta con ese nombre en el destino: {carpeta_destino_final.relative_to(EXTRACCIONES_PATH)}")
+            raise HTTPException(status_code=400, detail=f"Ya existe una carpeta con ese nombre en el destino: {carpeta_destino_final.relative_to(_extracciones_usuario())}")
 
         # Crear directorio padre del destino si no existe
         carpeta_destino_final.parent.mkdir(parents=True, exist_ok=True)
@@ -6357,12 +6434,12 @@ async def mover_carpeta_flashcards(request: Request):
         print(f"📁 Carpeta movida: {carpeta_origen} → {carpeta_destino_final}")
 
         # Actualizar campo 'carpeta' en todos los flashcards.json dentro de la carpeta movida
-        nueva_ruta_relativa = str(carpeta_destino_final.relative_to(EXTRACCIONES_PATH)).replace("\\", "/")
+        nueva_ruta_relativa = str(carpeta_destino_final.relative_to(_extracciones_usuario())).replace("\\", "/")
         archivos_actualizados = 0
 
         for archivo_fc in carpeta_destino_final.rglob("flashcards.json"):
             try:
-                carpeta_real = str(archivo_fc.parent.relative_to(EXTRACCIONES_PATH)).replace("\\", "/")
+                carpeta_real = str(archivo_fc.parent.relative_to(_extracciones_usuario())).replace("\\", "/")
                 with open(archivo_fc, "r", encoding="utf-8") as f:
                     flashcards = json.load(f)
 
@@ -6444,14 +6521,14 @@ def get_examenes():
         todos_examenes = []
         
         # 🔥 BUSCAR EN extracciones/{carpeta}/examen_*.json
-        if EXTRACCIONES_PATH.exists():
+        if _extracciones_usuario().exists():
             # 🚫 YA NO BUSCAR ExamenGeneral.json (causaba duplicados)
             # El endpoint /datos/examenes/carpeta fue deshabilitado
             # Solo se guardan archivos examen_TIMESTAMP.json en /api/evaluar_examen
             
             # Las prácticas se cargan desde /datos/practicas para aplicar sus
             # propias reglas de carpeta en la sesión de repaso.
-            for archivo in EXTRACCIONES_PATH.rglob("examen_*.json"):
+            for archivo in _extracciones_usuario().rglob("examen_*.json"):
                 try:
                     ruta_str = str(archivo).replace("\\", "/")
                     if "/Practicas/" in ruta_str or ruta_str.startswith("Practicas/"):
@@ -6464,7 +6541,7 @@ def get_examenes():
                     print(f"Error leyendo {archivo}: {e}")
         
         # 1. LEGACY: Buscar recursivamente todos los examenes.json en extracciones/
-        for archivo in EXTRACCIONES_PATH.rglob("examenes.json"):
+        for archivo in _extracciones_usuario().rglob("examenes.json"):
             try:
                 with open(archivo, "r", encoding="utf-8") as f:
                     examenes = json.load(f)
@@ -6475,7 +6552,7 @@ def get_examenes():
                 print(f"Error leyendo {archivo}: {e}")
         
         # 2. LEGACY: Buscar en resultados_examenes/*.json (archivos individuales en extracciones/)
-        for carpeta in EXTRACCIONES_PATH.iterdir():
+        for carpeta in _extracciones_usuario().iterdir():
             if carpeta.is_dir():
                 resultados_path = carpeta / "resultados_examenes"
                 if resultados_path.exists() and resultados_path.is_dir():
@@ -6574,9 +6651,9 @@ async def normalizar_todos_examenes():
         examenes_normalizados = 0
         
         # 1️⃣ Normalizar archivos individuales en extracciones/
-        if EXTRACCIONES_PATH.exists():
+        if _extracciones_usuario().exists():
             # Normalizar ExamenGeneral.json
-            for archivo in EXTRACCIONES_PATH.rglob("ExamenGeneral.json"):
+            for archivo in _extracciones_usuario().rglob("ExamenGeneral.json"):
                 try:
                     with open(archivo, "r", encoding="utf-8") as f:
                         examen = json.load(f)
@@ -6590,12 +6667,12 @@ async def normalizar_todos_examenes():
                     
                     archivos_normalizados += 1
                     examenes_normalizados += 1
-                    print(f"   ✅ {archivo.relative_to(EXTRACCIONES_PATH)}")
+                    print(f"   ✅ {archivo.relative_to(_extracciones_usuario())}")
                 except Exception as e:
                     print(f"   ❌ Error en {archivo}: {e}")
             
             # Normalizar examen_*.json (legacy)
-            for archivo in EXTRACCIONES_PATH.rglob("examen_*.json"):
+            for archivo in _extracciones_usuario().rglob("examen_*.json"):
                 try:
                     with open(archivo, "r", encoding="utf-8") as f:
                         examen = json.load(f)
@@ -6609,12 +6686,12 @@ async def normalizar_todos_examenes():
                     
                     archivos_normalizados += 1
                     examenes_normalizados += 1
-                    print(f"   ✅ {archivo.relative_to(EXTRACCIONES_PATH)}")
+                    print(f"   ✅ {archivo.relative_to(_extracciones_usuario())}")
                 except Exception as e:
                     print(f"   ❌ Error en {archivo}: {e}")
         
         # 2️⃣ Normalizar examenes.json (legacy)
-        for archivo in EXTRACCIONES_PATH.rglob("examenes.json"):
+        for archivo in _extracciones_usuario().rglob("examenes.json"):
             try:
                 with open(archivo, "r", encoding="utf-8") as f:
                     examenes = json.load(f)
@@ -6630,7 +6707,7 @@ async def normalizar_todos_examenes():
                 
                 archivos_normalizados += 1
                 examenes_normalizados += len(examenes_normalizados_en_archivo)
-                print(f"   ✅ {archivo.relative_to(EXTRACCIONES_PATH)} ({len(examenes)} exámenes)")
+                print(f"   ✅ {archivo.relative_to(_extracciones_usuario())} ({len(examenes)} exámenes)")
             except Exception as e:
                 print(f"   ❌ Error en {archivo}: {e}")
         
@@ -6710,7 +6787,7 @@ async def guardar_practica_individual(request: Request):
             print(f"✅ Preguntas normalizadas para Spaced Repetition")
         
         # Construir ruta de carpeta destino (la misma donde está el documento de origen)
-        carpeta_destino = EXTRACCIONES_PATH / carpeta_ruta
+        carpeta_destino = _extracciones_usuario() / carpeta_ruta
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         
         # Generar nombre de archivo con timestamp
@@ -6797,7 +6874,7 @@ async def guardar_practica_carpeta(request: Request):
         practica_id = str(practica.get("id", ""))
         practicas = []
         for patron in ("practicas.json", "practicasArchivos.json"):
-            for origen in EXTRACCIONES_PATH.rglob(patron):
+            for origen in _extracciones_usuario().rglob(patron):
                 try:
                     actuales = json.loads(origen.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
@@ -6820,7 +6897,7 @@ async def guardar_practica_carpeta(request: Request):
                     )
 
         if practica_id:
-            for origen in EXTRACCIONES_PATH.rglob("practica_*.json"):
+            for origen in _extracciones_usuario().rglob("practica_*.json"):
                 try:
                     existente = json.loads(origen.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
@@ -6833,7 +6910,7 @@ async def guardar_practica_carpeta(request: Request):
 
         practica, imagenes_origen, imagenes_copiadas = reubicar_imagenes_practica(
             practica,
-            EXTRACCIONES_PATH,
+            _extracciones_usuario(),
             carpeta_destino,
         )
         practicas.append(practica)
@@ -6877,9 +6954,9 @@ def get_practicas():
         
         # 1. Buscar recursivamente todos los practicas.json y practicasArchivos.json
         practicas_json_count = 0
-        print(f"📁 Buscando practicas.json y practicasArchivos.json en: {EXTRACCIONES_PATH.absolute()}")
+        print(f"📁 Buscando practicas.json y practicasArchivos.json en: {_extracciones_usuario().absolute()}")
         for patron in ["practicas.json", "practicasArchivos.json"]:
-            for archivo in EXTRACCIONES_PATH.rglob(patron):
+            for archivo in _extracciones_usuario().rglob(patron):
                 try:
                     print(f"   Encontrado: {archivo}")
                     with open(archivo, "r", encoding="utf-8") as f:
@@ -6888,7 +6965,7 @@ def get_practicas():
                             print(f"   ⚠️ ADVERTENCIA: {archivo} no contiene un array, saltando...")
                             continue
                         carpeta_origen = archivo.parent.relative_to(
-                            EXTRACCIONES_PATH
+                            _extracciones_usuario()
                         ).as_posix()
                         for practica in practicas:
                             if not isinstance(practica, dict):
@@ -6912,7 +6989,7 @@ def get_practicas():
         # 2. 🔥 BUSCAR practica_*.json EN TODAS LAS CARPETAS (nuevo formato)
         practicas_individuales_nuevas = 0
         print(f"🔍 Buscando archivos practica_*.json...")
-        for archivo in EXTRACCIONES_PATH.rglob("practica_*.json"):
+        for archivo in _extracciones_usuario().rglob("practica_*.json"):
             try:
                 if archivo.name.startswith("practica_progreso_"):
                     continue
@@ -6938,7 +7015,7 @@ def get_practicas():
                             else archivo.parent
                         )
                         carpeta_relativa = carpeta_archivo.relative_to(
-                            EXTRACCIONES_PATH
+                            _extracciones_usuario()
                         ).as_posix()
                         practica.setdefault("archivo", archivo.name)
                         practica.setdefault("carpeta_ruta", carpeta_relativa)
@@ -6959,7 +7036,7 @@ def get_practicas():
         # 4. 🔥 BUSCAR PRÁCTICAS EN PROGRESO (pausadas) - DIRECTAMENTE EN CARPETAS
         practicas_progreso_count = 0
         print(f"🔍 Buscando prácticas en progreso (practica_progreso_*.json)...")
-        for archivo in EXTRACCIONES_PATH.rglob("practica_progreso_*.json"):
+        for archivo in _extracciones_usuario().rglob("practica_progreso_*.json"):
             try:
                 # Excluir si está en subcarpeta legacy practicas_progreso/
                 ruta_str = str(archivo).replace("\\", "/")
@@ -6996,7 +7073,7 @@ def get_practicas():
         practicas_individuales_count = 0
         print(f"🔍 Buscando en resultados_practicas/...")
         
-        for carpeta in EXTRACCIONES_PATH.iterdir():
+        for carpeta in _extracciones_usuario().iterdir():
             if carpeta.is_dir():
                 resultados_path = carpeta / "resultados_practicas"
                 if resultados_path.exists() and resultados_path.is_dir():
@@ -7023,7 +7100,7 @@ def get_practicas():
                             print(f"   ❌ Error leyendo {archivo}: {e}")
         print(f"🔍 Buscando en resultados_practicas/...")
         
-        for carpeta in EXTRACCIONES_PATH.iterdir():
+        for carpeta in _extracciones_usuario().iterdir():
             if carpeta.is_dir():
                 resultados_path = carpeta / "resultados_practicas"
                 if resultados_path.exists() and resultados_path.is_dir():
@@ -7108,7 +7185,7 @@ def delete_practica(practica_id: str, carpeta: str = ""):
         # 1. Si se especifica carpeta, buscar primero ahí (en ambos archivos)
         if carpeta:
             for nombre_archivo in ["practicas.json", "practicasArchivos.json"]:
-                archivo_carpeta = EXTRACCIONES_PATH / carpeta / nombre_archivo
+                archivo_carpeta = _extracciones_usuario() / carpeta / nombre_archivo
                 print(f"   Buscando en: {archivo_carpeta}")
                 if archivo_carpeta.exists():
                     with open(archivo_carpeta, "r", encoding="utf-8") as f:
@@ -7126,7 +7203,7 @@ def delete_practica(practica_id: str, carpeta: str = ""):
         if archivo is None:
             print(f"   No encontrada en carpeta especificada, buscando en todas...")
             for patron in ["practicas.json", "practicasArchivos.json"]:
-                for carpeta_path in EXTRACCIONES_PATH.rglob(patron):
+                for carpeta_path in _extracciones_usuario().rglob(patron):
                     try:
                         with open(carpeta_path, "r", encoding="utf-8") as f:
                             practicas = json.load(f)
@@ -7245,7 +7322,7 @@ async def actualizar_archivo_practica(request: Request):
                     break
 
         if archivo_path is None and practica_id is not None:
-            for candidato in EXTRACCIONES_PATH.rglob("practica_*.json"):
+            for candidato in _extracciones_usuario().rglob("practica_*.json"):
                 try:
                     existente = json.loads(candidato.read_text(encoding="utf-8"))
                 except (OSError, json.JSONDecodeError):
@@ -7297,7 +7374,7 @@ async def actualizar_archivo_practica(request: Request):
             carpeta_origen_imagenes = carpeta_origen_imagenes.parent
         practica, imagenes_movidas, imagenes_copiadas = reubicar_imagenes_practica(
             practica,
-            EXTRACCIONES_PATH,
+            _extracciones_usuario(),
             carpeta_destino,
             carpeta_origen_imagenes,
         )
@@ -7363,7 +7440,7 @@ async def eliminar_pregunta_practica(request: Request):
         # MÉTODO 1: Buscar por archivo y carpeta_ruta
         if archivo and carpeta_ruta:
             carpeta_limpia = carpeta_ruta.replace('/', '\\')
-            carpeta_destino = EXTRACCIONES_PATH / carpeta_limpia
+            carpeta_destino = _extracciones_usuario() / carpeta_limpia
             archivo_path = carpeta_destino / archivo
             
             print(f"   🔍 Buscando en ruta exacta: {archivo_path}")
@@ -7372,7 +7449,7 @@ async def eliminar_pregunta_practica(request: Request):
         
         # MÉTODO 2: Buscar por nombre de archivo en todas las carpetas
         if not archivo_encontrado and archivo:
-            for archivo_json in EXTRACCIONES_PATH.rglob(archivo):
+            for archivo_json in _extracciones_usuario().rglob(archivo):
                 archivo_encontrado = archivo_json
                 print(f"   ✅ Encontrado por nombre: {archivo_encontrado}")
                 break
@@ -7380,7 +7457,7 @@ async def eliminar_pregunta_practica(request: Request):
         # MÉTODO 3: Buscar practica_*.json por ID
         if not archivo_encontrado and practica_id:
             print(f"   🔍 Buscando por ID: {practica_id}")
-            for archivo_json in EXTRACCIONES_PATH.rglob("practica_*.json"):
+            for archivo_json in _extracciones_usuario().rglob("practica_*.json"):
                 try:
                     with open(archivo_json, "r", encoding="utf-8") as f:
                         temp_data = json.load(f)
@@ -7487,18 +7564,18 @@ async def regenerar_pregunta_practica(request: Request):
         
         if archivo and carpeta_ruta:
             carpeta_limpia = carpeta_ruta.replace('/', '\\')
-            carpeta_destino = EXTRACCIONES_PATH / carpeta_limpia
+            carpeta_destino = _extracciones_usuario() / carpeta_limpia
             archivo_path = carpeta_destino / archivo
             if archivo_path.exists():
                 archivo_encontrado = archivo_path
         
         if not archivo_encontrado and archivo:
-            for archivo_json in EXTRACCIONES_PATH.rglob(archivo):
+            for archivo_json in _extracciones_usuario().rglob(archivo):
                 archivo_encontrado = archivo_json
                 break
         
         if not archivo_encontrado and practica_id:
-            for archivo_json in EXTRACCIONES_PATH.rglob("practica_*.json"):
+            for archivo_json in _extracciones_usuario().rglob("practica_*.json"):
                 try:
                     with open(archivo_json, "r", encoding="utf-8") as f:
                         temp_data = json.load(f)
@@ -7528,7 +7605,7 @@ async def regenerar_pregunta_practica(request: Request):
         if carpeta_path:
             # Intentar cargar contenido del documento original
             try:
-                carpeta_completa = EXTRACCIONES_PATH / carpeta_path.replace('/', '\\')
+                carpeta_completa = _extracciones_usuario() / carpeta_path.replace('/', '\\')
                 for ext in [".txt", ".md", ".pdf"]:
                     for doc in carpeta_completa.glob(f"*{ext}"):
                         texto = obtener_texto(str(doc))
@@ -7713,18 +7790,18 @@ async def apelar_respuesta_practica(request: Request):
         
         if archivo and carpeta_ruta:
             carpeta_limpia = carpeta_ruta.replace('/', '\\')
-            carpeta_destino = EXTRACCIONES_PATH / carpeta_limpia
+            carpeta_destino = _extracciones_usuario() / carpeta_limpia
             archivo_path = carpeta_destino / archivo
             if archivo_path.exists():
                 archivo_encontrado = archivo_path
         
         if not archivo_encontrado and archivo:
-            for archivo_json in EXTRACCIONES_PATH.rglob(archivo):
+            for archivo_json in _extracciones_usuario().rglob(archivo):
                 archivo_encontrado = archivo_json
                 break
         
         if not archivo_encontrado and practica_id:
-            for archivo_json in EXTRACCIONES_PATH.rglob("practica_*.json"):
+            for archivo_json in _extracciones_usuario().rglob("practica_*.json"):
                 try:
                     with open(archivo_json, "r", encoding="utf-8") as f:
                         temp_data = json.load(f)
@@ -7936,7 +8013,7 @@ async def eliminar_practica(request: Request):
                     ruta_relativa = ruta_normalizada[
                         indice_extracciones + len("extracciones/"):
                     ].lstrip("/")
-                    candidata = (EXTRACCIONES_PATH / ruta_relativa).resolve()
+                    candidata = (_extracciones_usuario() / ruta_relativa).resolve()
                 else:
                     if ruta_normalizada.startswith(("data:", "http://", "https://")):
                         return None
@@ -7944,10 +8021,10 @@ async def eliminar_practica(request: Request):
                     if not ruta.is_absolute() and carpeta_base:
                         candidata = (Path(carpeta_base) / ruta.name).resolve()
                     else:
-                        candidata = (EXTRACCIONES_PATH / ruta).resolve()
+                        candidata = (_extracciones_usuario() / ruta).resolve()
 
                 try:
-                    candidata.relative_to(EXTRACCIONES_PATH.resolve())
+                    candidata.relative_to(_extracciones_usuario().resolve())
                 except ValueError:
                     return None
                 return candidata
@@ -8001,7 +8078,7 @@ async def eliminar_practica(request: Request):
         if archivo and carpeta_ruta:
             # Normalizar ruta
             carpeta_limpia = carpeta_ruta.replace('/', '\\')
-            carpeta_destino = EXTRACCIONES_PATH / carpeta_limpia
+            carpeta_destino = _extracciones_usuario() / carpeta_limpia
             archivo_path = carpeta_destino / archivo
             
             print(f"   🔍 Buscando en ruta exacta: {archivo_path}")
@@ -8021,7 +8098,7 @@ async def eliminar_practica(request: Request):
         # MÉTODO 2: Buscar archivo practica_*.json por nombre en todas las carpetas
         if not eliminado and archivo:
             print(f"🔍 Buscando archivo {archivo} en todas las carpetas...")
-            for archivo_encontrado in EXTRACCIONES_PATH.rglob(archivo):
+            for archivo_encontrado in _extracciones_usuario().rglob(archivo):
                 try:
                     # 🖼️ Leer práctica y eliminar imágenes antes de borrar
                     try:
@@ -8041,7 +8118,7 @@ async def eliminar_practica(request: Request):
         # MÉTODO 3: Buscar archivos practica_*.json por ID
         if not eliminado and practica_id:
             print(f"🔍 Buscando práctica por ID: {practica_id}")
-            for archivo_json in EXTRACCIONES_PATH.rglob("practica_*.json"):
+            for archivo_json in _extracciones_usuario().rglob("practica_*.json"):
                 try:
                     with open(archivo_json, "r", encoding="utf-8") as f:
                         practica_data = json.load(f)
@@ -8065,7 +8142,7 @@ async def eliminar_practica(request: Request):
             
             # Buscar en todos los archivos practicas.json y practicasArchivos.json
             for patron in ["practicas.json", "practicasArchivos.json"]:
-                for archivo_json in EXTRACCIONES_PATH.rglob(patron):
+                for archivo_json in _extracciones_usuario().rglob(patron):
                     try:
                         with open(archivo_json, "r", encoding="utf-8") as f:
                             practicas = json.load(f)
@@ -8116,7 +8193,7 @@ async def eliminar_practica(request: Request):
             return JSONResponse(content={"error": "Práctica no encontrada"}, status_code=404)
 
         if practica_id:
-            for archivo_json in EXTRACCIONES_PATH.rglob("practica_*.json"):
+            for archivo_json in _extracciones_usuario().rglob("practica_*.json"):
                 try:
                     practica_data = json.loads(
                         archivo_json.read_text(encoding="utf-8")
@@ -8130,7 +8207,7 @@ async def eliminar_practica(request: Request):
                     archivo_json.unlink(missing_ok=True)
 
             for patron in ("practicas.json", "practicasArchivos.json"):
-                for archivo_json in EXTRACCIONES_PATH.rglob(patron):
+                for archivo_json in _extracciones_usuario().rglob(patron):
                     try:
                         actuales = json.loads(
                             archivo_json.read_text(encoding="utf-8")
@@ -8183,7 +8260,7 @@ async def actualizar_archivo_examen(request: Request):
         carpeta_destino_nueva = EXAMENES_PATH / carpeta_ruta
         
         # LEGACY: También buscar en extracciones/{carpeta}/resultados_examenes/
-        carpeta_destino_legacy = EXTRACCIONES_PATH / carpeta_ruta / "resultados_examenes"
+        carpeta_destino_legacy = _extracciones_usuario() / carpeta_ruta / "resultados_examenes"
         
         archivo_path = None
         
@@ -8257,9 +8334,9 @@ async def guardar_nota_carpeta(request: Request):
         
         # Determinar carpeta destino en extracciones/
         if carpeta:
-            carpeta_destino = EXTRACCIONES_PATH / carpeta
+            carpeta_destino = _extracciones_usuario() / carpeta
         else:
-            carpeta_destino = EXTRACCIONES_PATH
+            carpeta_destino = _extracciones_usuario()
         
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         archivo = carpeta_destino / "notas.json"
@@ -8388,10 +8465,10 @@ def get_notas():
         archivos_modificados = []  # Archivos que necesitan actualización
         
         # Buscar recursivamente todos los notas.json
-        for archivo in EXTRACCIONES_PATH.rglob("notas.json"):
+        for archivo in _extracciones_usuario().rglob("notas.json"):
             try:
                 # Calcular la carpeta real basada en la ubicación física
-                carpeta_real = str(archivo.parent.relative_to(EXTRACCIONES_PATH))
+                carpeta_real = str(archivo.parent.relative_to(_extracciones_usuario()))
                 if carpeta_real == ".":
                     carpeta_real = ""
                 
@@ -8462,8 +8539,8 @@ def get_notas():
 def listar_carpetas_notas():
     try:
         rutas = {""}
-        for archivo in EXTRACCIONES_PATH.rglob("notas.json"):
-            ruta = archivo.parent.relative_to(EXTRACCIONES_PATH).as_posix()
+        for archivo in _extracciones_usuario().rglob("notas.json"):
+            ruta = archivo.parent.relative_to(_extracciones_usuario()).as_posix()
             if ruta == ".":
                 ruta = ""
             if ruta:
@@ -8491,10 +8568,10 @@ def delete_nota(nota_id: str, carpeta: str = ""):
         archivo = None
         
         if carpeta:
-            archivo = EXTRACCIONES_PATH / carpeta / "notas.json"
+            archivo = _extracciones_usuario() / carpeta / "notas.json"
             if not archivo.exists():
                 # Intentar buscar en subcarpetas
-                for carpeta_path in EXTRACCIONES_PATH.rglob("notas.json"):
+                for carpeta_path in _extracciones_usuario().rglob("notas.json"):
                     if carpeta in str(carpeta_path):
                         with open(carpeta_path, "r", encoding="utf-8") as f:
                             notas = json.load(f)
@@ -8504,7 +8581,7 @@ def delete_nota(nota_id: str, carpeta: str = ""):
         
         if not archivo or not archivo.exists():
             # Buscar en todas las carpetas
-            for carpeta_path in EXTRACCIONES_PATH.rglob("notas.json"):
+            for carpeta_path in _extracciones_usuario().rglob("notas.json"):
                 with open(carpeta_path, "r", encoding="utf-8") as f:
                     notas = json.load(f)
                 
@@ -8548,7 +8625,7 @@ def delete_nota(nota_id: str, carpeta: str = ""):
 def get_sesiones_completadas():
     """Lee sesiones completadas"""
     try:
-        archivo = EXTRACCIONES_PATH / "sesiones" / "completadas.json"
+        archivo = _extracciones_usuario() / "sesiones" / "completadas.json"
         if archivo.exists():
             with open(archivo, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -8562,7 +8639,7 @@ async def set_sesiones_completadas(request: Request):
     """Guarda sesiones completadas"""
     try:
         data = await request.json()
-        carpeta = EXTRACCIONES_PATH / "sesiones"
+        carpeta = _extracciones_usuario() / "sesiones"
         carpeta.mkdir(parents=True, exist_ok=True)
         archivo = carpeta / "completadas.json"
         with open(archivo, "w", encoding="utf-8") as f:
@@ -8575,7 +8652,7 @@ async def set_sesiones_completadas(request: Request):
 def get_sesion_activa():
     """Lee la sesión activa"""
     try:
-        archivo = EXTRACCIONES_PATH / "sesiones" / "activa.json"
+        archivo = _extracciones_usuario() / "sesiones" / "activa.json"
         if archivo.exists():
             with open(archivo, "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -8589,7 +8666,7 @@ async def set_sesion_activa(request: Request):
     """Guarda la sesión activa"""
     try:
         data = await request.json()
-        carpeta = EXTRACCIONES_PATH / "sesiones"
+        carpeta = _extracciones_usuario() / "sesiones"
         carpeta.mkdir(parents=True, exist_ok=True)
         archivo = carpeta / "activa.json"
         with open(archivo, "w", encoding="utf-8") as f:
@@ -9452,7 +9529,7 @@ async def guardar_imagen_practica(request: Request):
         
         # Construir ruta de la carpeta de extracciones
         from pathlib import Path
-        extracciones_path = Path("extracciones") / carpeta
+        extracciones_path = _extracciones_usuario() / carpeta
         extracciones_path.mkdir(parents=True, exist_ok=True)
         
         # Guardar imagen
@@ -9504,9 +9581,9 @@ async def eliminar_imagen_practica(request: Request):
         ruta_relativa = ruta_normalizada[
             indice_extracciones + len("extracciones/"):
         ]
-        imagen_path = (EXTRACCIONES_PATH / ruta_relativa).resolve()
+        imagen_path = (_extracciones_usuario() / ruta_relativa).resolve()
         try:
-            imagen_path.relative_to(EXTRACCIONES_PATH.resolve())
+            imagen_path.relative_to(_extracciones_usuario().resolve())
         except ValueError:
             return JSONResponse(
                 content={"error": "Ruta de imagen no válida"},
@@ -9572,7 +9649,7 @@ def _mobile_sync_response_data(response):
 
 
 def _mobile_sync_categories(root=None):
-    root = (root or EXTRACCIONES_PATH).resolve()
+    root = (root or _extracciones_usuario()).resolve()
     categories = {}
     for category in SYNC_CATEGORIES:
         items = []
@@ -9621,7 +9698,7 @@ def _mobile_sync_categories(root=None):
 
 
 def _mobile_sync_snapshot(known_file_versions=None, root=None):
-    base = (root or EXTRACCIONES_PATH).resolve()
+    base = (root or _extracciones_usuario()).resolve()
     known_file_versions = known_file_versions or {}
     folders = set()
     files = []
@@ -9724,7 +9801,7 @@ def _mobile_sync_snapshot(known_file_versions=None, root=None):
 
 def _mobile_sync_path(relative_path, root=None):
     relative = safe_relative_path(relative_path)
-    base = (root or EXTRACCIONES_PATH).resolve()
+    base = (root or _extracciones_usuario()).resolve()
     target = (base / relative).resolve()
     if target != base and base not in target.parents:
         raise ValueError("La ruta de sincronización sale de la carpeta de datos.")
@@ -9802,7 +9879,7 @@ async def reject_mobile_pairing(request_id: str, request: Request):
 
 
 def _mobile_sync_find_category_files(category, root=None):
-    root = root or EXTRACCIONES_PATH
+    root = root or _extracciones_usuario()
     if category == "examenes":
         yield from root.rglob("examen_*.json")
         return
@@ -9816,7 +9893,7 @@ def _mobile_sync_find_category_files(category, root=None):
 
 
 def _mobile_sync_write_item(category, key, value, root=None):
-    root = root or EXTRACCIONES_PATH
+    root = root or _extracciones_usuario()
     if not isinstance(value, dict) or str(value.get("id")) != str(key):
         raise ValueError("El elemento debe tener un ID que coincida con su clave.")
     folder_value = (
@@ -9981,7 +10058,7 @@ def _mobile_sync_write_item(category, key, value, root=None):
 
 
 def _mobile_sync_delete_item(category, key, root=None):
-    root = root or EXTRACCIONES_PATH
+    root = root or _extracciones_usuario()
     for source in _mobile_sync_find_category_files(category, root):
         if is_internal_path(source.relative_to(root).as_posix()):
             continue
