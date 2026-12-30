@@ -453,6 +453,63 @@ if not exist "%APK_OUTPUT%" (
     echo.
 )
 
+REM ============================================================================
+REM CONFIGURACION DE SUPERUSUARIO (PARA RESPALDO/RESTAURACION GLOBAL)
+REM ============================================================================
+echo [3.7/7]  Configurando superusuario para respaldo global...
+set "EXAMINATOR_DATA_DIR=%LOCALAPPDATA%\Examinator"
+set "SUPERUSERS_FILE=%EXAMINATOR_DATA_DIR%\superusers.txt"
+set "MASTER_PASS_FILE=%EXAMINATOR_DATA_DIR%\master_backup_password.txt"
+
+if exist "%SUPERUSERS_FILE%" (
+    for /f "usebackq delims=" %%s in ("%SUPERUSERS_FILE%") do (
+        if not defined EXAMINATOR_SUPERUSERS set "EXAMINATOR_SUPERUSERS=%%s"
+    )
+)
+if not defined EXAMINATOR_SUPERUSERS set "EXAMINATOR_SUPERUSERS=admin"
+
+if defined EXAMINATOR_MASTER_BACKUP_PASSWORD goto :master_pass_ok
+if exist "%MASTER_PASS_FILE%" (
+    for /f "usebackq delims=" %%p in ("%MASTER_PASS_FILE%") do (
+        if not defined EXAMINATOR_MASTER_BACKUP_PASSWORD set "EXAMINATOR_MASTER_BACKUP_PASSWORD=%%p"
+    )
+)
+if defined EXAMINATOR_MASTER_BACKUP_PASSWORD goto :master_pass_sync
+
+:master_pass_preguntar
+echo    Primera configuracion del superusuario "admin".
+echo    (La contrasena debe tener al menos 8 caracteres.)
+set "MASTER_PASS_INPUT="
+set /p "MASTER_PASS_INPUT=   Contrasena para admin y respaldo global (Enter para omitir): "
+if not defined MASTER_PASS_INPUT goto :master_pass_omitido
+if not exist "%EXAMINATOR_DATA_DIR%" mkdir "%EXAMINATOR_DATA_DIR%"
+>"%MASTER_PASS_FILE%" echo(!MASTER_PASS_INPUT!
+set "EXAMINATOR_MASTER_BACKUP_PASSWORD=!MASTER_PASS_INPUT!"
+
+:master_pass_sync
+if exist "%PYTHON_VENV%" (
+    "%PYTHON_VENV%" -c "import os, sys; from account_store import AccountStore; pw=os.environ.get('EXAMINATOR_MASTER_BACKUP_PASSWORD',''); s=AccountStore(r'datos_persistentes\examinator_accounts.json'); (s.set_password_or_create('admin', pw, 'Administrador') if len(pw)>=8 else sys.exit(2))" >nul 2>&1
+    if !errorlevel! equ 2 (
+        echo    [AVISO] La contrasena de admin debe tener al menos 8 caracteres.
+        echo    Ejecuta configurar_superusuario.bat para cambiarla.
+        del /q "%MASTER_PASS_FILE%" >nul 2>&1
+        set "EXAMINATOR_MASTER_BACKUP_PASSWORD="
+        goto :master_pass_preguntar
+    )
+)
+echo    [OK] Superusuario activo: admin (contrasena maestra cargada)
+goto :superusers_fin
+
+:master_pass_omitido
+echo    [AVISO] Contrasena omitida. Puedes configurarla luego con configurar_superusuario.bat.
+goto :superusers_fin
+
+:master_pass_ok
+echo    [OK] Superusuario activo: admin (contrasena maestra ya definida)
+
+:superusers_fin
+echo.
+
 REM Iniciar servidor backend (con HTTPS si existen los certificados)
 echo [4/7]  Iniciando servidor Backend (Python/FastAPI^)...
 set "BACKEND_URL=http://localhost:8000"
@@ -508,6 +565,11 @@ if "!TIENE_NODE!"=="1" (
     echo    - Backend:  !BACKEND_URL!
     echo.
     echo ADVERTENCIA: Frontend no disponible - Instala Node.js para la interfaz web
+)
+if defined EXAMINATOR_SUPERUSERS (
+    echo    - Superusuario: !EXAMINATOR_SUPERUSERS!
+) else (
+    echo    - Superusuario: no configurado ^(respaldo global desactivado^)
 )
 echo.
 echo  No cierres las ventanas que se abrieron

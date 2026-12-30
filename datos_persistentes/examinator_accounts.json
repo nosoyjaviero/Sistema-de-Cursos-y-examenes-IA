@@ -17,6 +17,12 @@
       "displayName": "vielka",
       "salt": "5ad1330337901df3c61817af32b36a07",
       "passwordHash": "e2907af0c264f25cfa1d6d45ba45024a04da3bccbbd9777abfdaf3080e6efda0"
+    },
+    "admin": {
+      "id": "d6cd07b6-b4c4-4467-b4bd-9d1d398f2f3a",
+      "displayName": "Administrador",
+      "salt": "97e4ffbe5ffcd45d2dfd76c5cd5db5d8",
+      "passwordHash": "50c4408887b1f9585b5a1162409cfdd26e3ef07c190ed99950bdeb7329cd370f"
     }
   },
   "sessions": {
@@ -167,6 +173,30 @@
     "d60f62f043c201de61f6f28a5033016cb55dc87fb6c6c94472487a9e67618fd2": {
       "username": "javier",
       "expiresAt": 1801187420.0971844
+    },
+    "3dee543a691c77df2ffe251740266001001524d2c1651440c8e3e310c24dc6c7": {
+      "username": "javier",
+      "expiresAt": 1801190570.388722
+    },
+    "8ba21fe28e7a8507ff795120b2bdf3f266f4ee2b4647582f9981a17f0e25f16a": {
+      "username": "javier",
+      "expiresAt": 1801197477.2893343
+    },
+    "ee9f6b5baf23683c192a436764b7d05571b52e70c4603fa4f335e8485fa72c1f": {
+      "username": "javier",
+      "expiresAt": 1801197908.1143036
+    },
+    "7aee87378cbb88b8e794101b53b15a4f730afb43f3e9be51a0d767d11fc7409b": {
+      "username": "javier",
+      "expiresAt": 1801198047.7087824
+    },
+    "3c780a40d5f1388d204ab2d4031e23dc4774ac4ad0687a6fd2638dbb12c8d124": {
+      "username": "javier",
+      "expiresAt": 1801198184.6534033
+    },
+    "49e5b3708933fbb34619d31370cebe190fac75aa007f7c15e30e538cba38585c": {
+      "username": "javier",
+      "expiresAt": 1801200016.7573485
     }
   }
 }

@@ -1,17 +1,21 @@
 """
 API Backend para Examinator Web
 """
-from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Request
+from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Request, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pathlib import Path, PurePosixPath
 from typing import List, Optional
 import base64
 import hashlib
+import hmac
 import ipaddress
 import json
 import mimetypes
+import os
+import re
 import shutil
+import stat
 import threading
 import tempfile
 from datetime import datetime, timedelta
@@ -20,7 +24,10 @@ import uuid
 import requests
 import subprocess
 import sys
-import os
+import io
+import zipfile
+from pydantic import BaseModel
+
 
 from autostart import get_autostart_status, set_autostart_enabled
 from mobile_sync import (
@@ -52,15 +59,82 @@ from zeroconf import EventLoopBlocked
 # ============================================================
 # Aumenta estos valores si tu PC es lenta o no tiene GPU
 # Para PCs sin GPU, la generación puede tomar 10-20 minutos
-TIMEOUT_GENERACION_OLLAMA = 3600  # 15 minutos - generación de exámenes/preguntas
-TIMEOUT_GENERACION_RAPIDA = 3600  # 10 minutos - generación de flashcards simples
-TIMEOUT_EVALUACION = 3600         # 5 minutos - evaluación de respuestas
+TIMEOUT_GENERACION_OLLAMA = 3600  # 60 minutos - generación de exámenes/preguntas
+TIMEOUT_GENERACION_RAPIDA = 3600  # 60 minutos - generación de flashcards simples
+TIMEOUT_EVALUACION = 3600         # 60 minutos - evaluación de respuestas
 # ============================================================
 
 app = FastAPI(title="Examinator API", docs_url="/api/docs", openapi_url="/api/openapi.json")
 MOBILE_PAIRING_STORE = None
 ACCOUNT_STORE = None
 MOBILE_DISCOVERY = ExaminatorDiscovery()
+
+MAX_BACKUP_ZIP_BYTES = 200 * 1024 * 1024        # 200 MB comprimido
+MAX_BACKUP_EXTRACTED_BYTES = 500 * 1024 * 1024  # 500 MB descomprimido
+MAX_BACKUP_FILES = 10_000
+MAX_MANIFEST_BYTES = 1024 * 1024
+
+def _es_superusuario(username: str) -> bool:
+    """Devuelve True solo si la cuenta está configurada como superusuario."""
+    if not username:
+        return False
+    # Define la variable de entorno EXAMINATOR_SUPERUSERS="usuario1,usuario2"
+    # o cambia "" por tu usuario exacto (ej. "javier").
+    configurados = os.environ.get("EXAMINATOR_SUPERUSERS", "").strip()
+    superusers = {u.strip().lower() for u in configurados.split(",") if u.strip()}
+    superusers.add("admin")
+    try:
+        storage_name = _account_store().storage_username(username)
+    except (ValueError, OSError):
+        storage_name = username
+    return (
+        username.strip().lower() in superusers
+        or storage_name.strip().lower() in superusers
+    )
+def _resolver_raiz_respaldo_usuario(username: str) -> tuple[str, Path]:
+    """Resuelve y valida la carpeta propia de una cuenta."""
+    base_dir = Path(__file__).resolve().parent
+    try:
+        safe_username = _account_store().storage_username(username)
+        user_root = Path(_account_workspace().root(safe_username)).resolve()
+    except (ValueError, OSError) as error:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Prepara tu espacio de trabajo antes de respaldar/importar: {error}",
+        ) from error
+
+    datos_dir = (base_dir / "datos_persistentes").resolve()
+    users_dir = (datos_dir / "users").resolve()
+    if user_root in (base_dir, datos_dir, users_dir):
+        raise HTTPException(
+            status_code=500,
+            detail="Ruta de usuario inválida para respaldo individual.",
+        )
+    try:
+        user_root.relative_to(base_dir)
+    except ValueError as error:
+        raise HTTPException(
+            status_code=500,
+            detail="La carpeta del usuario está fuera del directorio del servidor.",
+        ) from error
+
+    return safe_username, user_root
+
+
+def _tiene_symlink_en_ruta(raiz: Path, destino: Path) -> bool:
+    actual = destino
+    while True:
+        if actual.is_symlink():
+            return True
+        if actual == raiz:
+            return False
+        if actual.parent == actual:
+            return True
+        actual = actual.parent
+
+
+
+
 
 
 def _mobile_pairings():
@@ -104,7 +178,11 @@ async def require_pairing_for_lan_requests(request: Request, call_next):
         request.method == "OPTIONS"
         or path == "/api/health"
         or is_pairing_handshake
-        or path in ("/api/accounts/register", "/api/accounts/login")
+        or path in (
+            "/api/accounts/register",
+            "/api/accounts/login",
+            "/api/backup/bootstrap-import",
+        )
     ):
         return await call_next(request)
 
@@ -129,6 +207,8 @@ async def require_pairing_for_lan_requests(request: Request, call_next):
         "/api/mobile-sync/snapshot",
         "/api/mobile-sync/apply",
         "/api/mobile-sync/pair/pending",
+        "/api/backup/export",
+        "/api/backup/import",
     }
     user_root = None
     if path not in permitted and not path.startswith("/api/mobile-sync/pair/pending/"):
@@ -146,7 +226,6 @@ async def require_pairing_for_lan_requests(request: Request, call_next):
     finally:
         _EXTRACCIONES_USUARIO.reset(root_token)
         _USUARIO_ACTIVO.reset(user_token)
-
 # Inicializar gestor de carpetas
 try:
     cursos_db = CursosDatabase("extracciones")
@@ -167,6 +246,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition"],
 )
 
 # 🖼️ Montar archivos estáticos de extracciones para servir imágenes
@@ -185,33 +265,43 @@ progreso_generacion = {}  # {session_id: {progreso, mensaje, completado}}
 def normalizar_examen_completo(examen: dict) -> dict:
     """
     Normaliza un examen completo después de generarlo y antes de guardarlo.
-    
-    Correcciones aplicadas:
-    1. Tipos de pregunta: "verdadero-falso" → "verdadero_falso"
-    2. Intervalos SM-2: decimales → enteros (0.5 → 1)
-    3. Rutas: backslash → forward slash (Platzi\\Prueba → Platzi/Prueba)
-    4. Campos requeridos para Spaced Repetition
+
+    Contrato real aplicado:
+    1. Rutas (`carpeta_ruta` y `carpeta`): convierte `\\` → `/`.
+    2. `preguntas` y `resultados`: normaliza cada elemento con
+       `normalizar_pregunta_spaced_repetition`, dejando los tipos en el estándar
+       del sistema (`mcq`, `true_false`, `short_answer`, `open_question` y, si
+       aparece, `case_study`), respuestas de `true_false` como booleanos,
+       opciones de `mcq` sin prefijos (A), B), etc.) y campos SM-2 en español
+       (`facilidad`, `intervalo`, `repeticiones`, `ultimaRevision`,
+       `proximaRevision`, `estadoRevision`).
+    3. `intervalo` del examen raíz: si es numérico, lo redondea a entero (mínimo 1).
     """
-    # Normalizar carpeta_ruta (Windows → Unix)
+    # Normalizar carpeta_ruta y carpeta (Windows → Unix)
     if "carpeta_ruta" in examen and examen["carpeta_ruta"]:
         examen["carpeta_ruta"] = examen["carpeta_ruta"].replace("\\", "/")
     if "carpeta" in examen and examen["carpeta"]:
         examen["carpeta"] = examen["carpeta"].replace("\\", "/")
-    
+
     # Normalizar preguntas
     if "preguntas" in examen and isinstance(examen["preguntas"], list):
-        for pregunta in examen["preguntas"]:
-            pregunta = normalizar_pregunta_spaced_repetition(pregunta)
-    
+        examen["preguntas"] = [
+            normalizar_pregunta_spaced_repetition(p) if isinstance(p, dict) else p
+            for p in examen["preguntas"]
+        ]
+
     # Normalizar resultados (si existen)
     if "resultados" in examen and isinstance(examen["resultados"], list):
-        for resultado in examen["resultados"]:
-            resultado = normalizar_pregunta_spaced_repetition(resultado)
-    
-    # Asegurar intervalos enteros en el examen mismo
-    if "intervalo" in examen and isinstance(examen["intervalo"], (int, float)):
-        examen["intervalo"] = max(1, int(round(examen["intervalo"])))
-    
+        examen["resultados"] = [
+            normalizar_pregunta_spaced_repetition(r) if isinstance(r, dict) else r
+            for r in examen["resultados"]
+        ]
+
+    # Asegurar intervalo entero (mínimo 1) en el examen raíz
+    intervalo = examen.get("intervalo")
+    if isinstance(intervalo, (int, float)) and not isinstance(intervalo, bool):
+        examen["intervalo"] = max(1, int(round(intervalo)))
+
     return examen
 
 def normalizar_pregunta_spaced_repetition(pregunta_dict: dict) -> dict:
@@ -219,11 +309,14 @@ def normalizar_pregunta_spaced_repetition(pregunta_dict: dict) -> dict:
     Normaliza una pregunta para incluir todos los campos necesarios para Spaced Repetition.
     
     Correcciones aplicadas:
-    1. Tipos de pregunta normalizados al estándar del sistema
-    2. Respuestas de true/false normalizadas
-    3. Intervalos: decimales → enteros, mínimo 1 día
-    4. Campos SM-2: asegura todos los campos requeridos
+1. Tipos de pregunta normalizados al estándar del sistema
+2. Respuestas de true/false normalizadas
+3. Intervalos: decimales → enteros, mínimo 1 día
+4. Campos SM-2: asegura todos los campos requeridos
     """
+    import math
+    import re
+
     # 🔥 CORRECCIÓN 1: Normalizar tipo de pregunta al ESTÁNDAR
     tipo_mapa = {
         "verdadero-falso": "true_false",
@@ -240,27 +333,28 @@ def normalizar_pregunta_spaced_repetition(pregunta_dict: dict) -> dict:
         "caso_estudio": "case_study",
         "case-study": "case_study",
     }
-    
-    if 'tipo' in pregunta_dict:
-        tipo_original = pregunta_dict['tipo']
-        pregunta_dict['tipo'] = tipo_mapa.get(tipo_original, tipo_original)
-    
+
+    if "tipo" in pregunta_dict:
+        tipo_original = pregunta_dict["tipo"]
+        if isinstance(tipo_original, str):
+            tipo_clave = tipo_original.strip().lower()
+            pregunta_dict["tipo"] = tipo_mapa.get(tipo_clave, tipo_clave)
+
     # 🔥 CORRECCIÓN 2: Normalizar respuestas de true/false
-    tipo = pregunta_dict.get('tipo', '')
-    if tipo == 'true_false':
-        resp = pregunta_dict.get('respuesta_correcta', '')
+    tipo = pregunta_dict.get("tipo", "")
+    if tipo == "true_false":
+        resp = pregunta_dict.get("respuesta_correcta", "")
         if isinstance(resp, str):
             resp_lower = resp.lower().strip()
-            if resp_lower in ['verdadero', 'true', 'v', 'sí', 'si', '1']:
-                pregunta_dict['respuesta_correcta'] = True
-            elif resp_lower in ['falso', 'false', 'f', 'no', '0']:
-                pregunta_dict['respuesta_correcta'] = False
+            if resp_lower in ["verdadero", "true", "v", "sí", "si", "1"]:
+                pregunta_dict["respuesta_correcta"] = True
+            elif resp_lower in ["falso", "false", "f", "no", "0"]:
+                pregunta_dict["respuesta_correcta"] = False
         elif isinstance(resp, bool):
-            pregunta_dict['respuesta_correcta'] = resp
-    
+            pregunta_dict["respuesta_correcta"] = resp
+
     # 🔥 CORRECCIÓN 3: Limpiar opciones de MCQ (quitar A), B), etc.)
-    if tipo == 'mcq' and isinstance(pregunta_dict.get('opciones'), list):
-        import re
+    if tipo == "mcq" and isinstance(pregunta_dict.get("opciones"), list):
         pregunta_dict["opciones"] = [
             re.sub(r"^\s*[A-Z0-9]+[).]\s*", "", opcion)
             if isinstance(opcion, str)
@@ -268,12 +362,24 @@ def normalizar_pregunta_spaced_repetition(pregunta_dict: dict) -> dict:
             for opcion in pregunta_dict["opciones"]
         ]
 
+    # 🔥 CORRECCIÓN 4: Asegurar campos SM-2 e intervalo entero (mínimo 1 día)
     pregunta_dict["facilidad"] = pregunta_dict.get(
         "facilidad", pregunta_dict.get("ease_factor", 2.5)
     )
-    pregunta_dict["intervalo"] = pregunta_dict.get(
+    intervalo_raw = pregunta_dict.get(
         "intervalo", pregunta_dict.get("interval", 1)
     )
+    if isinstance(intervalo_raw, bool) or not isinstance(intervalo_raw, (int, float)):
+        try:
+            intervalo_num = float(intervalo_raw)
+        except (TypeError, ValueError):
+            intervalo_num = 1
+    else:
+        intervalo_num = intervalo_raw
+    if not math.isfinite(intervalo_num):
+        intervalo_num = 1
+    pregunta_dict["intervalo"] = max(1, int(round(intervalo_num)))
+
     pregunta_dict["repeticiones"] = pregunta_dict.get(
         "repeticiones", pregunta_dict.get("repetitions", 0)
     )
@@ -297,8 +403,6 @@ def normalizar_pregunta_spaced_repetition(pregunta_dict: dict) -> dict:
         pregunta_dict.pop(campo_ingles, None)
 
     return pregunta_dict
-
-
 def cargar_config():
     """Carga la configuración guardada"""
     if config_path.exists():
@@ -1388,9 +1492,9 @@ async def guardar_nota_txt(datos: dict):
         
         # Construir ruta completa
         if carpeta:
-            ruta_completa = _cursos_db_usuario().base_path / carpeta / nombre_archivo
+            ruta_completa = _resolver_ruta_usuario(nombre_archivo, subcarpeta=carpeta)
         else:
-            ruta_completa = _cursos_db_usuario().base_path / nombre_archivo
+            ruta_completa = _resolver_ruta_usuario(nombre_archivo)
         
         # Crear carpeta si no existe
         ruta_completa.parent.mkdir(parents=True, exist_ok=True)
@@ -1400,6 +1504,8 @@ async def guardar_nota_txt(datos: dict):
             f.write(contenido)
         
         return {"success": True, "message": f"Nota guardada en {ruta_completa}"}
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"❌ Error guardando nota: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1413,16 +1519,16 @@ async def subir_imagen_nota(file: UploadFile = File(...), carpeta: str = Form(""
         
         # Crear carpeta de imágenes dentro de la carpeta de la nota
         if carpeta:
-            carpeta_imagenes = _cursos_db_usuario().base_path / carpeta / "imagenes"
+            carpeta_imagenes = _resolver_ruta_usuario("imagenes", subcarpeta=carpeta)
         else:
-            carpeta_imagenes = _cursos_db_usuario().base_path / "imagenes"
+            carpeta_imagenes = _resolver_ruta_usuario("imagenes")
         
         carpeta_imagenes.mkdir(parents=True, exist_ok=True)
         
         # Generar nombre único para la imagen
         extension = Path(file.filename).suffix or ".png"
         nombre_imagen = f"img_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}{extension}"
-        ruta_imagen = carpeta_imagenes / nombre_imagen
+        ruta_imagen = _resolver_ruta_usuario(nombre_imagen, subcarpeta=str(carpeta_imagenes.relative_to(_extracciones_usuario().resolve())))
         
         # Guardar imagen
         contenido = await file.read()
@@ -1430,7 +1536,7 @@ async def subir_imagen_nota(file: UploadFile = File(...), carpeta: str = Form(""
             f.write(contenido)
         
         # Retornar ruta relativa para usar en el frontend
-        ruta_relativa = str(ruta_imagen.relative_to(_cursos_db_usuario().base_path))
+        ruta_relativa = str(ruta_imagen.relative_to(_extracciones_usuario().resolve()))
         
         print(f"✅ Imagen guardada: {ruta_imagen}")
         
@@ -1440,6 +1546,8 @@ async def subir_imagen_nota(file: UploadFile = File(...), carpeta: str = Form(""
             "url": f"/api/imagen/{ruta_relativa.replace(chr(92), '/')}",
             "nombre": nombre_imagen
         }
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"❌ Error subiendo imagen: {e}")
         import traceback
@@ -1543,10 +1651,7 @@ async def guardar_contexto_ejercicio(datos: dict):
         nombre_archivo = nombre_archivo.replace('/', '_').replace('\\', '_')
         
         # Construir ruta completa
-        ruta_completa = _cursos_db_usuario().base_path / carpeta / nombre_archivo
-        
-        # Crear carpeta si no existe
-        ruta_completa.parent.mkdir(parents=True, exist_ok=True)
+        ruta_completa = _resolver_ruta_usuario(nombre_archivo, subcarpeta=carpeta, crear_padre=True)
         
         # Preparar contenido con metadatos
         contenido_completo = f"""# {titulo}
@@ -1565,16 +1670,18 @@ async def guardar_contexto_ejercicio(datos: dict):
         return {
             "success": True,
             "message": f"Contexto guardado exitosamente",
-            "ruta": str(ruta_completa.relative_to(_cursos_db_usuario().base_path)),
+            "ruta": str(ruta_completa.relative_to(_extracciones_usuario().resolve())),
             "archivo": nombre_archivo
         }
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"❌ Error guardando contexto: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/api/chat_anterior")
-async def chat_con_modelo(data: dict):
+async def chat_con_modelo_anterior(data: dict):
     """Endpoint para chatear con el modelo (soporta Ollama y GGUF)"""
     global generador_actual
     
@@ -1787,11 +1894,7 @@ async def extraer_pdf(file: UploadFile = File(...), carpeta: str = Form("")):
         print(f"   ✅ Texto extraído: {len(texto)} caracteres")
         
         # Determinar carpeta de destino
-        if carpeta:
-            carpeta_destino = _extracciones_usuario() / carpeta
-        else:
-            # Si no se especifica carpeta, usar la raíz de extracciones
-            carpeta_destino = _extracciones_usuario()
+        carpeta_destino = _resolver_ruta_usuario(carpeta or "", permitir_raiz=True)
         
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         
@@ -1811,13 +1914,15 @@ async def extraer_pdf(file: UploadFile = File(...), carpeta: str = Form("")):
         return {
             "success": True,
             "mensaje": "Archivo procesado exitosamente",
-            "archivo": str(archivo_salida.relative_to(_extracciones_usuario())),
+            "archivo": str(archivo_salida.relative_to(_extracciones_usuario().resolve())),
             "ruta_completa": str(archivo_salida),
             "caracteres": len(texto),
             "palabras": len(texto.split()),
             "carpeta": carpeta or "raíz"
         }
     
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"   ❌ Error: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Error al procesar archivo: {str(e)}")
@@ -1996,11 +2101,7 @@ async def listar_documentos_carpeta(carpeta: str = "", recursivo: bool = False):
         documentos = []
         
         # Base path
-        if carpeta:
-            # carpeta_base = EXTRACCIONES_PATH / carpeta
-            carpeta_base = _extracciones_usuario() / carpeta
-        else:
-            carpeta_base = _extracciones_usuario()
+        carpeta_base = _resolver_ruta_usuario(carpeta or "", permitir_raiz=True)
         
         if not carpeta_base.exists():
             return {"documentos": []}
@@ -2108,7 +2209,7 @@ async def explorar_archivos_por_tipo(tipo: str, ruta: str = ""):
             # Si hay ruta específica, listar items de esa carpeta
             else:
                 archivos = []
-                carpeta_seleccionada = extracciones_base / ruta
+                carpeta_seleccionada = _resolver_ruta_usuario(ruta, permitir_raiz=True)
                 archivo_json = carpeta_seleccionada / f"{tipo}.json"
                 if archivo_json.exists():
                     try:
@@ -2283,7 +2384,7 @@ async def explorar_archivos_por_tipo(tipo: str, ruta: str = ""):
                                     print(f"⚠️ Error leyendo {practicas_json}: {e}")
                 else:
                     # Listar prácticas de la carpeta específica desde practicas.json
-                    carpeta_seleccionada = extracciones_base / ruta
+                    carpeta_seleccionada = _resolver_ruta_usuario(ruta, permitir_raiz=True)
                     practicas_json = carpeta_seleccionada / 'practicas.json'
                     print(f"📂 Buscando prácticas en: {practicas_json}")
                     print(f"📂 ¿Existe?: {practicas_json.exists()}")
@@ -2425,8 +2526,10 @@ async def leer_contenido_archivo(data: dict):
             carpeta_nombre = partes[1]  # nombre de la carpeta (ej: 'Platzi', 'Sin carpeta')
             tipo = partes[2]  # 'notas', 'flashcards' o 'practicas'
             idx = int(partes[3])  # índice del item
+            if tipo not in ('notas', 'flashcards', 'practicas'):
+                raise HTTPException(status_code=400, detail="Tipo de recurso inválido.")
             
-            archivo_json = _extracciones_usuario() / carpeta_nombre / f"{tipo}.json"
+            archivo_json = _resolver_ruta_usuario(f"{tipo}.json", subcarpeta=carpeta_nombre)
             if archivo_json.exists():
                 with open(archivo_json, "r", encoding="utf-8") as f:
                     datos = json.load(f)
@@ -2573,8 +2676,12 @@ async def leer_contenido_archivo(data: dict):
         
         # Verificar si es un examen
         if ruta_normalizada.startswith('examenes/'):
-            examen_path = Path(ruta)
-            if examen_path.exists():
+            rel_examen = ruta_normalizada[len('examenes/'):]
+            examenes_root = EXAMENES_PATH.resolve()
+            examen_path = (examenes_root / rel_examen).resolve()
+            if not examen_path.is_relative_to(examenes_root):
+                raise HTTPException(status_code=403, detail="Acceso denegado: ruta fuera de examenes/.")
+            if examen_path.is_file():
                 with open(examen_path, 'r', encoding='utf-8') as f:
                     contenido = f.read()
                 return {
@@ -2587,11 +2694,12 @@ async def leer_contenido_archivo(data: dict):
         
         # Verificar si es una práctica
         if ruta_normalizada.startswith('extracciones/') and 'resultados_practicas' in ruta_normalizada:
-            practica_path = Path(ruta)
+            rel_practica = ruta_normalizada[len('extracciones/'):]
+            practica_path = _resolver_ruta_usuario(rel_practica)
             print(f"📂 Buscando práctica en: {practica_path}")
             print(f"📂 Existe: {practica_path.exists()}")
             
-            if practica_path.exists():
+            if practica_path.is_file():
                 with open(practica_path, 'r', encoding='utf-8') as f:
                     practica_data = json.load(f)
                 
@@ -3101,7 +3209,7 @@ async def generar_examen_bloque(datos: dict):
 
 
 @app.get("/api/arbol_antiguo")
-async def obtener_arbol(ruta: str = "", profundidad: int = 3):
+async def obtener_arbol_antiguo(ruta: str = "", profundidad: int = 3):
     """Obtiene el árbol completo de carpetas y documentos"""
     try:
         arbol = _cursos_db_usuario().obtener_arbol(ruta, max_depth=profundidad)
@@ -3324,37 +3432,68 @@ async def iniciar_buscador(datos: dict = None):
         raise HTTPException(status_code=500, detail=f"Error al iniciar buscador: {str(e)}")
 
 
+def _terminar_puerto_windows(puerto: int) -> None:
+    res = subprocess.run(
+        ["netstat", "-ano", "-p", "TCP"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    pids = set()
+    sufijo = f":{puerto}"
+    for linea in res.stdout.splitlines():
+        partes = linea.split()
+        if (
+            len(partes) >= 5
+            and partes[3].upper() == "LISTENING"
+            and partes[1].endswith(sufijo)
+            and partes[4].isdigit()
+        ):
+            pid = partes[4]
+            if int(pid) > 0:
+                pids.add(pid)
+
+    for pid in pids:
+        subprocess.run(
+            ["taskkill", "/PID", pid, "/T", "/F"],
+            capture_output=True,
+            check=False,
+        )
+
+
 @app.post("/api/buscador/detener")
 async def detener_buscador():
     """Detiene el buscador IA si está corriendo"""
     global _buscador_proceso
-    
+
     # Verificar si está corriendo
     if not _verificar_buscador_corriendo():
         return {"success": True, "mensaje": "El buscador no estaba corriendo"}
-    
+
     try:
-        # Intentar matar el proceso si lo tenemos
-        if _buscador_proceso:
-            _buscador_proceso.terminate()
+        # 1. Intentar terminar primero el proceso hijo directo
+        if _buscador_proceso is not None:
+            if _buscador_proceso.poll() is None:
+                _buscador_proceso.terminate()
+                try:
+                    _buscador_proceso.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    _buscador_proceso.kill()
+                    _buscador_proceso.wait(timeout=2)
             _buscador_proceso = None
-        
-        # También intentar matar cualquier proceso en el puerto 5001 (Windows)
-        if sys.platform == "win32":
-            subprocess.run(
-                'for /f "tokens=5" %p in (\'netstat -ano ^| findstr ":5001.*LISTENING"\') do taskkill /F /PID %p',
-                shell=True,
-                capture_output=True
-            )
-        
+
+        # 2. Respaldo en Windows solo si el puerto 5001 sigue activo
+        if sys.platform == "win32" and _verificar_buscador_corriendo():
+            _terminar_puerto_windows(5001)
+
         await asyncio.sleep(1)
-        
+
         # Verificar que se detuvo
         if not _verificar_buscador_corriendo():
             return {"success": True, "mensaje": "Buscador detenido correctamente"}
         else:
             return {"success": False, "mensaje": "El buscador sigue corriendo"}
-    
+
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error al detener buscador: {str(e)}")
 
@@ -3422,6 +3561,9 @@ async def generar_examen(datos: dict):
     print(f"{'='*60}\n")
     
     contenido = datos.get("contenido")
+    if not contenido:
+        raise HTTPException(status_code=400, detail="Falta el contenido para generar el examen")
+
     prompt_personalizado = datos.get("prompt_personalizado", "")
     prompt_sistema = datos.get("prompt_sistema", None)  # Prompt completo del sistema si se proporciona
     num_multiple = datos.get("num_multiple", 5)
@@ -3466,7 +3608,7 @@ async def generar_examen(datos: dict):
     print(f"   • Contexto (n_ctx): {ajustes.get('n_ctx', 4096)} tokens")
     print(f"   • Top P: 0.9")
     print(f"   • Repetición: 1.15")
-    print(f"\n📄 Longitud del contenido: {len(contenido) if contenido else 0} caracteres")
+    print(f"\n📄 Longitud del contenido: {len(contenido)} caracteres")
     if archivos:
         print(f"📚 Archivos cargados en contexto ({len(archivos)}):")
         for i, archivo in enumerate(archivos, 1):
@@ -3479,9 +3621,6 @@ async def generar_examen(datos: dict):
     else:
         print(f"📋 Usando prompt del sistema predeterminado")
     print(f"{'='*60}\n")
-    
-    if not contenido:
-        raise HTTPException(status_code=400, detail="Falta el contenido para generar el examen")
     
     # Inicializar progreso
     progreso_generacion[session_id] = {
@@ -3554,27 +3693,13 @@ async def generar_examen(datos: dict):
         )
         print(f"✅ Generadas {len(preguntas)} preguntas exitosamente")
         
-        # Mapear tipos de pregunta al formato esperado por la UI
-        tipo_map = {
-            'mcq': 'multiple',
-            'short_answer': 'corta',
-            'true_false': 'verdadero-falso',
-            'open_question': 'desarrollo'
-        }
-        
-        # Convertir a formato JSON y mapear tipos
+        # Convertir a JSON y normalizar directamente al estándar de Spaced Repetition
         callback_progreso(95, "Finalizando...")
-        preguntas_json = []
-        for p in preguntas:
-            p_dict = p.to_dict()
-            # Mapear el tipo al formato de la UI
-            if p_dict['tipo'] in tipo_map:
-                p_dict['tipo'] = tipo_map[p_dict['tipo']]
-            preguntas_json.append(p_dict)
-        
-        # 🔥 NORMALIZAR TODAS LAS PREGUNTAS PARA SPACED REPETITION
-        print(f"🔄 Normalizando {len(preguntas_json)} preguntas para Spaced Repetition...")
-        preguntas_json = [normalizar_pregunta_spaced_repetition(p) for p in preguntas_json]
+        print(f"🔄 Normalizando {len(preguntas)} preguntas para Spaced Repetition...")
+        preguntas_json = [
+            normalizar_pregunta_spaced_repetition(p.to_dict())
+            for p in preguntas
+        ]
         print(f"✅ Preguntas normalizadas con campos de repetición espaciada")
         
         # Marcar como completado
@@ -3615,7 +3740,6 @@ async def generar_examen(datos: dict):
             }
         
         raise HTTPException(status_code=500, detail=f"Error al generar examen: {str(e)}")
-
 
 @app.get("/api/progreso-examen/{session_id}")
 async def obtener_progreso_examen(session_id: str):
@@ -3742,11 +3866,17 @@ async def generar_practica(datos: dict):
                 ruta_path = Path(ruta_doc)
                 print(f"   📄 {idx}/{len(documentos)}: {ruta_path.name}")
                 
-                # Si la ruta no es absoluta, intentar desde extracciones/
-                if not ruta_path.exists():
-                    ruta_alternativa = _extracciones_usuario() / ruta_doc
-                    if ruta_alternativa.exists():
-                        ruta_path = ruta_alternativa
+                # Validar que la ruta pertenezca a la carpeta del usuario
+                if ruta_path.is_absolute():
+                    raiz_usuario = _extracciones_usuario().resolve()
+                    try:
+                        ruta_path = ruta_path.resolve()
+                        ruta_path.relative_to(raiz_usuario)
+                    except ValueError:
+                        print(f"      ⛔ Ruta absoluta fuera del espacio del usuario: {ruta_doc}")
+                        continue
+                else:
+                    ruta_path = _resolver_ruta_usuario(ruta_doc)
                 
                 if ruta_path.exists():
                     texto_doc = obtener_texto(str(ruta_path))
@@ -3770,7 +3900,7 @@ async def generar_practica(datos: dict):
     elif tipo_fuente == "carpeta" and ruta:
         print(f"⚠️ No se recibieron documentos pero es tipo carpeta. Buscando archivos en: {ruta}")
         try:
-            carpeta_path = _extracciones_usuario() / ruta
+            carpeta_path = _resolver_ruta_usuario(ruta, permitir_raiz=True)
             print(f"   📂 Carpeta completa: {carpeta_path}")
             
             if carpeta_path.exists() and carpeta_path.is_dir():
@@ -3812,15 +3942,19 @@ async def generar_practica(datos: dict):
             print(f"   Existe? {ruta_path.exists()}")
             print(f"   Es absoluta? {ruta_path.is_absolute()}")
             
-            # Si la ruta no existe, intentar desde extracciones/
-            if not ruta_path.exists():
-                ruta_alternativa = _extracciones_usuario() / ruta
-                print(f"   Intentando ruta alternativa: {ruta_alternativa}")
-                print(f"   Existe alternativa? {ruta_alternativa.exists()}")
-                if ruta_alternativa.exists():
-                    ruta_path = ruta_alternativa
+            # Si la ruta es absoluta, validar que pertenezca al usuario; si es relativa, resolver con _resolver_ruta_usuario
+            if ruta_path.is_absolute():
+                raiz_usuario = _extracciones_usuario().resolve()
+                try:
+                    ruta_path = ruta_path.resolve()
+                    ruta_path.relative_to(raiz_usuario)
+                except ValueError:
+                    print(f"   ⛔ Ruta absoluta fuera del espacio del usuario: {ruta}")
+                    ruta_path = None
+            else:
+                ruta_path = _resolver_ruta_usuario(ruta)
             
-            if ruta_path.exists():
+            if ruta_path and ruta_path.exists():
                 contenido = obtener_texto(str(ruta_path))
                 print(f"✅ Contenido cargado: {len(contenido)} caracteres")
                 print(f"   Primeros 150 chars: {contenido[:150]}...")
@@ -4629,8 +4763,7 @@ async def evaluar_examen(datos: dict):
             guardar_archivo_nuevo = True
             archivo_existente = None
             if es_practica and carpeta_path:
-                carpeta_limpia = carpeta_path.replace('/', '\\')
-                carpeta_destino = _extracciones_usuario() / carpeta_limpia
+                carpeta_destino = _resolver_ruta_usuario(carpeta_path, permitir_raiz=True)
                 # Buscar archivos de práctica (pausados o normales)
                 archivos_practica = list(carpeta_destino.glob("practica_*.json"))
                 if archivos_practica:
@@ -4647,7 +4780,7 @@ async def evaluar_examen(datos: dict):
                         # Sin carpeta: usar carpeta por defecto en extracciones
                         carpeta_path = "Examenes_Generales"
                         carpeta_nombre = "Exámenes Generales"
-                        carpeta_destino = _extracciones_usuario() / carpeta_path
+                        carpeta_destino = _resolver_ruta_usuario(carpeta_path)
                         print(f"💾 Guardando en carpeta por defecto: {carpeta_destino}")
                     else:
                         # 🔥 GUARDAR EN LA MISMA CARPETA DE EXTRACCIONES (NUNCA en Practicas/)
@@ -4658,7 +4791,7 @@ async def evaluar_examen(datos: dict):
                         carpeta_nombre = carpeta_path.split('/')[-1] if '/' in carpeta_path else carpeta_path.split('\\')[-1]
                         
                         # 🔥 GUARDAR DIRECTAMENTE EN extracciones/{carpeta}/ (NO en Practicas/)
-                        carpeta_destino = _extracciones_usuario() / carpeta_path
+                        carpeta_destino = _resolver_ruta_usuario(carpeta_path, permitir_raiz=True)
                         print(f"🔥 CARPETA DESTINO FINAL = {carpeta_destino}")
                     
                     # Crear estructura de carpetas
@@ -4799,8 +4932,8 @@ async def evaluar_respuesta_textual(datos: dict):
         
         # Construir prompt de evaluación (tipos que usan IA / open_question, etc.)
         historial_intentos = "\n".join([
-            f"Intento {i+1} (puntuación {int.get('puntuacion', 0)}/10): {int.get('respuesta', '')}\nFeedback: {int.get('feedback', '')}"
-            for i, int in enumerate(intentos_previos)
+            f"Intento {i+1} (puntuación {intento.get('puntuacion', 0)}/10): {intento.get('respuesta', '')}\nFeedback: {intento.get('feedback', '')}"
+            for i, intento in enumerate(intentos_previos)
         ]) if intentos_previos else "Primer intento"
         
         seccion_palabras_clave = ""
@@ -5491,14 +5624,9 @@ async def pausar_examen(datos: dict):
 
 @app.post("/api/examenes/guardar-temporal")
 async def guardar_examen_temporal(datos: dict):
-    """Guarda el examen en curso localmente para recuperarlo después"""
+    """Guarda el examen en curso aislado por cuenta para recuperarlo después"""
     try:
-        # Crear carpeta temporal si no existe
-        carpeta_temp = Path("temp_examenes")
-        carpeta_temp.mkdir(exist_ok=True)
-        
-        # Siempre usar el mismo archivo para el examen temporal
-        archivo_temp = carpeta_temp / "examen_en_curso.json"
+        archivo_temp = _resolver_ruta_usuario("temp_examenes/examen_en_curso.json", crear_padre=True)
         
         datos_examen = {
             "preguntas": datos.get("preguntas", []),
@@ -5521,9 +5649,9 @@ async def guardar_examen_temporal(datos: dict):
 
 @app.get("/api/examenes/cargar-temporal")
 async def cargar_examen_temporal():
-    """Carga el examen temporal si existe"""
+    """Carga el examen temporal de la cuenta si existe"""
     try:
-        archivo_temp = Path("temp_examenes/examen_en_curso.json")
+        archivo_temp = _resolver_ruta_usuario("temp_examenes/examen_en_curso.json")
         
         if not archivo_temp.exists():
             return {"success": False, "message": "No hay examen temporal guardado"}
@@ -5544,9 +5672,9 @@ async def cargar_examen_temporal():
 
 @app.delete("/api/examenes/limpiar-temporal")
 async def limpiar_examen_temporal():
-    """Elimina el examen temporal"""
+    """Elimina el examen temporal de la cuenta"""
     try:
-        archivo_temp = Path("temp_examenes/examen_en_curso.json")
+        archivo_temp = _resolver_ruta_usuario("temp_examenes/examen_en_curso.json")
         
         if archivo_temp.exists():
             archivo_temp.unlink()
@@ -5602,24 +5730,29 @@ async def eliminar_examen(ruta: str, archivo: str):
         ubicaciones_busqueda = []
         
         # 🔥 BUSCAR EN TODAS LAS UBICACIONES POSIBLES (eliminar duplicados)
-        base_examenes = _extracciones_usuario()
+        if not archivo or Path(archivo).name != archivo or ".." in archivo:
+            raise HTTPException(status_code=400, detail="Nombre de archivo inválido.")
+        carpeta_examen = _resolver_ruta_usuario(ruta, permitir_raiz=True)
         
         # 1. extracciones/{ruta}/archivo
-        ubicaciones_busqueda.append(base_examenes / ruta / archivo)
+        ubicaciones_busqueda.append(_resolver_ruta_usuario(archivo, subcarpeta=ruta))
         
         # 2. extracciones/{ruta}/examenes_progreso/archivo
-        ubicaciones_busqueda.append(base_examenes / ruta / "examenes_progreso" / archivo)
+        ubicaciones_busqueda.append(_resolver_ruta_usuario(f"examenes_progreso/{archivo}", subcarpeta=ruta))
         
         # 3. extracciones/{ruta}/resultados_examenes/archivo (legacy)
-        ubicaciones_busqueda.append(base_examenes / ruta / "resultados_examenes" / archivo)
+        ubicaciones_busqueda.append(_resolver_ruta_usuario(f"resultados_examenes/{archivo}", subcarpeta=ruta))
         
-        # 4. examenes/{ruta}/archivo (vieja estructura)
-        old_base = Path("examenes")
-        ubicaciones_busqueda.append(old_base / ruta / archivo)
-        ubicaciones_busqueda.append(old_base / ruta / "examenes_progreso" / archivo)
+        # 4. examenes/{ruta}/archivo (vieja estructura) - validado dentro de examenes/
+        old_base = Path("examenes").resolve()
+        rel_examen = carpeta_examen.relative_to(_extracciones_usuario().resolve())
+        for old_candidate in (old_base / rel_examen / archivo, old_base / rel_examen / "examenes_progreso" / archivo):
+            old_resolved = old_candidate.resolve()
+            if old_resolved.is_relative_to(old_base):
+                ubicaciones_busqueda.append(old_resolved)
         
         # 5. extracciones/Practicas/{ruta}/archivo (por si hay copias mal ubicadas)
-        ubicaciones_busqueda.append(base_examenes / "Practicas" / ruta / archivo)
+        ubicaciones_busqueda.append(_resolver_ruta_usuario(f"{rel_examen.as_posix()}/{archivo}" if str(rel_examen) != "." else archivo, subcarpeta="Practicas"))
         
         print(f"   Buscando en {len(ubicaciones_busqueda)} ubicaciones posibles...")
         
@@ -5652,13 +5785,9 @@ async def listar_carpetas_examenes(ruta: str = ""):
         print(f"🔍 GET /api/examenes/carpetas - ruta: '{ruta}'")
         print(f"{'='*60}")
         
-        base_examenes = _extracciones_usuario()  # 🔥 Cambio: buscar en extracciones/
-        
         # Construir ruta completa
-        if ruta:
-            ruta_completa = base_examenes / ruta
-        else:
-            ruta_completa = base_examenes
+        base_examenes = _extracciones_usuario()
+        ruta_completa = _resolver_ruta_usuario(ruta or "", permitir_raiz=True)
         
         print(f"📁 Ruta completa: {ruta_completa}")
         print(f"   Existe: {ruta_completa.exists()}")
@@ -5951,7 +6080,70 @@ def _extracciones_usuario() -> Path:
 def _cursos_db_usuario() -> CursosDatabase:
     return CursosDatabase(str(_extracciones_usuario()))
 
+def _resolver_ruta_usuario(
+    ruta_relativa: str,
+    subcarpeta: str | None = None,
+    *,
+    permitir_raiz: bool = False,
+    crear_padre: bool = False,
+) -> Path:
+    if not isinstance(ruta_relativa, str) or "\x00" in ruta_relativa:
+        raise HTTPException(status_code=400, detail="Ruta inválida.")
 
+    texto = ruta_relativa.strip()
+    limpia = texto.replace("\\", "/")
+
+    # Bloquea rutas absolutas POSIX, Windows (C:\...), UNC (\\servidor\...) y relativas a unidad (C:foo)
+    if (
+        limpia.startswith("/")
+        or Path(texto).is_absolute()
+        or bool(Path(texto).drive)
+        or (len(limpia) >= 2 and limpia[1] == ":")
+    ):
+        raise HTTPException(status_code=400, detail="No se permiten rutas absolutas.")
+
+    if not limpia or limpia == ".":
+        if not permitir_raiz:
+            raise HTTPException(status_code=400, detail="Ruta vacía no permitida.")
+        limpia = ""
+
+    raiz_usuario = Path(_extracciones_usuario()).resolve()
+    base = raiz_usuario
+
+    if subcarpeta is not None:
+        if not isinstance(subcarpeta, str) or "\x00" in subcarpeta:
+            raise HTTPException(status_code=400, detail="Subcarpeta inválida.")
+        sub_texto = subcarpeta.strip()
+        sub_limpia = sub_texto.replace("\\", "/")
+        if sub_limpia:
+            if (
+                sub_limpia.startswith("/")
+                or Path(sub_texto).is_absolute()
+                or bool(Path(sub_texto).drive)
+                or (len(sub_limpia) >= 2 and sub_limpia[1] == ":")
+            ):
+                raise HTTPException(status_code=400, detail="Subcarpeta inválida.")
+            base = (raiz_usuario / sub_limpia).resolve()
+            try:
+                base.relative_to(raiz_usuario)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Subcarpeta inválida.")
+
+    destino = (base / limpia).resolve() if limpia else base
+    try:
+        destino.relative_to(base)
+    except ValueError:
+        raise HTTPException(
+            status_code=403,
+            detail="Acceso denegado: la ruta sale del directorio de la cuenta.",
+        )
+
+    if not permitir_raiz and destino == base:
+        raise HTTPException(status_code=400, detail="Ruta vacía no permitida.")
+
+    if crear_padre and destino != base:
+        destino.parent.mkdir(parents=True, exist_ok=True)
+    return destino
 EXAMENES_PATH = Path("examenes")  # 🔥 NUEVA RUTA PARA EXÁMENES (paralela a extracciones/)
 PRACTICAS_PATH = Path("practicas")  # 🔥 NUEVA RUTA PARA PRÁCTICAS (paralela a extracciones/)
 
@@ -6209,12 +6401,16 @@ def get_datos(tipo: str):
         
         else:
             # Para otros tipos, usar el archivo central
-            archivo = _extracciones_usuario() / tipo / f"{tipo}.json"
+            if not re.fullmatch(r"[a-zA-Z0-9_-]+", tipo or ""):
+                raise HTTPException(status_code=400, detail="Tipo inválido.")
+            archivo = _resolver_ruta_usuario(f"{tipo}.json", subcarpeta=tipo)
             if archivo.exists():
                 with open(archivo, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 return JSONResponse(content=data)
             return JSONResponse(content=[])
+    except HTTPException:
+        raise
     except Exception as e:
         return JSONResponse(content={"error": str(e)}, status_code=500)
 
@@ -6231,12 +6427,16 @@ async def set_datos(tipo: str, request: Request):
                 },
                 status_code=400,
             )
-        carpeta = _extracciones_usuario() / tipo
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", tipo or ""):
+            raise HTTPException(status_code=400, detail="Tipo inválido.")
+        carpeta = _resolver_ruta_usuario(tipo)
         carpeta.mkdir(parents=True, exist_ok=True)
-        archivo = carpeta / f"{tipo}.json"
+        archivo = _resolver_ruta_usuario(f"{tipo}.json", subcarpeta=tipo)
         with open(archivo, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         return JSONResponse(content={"ok": True, "count": len(data) if isinstance(data, list) else 1})
+    except HTTPException:
+        raise
     except Exception as e:
         return JSONResponse(content={"error": str(e)}, status_code=500)
 
@@ -6253,10 +6453,10 @@ async def guardar_flashcard_carpeta(request: Request):
         
         # Determinar ruta del archivo
         if carpeta_ruta:
-            carpeta_destino = _extracciones_usuario() / carpeta_ruta
+            carpeta_destino = _resolver_ruta_usuario(carpeta_ruta, permitir_raiz=True)
         else:
             # Si no hay carpeta, usar carpeta central de flashcards
-            carpeta_destino = _extracciones_usuario() / "flashcards"
+            carpeta_destino = _resolver_ruta_usuario("flashcards")
         
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         archivo_flashcards = carpeta_destino / "flashcards.json"
@@ -6295,6 +6495,8 @@ async def guardar_flashcard_carpeta(request: Request):
             "count": len(flashcards_existentes),
             "archivo": str(archivo_flashcards)
         })
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"❌ Error guardando flashcard: {e}")
         import traceback
@@ -6306,15 +6508,17 @@ def get_flashcards_carpeta(carpeta_ruta: str):
     """Obtiene flashcards de una carpeta específica"""
     try:
         if carpeta_ruta:
-            archivo = _extracciones_usuario() / carpeta_ruta / "flashcards.json"
+            archivo = _resolver_ruta_usuario("flashcards.json", subcarpeta=carpeta_ruta)
         else:
-            archivo = _extracciones_usuario() / "flashcards" / "flashcards.json"
+            archivo = _resolver_ruta_usuario("flashcards/flashcards.json")
         
         if archivo.exists():
             with open(archivo, "r", encoding="utf-8") as f:
                 flashcards = json.load(f)
             return JSONResponse(content=flashcards)
         return JSONResponse(content=[])
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"❌ Error leyendo flashcards de {carpeta_ruta}: {e}")
         return JSONResponse(content={"error": str(e)}, status_code=500)
@@ -6327,7 +6531,7 @@ def delete_flashcard(flashcard_id: str, carpeta: str = ""):
         print(f"   Carpeta especificada: '{carpeta}'")
         
         if carpeta:
-            archivo = _extracciones_usuario() / carpeta / "flashcards.json"
+            archivo = _resolver_ruta_usuario("flashcards.json", subcarpeta=carpeta)
             print(f"   Buscando en: {archivo}")
         else:
             # Buscar en todas las carpetas
@@ -6378,6 +6582,8 @@ def delete_flashcard(flashcard_id: str, carpeta: str = ""):
             "count": len(flashcards_filtradas),
             "carpeta": str(archivo.parent.name)
         })
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"❌ Error eliminando flashcard {flashcard_id}: {e}")
         import traceback
@@ -6400,7 +6606,7 @@ async def mover_carpeta_flashcards(request: Request):
         ruta_origen = ruta_origen.replace("\\", "/")
         ruta_destino = ruta_destino.replace("\\", "/")
 
-        carpeta_origen = _extracciones_usuario() / ruta_origen
+        carpeta_origen = _resolver_ruta_usuario(ruta_origen)
         if not carpeta_origen.exists():
             raise HTTPException(status_code=404, detail=f"La carpeta origen no existe: {ruta_origen}")
 
@@ -6408,9 +6614,9 @@ async def mover_carpeta_flashcards(request: Request):
 
         # Construir ruta de destino final
         if ruta_destino:
-            carpeta_destino_final = _extracciones_usuario() / ruta_destino / nombre_carpeta
+            carpeta_destino_final = _resolver_ruta_usuario(nombre_carpeta, subcarpeta=ruta_destino)
         else:
-            carpeta_destino_final = _extracciones_usuario() / nombre_carpeta
+            carpeta_destino_final = _resolver_ruta_usuario(nombre_carpeta)
 
         # Validar que no se mueva a sí misma
         if carpeta_origen.resolve() == carpeta_destino_final.resolve():
@@ -6788,7 +6994,7 @@ async def guardar_practica_individual(request: Request):
             print(f"✅ Preguntas normalizadas para Spaced Repetition")
         
         # Construir ruta de carpeta destino (la misma donde está el documento de origen)
-        carpeta_destino = _extracciones_usuario() / carpeta_ruta
+        carpeta_destino = _resolver_ruta_usuario(carpeta_ruta, permitir_raiz=True)
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         
         # Generar nombre de archivo con timestamp
@@ -6819,6 +7025,8 @@ async def guardar_practica_individual(request: Request):
             "ruta_completa": str(archivo_path),
             "practica": practica,
         })
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"❌ Error guardando práctica individual: {e}")
         import traceback
@@ -7099,24 +7307,6 @@ def get_practicas():
                             print(f"      Error: {je}")
                         except Exception as e:
                             print(f"   ❌ Error leyendo {archivo}: {e}")
-        print(f"🔍 Buscando en resultados_practicas/...")
-        
-        for carpeta in _extracciones_usuario().iterdir():
-            if carpeta.is_dir():
-                resultados_path = carpeta / "resultados_practicas"
-                if resultados_path.exists() and resultados_path.is_dir():
-                    archivos = list(resultados_path.glob("*.json"))
-                    for archivo in archivos:
-                        try:
-                            with open(archivo, "r", encoding="utf-8") as f:
-                                practica = json.load(f)
-                                # Verificar que tenga es_practica=true
-                                if practica.get("es_practica"):
-                                    agregar_practica(practica, 2)
-                                    practicas_individuales_count += 1
-                                    print(f"   ✅ Cargada (legacy): {archivo.name} (id: {practica.get('id')})")
-                        except Exception as e:
-                            print(f"   ❌ Error leyendo {archivo}: {e}")
         
         print(f"\n📊 RESUMEN:")
         print(f"   📁 practicas.json: {practicas_json_count}")
@@ -7186,7 +7376,7 @@ def delete_practica(practica_id: str, carpeta: str = ""):
         # 1. Si se especifica carpeta, buscar primero ahí (en ambos archivos)
         if carpeta:
             for nombre_archivo in ["practicas.json", "practicasArchivos.json"]:
-                archivo_carpeta = _extracciones_usuario() / carpeta / nombre_archivo
+                archivo_carpeta = _resolver_ruta_usuario(nombre_archivo, subcarpeta=carpeta)
                 print(f"   Buscando en: {archivo_carpeta}")
                 if archivo_carpeta.exists():
                     with open(archivo_carpeta, "r", encoding="utf-8") as f:
@@ -7440,9 +7630,7 @@ async def eliminar_pregunta_practica(request: Request):
         
         # MÉTODO 1: Buscar por archivo y carpeta_ruta
         if archivo and carpeta_ruta:
-            carpeta_limpia = carpeta_ruta.replace('/', '\\')
-            carpeta_destino = _extracciones_usuario() / carpeta_limpia
-            archivo_path = carpeta_destino / archivo
+            archivo_path = _resolver_ruta_usuario(archivo, subcarpeta=carpeta_ruta)
             
             print(f"   🔍 Buscando en ruta exacta: {archivo_path}")
             if archivo_path.exists():
@@ -7450,6 +7638,8 @@ async def eliminar_pregunta_practica(request: Request):
         
         # MÉTODO 2: Buscar por nombre de archivo en todas las carpetas
         if not archivo_encontrado and archivo:
+            if Path(archivo).name != archivo or ".." in archivo:
+                raise HTTPException(status_code=400, detail="Nombre de archivo inválido.")
             for archivo_json in _extracciones_usuario().rglob(archivo):
                 archivo_encontrado = archivo_json
                 print(f"   ✅ Encontrado por nombre: {archivo_encontrado}")
@@ -7564,13 +7754,13 @@ async def regenerar_pregunta_practica(request: Request):
         archivo_encontrado = None
         
         if archivo and carpeta_ruta:
-            carpeta_limpia = carpeta_ruta.replace('/', '\\')
-            carpeta_destino = _extracciones_usuario() / carpeta_limpia
-            archivo_path = carpeta_destino / archivo
+            archivo_path = _resolver_ruta_usuario(archivo, subcarpeta=carpeta_ruta)
             if archivo_path.exists():
                 archivo_encontrado = archivo_path
         
         if not archivo_encontrado and archivo:
+            if Path(archivo).name != archivo or ".." in archivo:
+                raise HTTPException(status_code=400, detail="Nombre de archivo inválido.")
             for archivo_json in _extracciones_usuario().rglob(archivo):
                 archivo_encontrado = archivo_json
                 break
@@ -7606,7 +7796,7 @@ async def regenerar_pregunta_practica(request: Request):
         if carpeta_path:
             # Intentar cargar contenido del documento original
             try:
-                carpeta_completa = _extracciones_usuario() / carpeta_path.replace('/', '\\')
+                carpeta_completa = _resolver_ruta_usuario(carpeta_path, permitir_raiz=True)
                 for ext in [".txt", ".md", ".pdf"]:
                     for doc in carpeta_completa.glob(f"*{ext}"):
                         texto = obtener_texto(str(doc))
@@ -7790,13 +7980,13 @@ async def apelar_respuesta_practica(request: Request):
         archivo_encontrado = None
         
         if archivo and carpeta_ruta:
-            carpeta_limpia = carpeta_ruta.replace('/', '\\')
-            carpeta_destino = _extracciones_usuario() / carpeta_limpia
-            archivo_path = carpeta_destino / archivo
+            archivo_path = _resolver_ruta_usuario(archivo, subcarpeta=carpeta_ruta)
             if archivo_path.exists():
                 archivo_encontrado = archivo_path
         
         if not archivo_encontrado and archivo:
+            if Path(archivo).name != archivo or ".." in archivo:
+                raise HTTPException(status_code=400, detail="Nombre de archivo inválido.")
             for archivo_json in _extracciones_usuario().rglob(archivo):
                 archivo_encontrado = archivo_json
                 break
@@ -8014,21 +8204,26 @@ async def eliminar_practica(request: Request):
                     ruta_relativa = ruta_normalizada[
                         indice_extracciones + len("extracciones/"):
                     ].lstrip("/")
-                    candidata = (_extracciones_usuario() / ruta_relativa).resolve()
+                    try:
+                        return _resolver_ruta_usuario(ruta_relativa)
+                    except HTTPException:
+                        return None
                 else:
                     if ruta_normalizada.startswith(("data:", "http://", "https://")):
                         return None
                     ruta = Path(ruta_normalizada)
                     if not ruta.is_absolute() and carpeta_base:
                         candidata = (Path(carpeta_base) / ruta.name).resolve()
+                        try:
+                            candidata.relative_to(_extracciones_usuario().resolve())
+                        except ValueError:
+                            return None
+                        return candidata
                     else:
-                        candidata = (_extracciones_usuario() / ruta).resolve()
-
-                try:
-                    candidata.relative_to(_extracciones_usuario().resolve())
-                except ValueError:
-                    return None
-                return candidata
+                        try:
+                            return _resolver_ruta_usuario(ruta_normalizada)
+                        except HTTPException:
+                            return None
 
             def expandir_referencias(valor):
                 if isinstance(valor, (list, tuple)):
@@ -8077,10 +8272,8 @@ async def eliminar_practica(request: Request):
         
         # MÉTODO 1: Intentar eliminar archivo individual en la ruta exacta
         if archivo and carpeta_ruta:
-            # Normalizar ruta
-            carpeta_limpia = carpeta_ruta.replace('/', '\\')
-            carpeta_destino = _extracciones_usuario() / carpeta_limpia
-            archivo_path = carpeta_destino / archivo
+            carpeta_destino = _resolver_ruta_usuario(carpeta_ruta, permitir_raiz=True)
+            archivo_path = _resolver_ruta_usuario(archivo, subcarpeta=carpeta_ruta)
             
             print(f"   🔍 Buscando en ruta exacta: {archivo_path}")
             if archivo_path.exists():
@@ -8098,6 +8291,8 @@ async def eliminar_practica(request: Request):
         
         # MÉTODO 2: Buscar archivo practica_*.json por nombre en todas las carpetas
         if not eliminado and archivo:
+            if Path(archivo).name != archivo or ".." in archivo:
+                raise HTTPException(status_code=400, detail="Nombre de archivo inválido.")
             print(f"🔍 Buscando archivo {archivo} en todas las carpetas...")
             for archivo_encontrado in _extracciones_usuario().rglob(archivo):
                 try:
@@ -8257,11 +8452,15 @@ async def actualizar_archivo_examen(request: Request):
         if not carpeta_ruta:
             return JSONResponse(content={"error": "No se especificó carpeta_ruta"}, status_code=400)
         
-        # 🔥 BUSCAR EN NUEVA ESTRUCTURA: examenes/{carpeta}/examen_*.json
-        carpeta_destino_nueva = EXAMENES_PATH / carpeta_ruta
-        
         # LEGACY: También buscar en extracciones/{carpeta}/resultados_examenes/
-        carpeta_destino_legacy = _extracciones_usuario() / carpeta_ruta / "resultados_examenes"
+        carpeta_destino_legacy = _resolver_ruta_usuario("resultados_examenes", subcarpeta=carpeta_ruta)
+        rel_examen = carpeta_destino_legacy.parent.relative_to(_extracciones_usuario().resolve())
+        examenes_root = EXAMENES_PATH.resolve()
+        carpeta_destino_nueva = (examenes_root / rel_examen).resolve()
+        if not carpeta_destino_nueva.is_relative_to(examenes_root):
+            raise HTTPException(status_code=400, detail="Ruta de examen inválida.")
+        if archivo_nombre and (Path(archivo_nombre).name != archivo_nombre or ".." in archivo_nombre):
+            raise HTTPException(status_code=400, detail="Nombre de archivo de examen inválido.")
         
         archivo_path = None
         
@@ -8334,10 +8533,7 @@ async def guardar_nota_carpeta(request: Request):
             return JSONResponse(content={"error": "No se proporcionó nota"}, status_code=400)
         
         # Determinar carpeta destino en extracciones/
-        if carpeta:
-            carpeta_destino = _extracciones_usuario() / carpeta
-        else:
-            carpeta_destino = _extracciones_usuario()
+        carpeta_destino = _resolver_ruta_usuario(carpeta or "", permitir_raiz=True)
         
         carpeta_destino.mkdir(parents=True, exist_ok=True)
         archivo = carpeta_destino / "notas.json"
@@ -8569,7 +8765,7 @@ def delete_nota(nota_id: str, carpeta: str = ""):
         archivo = None
         
         if carpeta:
-            archivo = _extracciones_usuario() / carpeta / "notas.json"
+            archivo = _resolver_ruta_usuario("notas.json", subcarpeta=carpeta)
             if not archivo.exists():
                 # Intentar buscar en subcarpetas
                 for carpeta_path in _extracciones_usuario().rglob("notas.json"):
@@ -8634,6 +8830,628 @@ def get_sesiones_completadas():
         return JSONResponse(content=[])
     except Exception as e:
         return JSONResponse(content={"error": str(e)}, status_code=500)
+
+# ============================================================
+# RESPALDO Y RESTAURACIÓN EN .ZIP (PC)
+# ============================================================
+CARPETAS_RESPALDO = [
+    "datos_persistentes",
+    "chats",
+    "chats_historial",
+    "extracciones",
+    "examenes_de_archivos",
+    "logs_practicas_detallado",
+    "indice_busqueda",
+    "md",
+    "imagenes",
+]
+TLS_BACKUP_PREFIX = "_examinator_tls"
+
+
+def _tls_dir_local() -> Optional[Path]:
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if not local_appdata:
+        return None
+    return (Path(local_appdata) / "Examinator" / "tls").resolve()
+
+
+class VerificarMaestraPayload(BaseModel):
+    password: str
+    username: Optional[str] = None
+
+
+def exigir_password_maestra(password_recibida: str | None) -> None:
+    password_maestra = os.environ.get("EXAMINATOR_MASTER_BACKUP_PASSWORD", "")
+    if not password_maestra:
+        raise HTTPException(
+            status_code=503,
+            detail="La contraseña maestra no está configurada en el servidor.",
+        )
+    if not password_recibida or not hmac.compare_digest(
+        password_recibida.encode("utf-8"),
+        password_maestra.encode("utf-8"),
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Contraseña maestra incorrecta.",
+        )
+
+
+def _exigir_superusuario_respaldo(username: str, request: Request, accion: str = "realizar esta operación") -> None:
+    """Permite respaldo/restauración global si la sesión es superusuario o si se envían credenciales maestras válidas."""
+    if _es_superusuario(username):
+        return
+    master_user = (request.headers.get("X-Master-Backup-User") or "").strip()
+    master_pass = request.headers.get("X-Master-Backup-Password") or ""
+    if master_user and master_pass:
+        if not _es_superusuario(master_user):
+            raise HTTPException(
+                status_code=403,
+                detail="Usuario superusuario incorrecto.",
+            )
+        exigir_password_maestra(master_pass)
+        return
+    raise HTTPException(
+        status_code=403,
+        detail=f"Solo el superusuario puede {accion}.",
+    )
+
+
+class ResetPasswordPayload(BaseModel):
+    username: str
+    new_password: str
+
+
+@app.post("/api/backup/verify-master")
+def verify_master_backup_password(payload: VerificarMaestraPayload):
+    if payload.username is not None and payload.username.strip():
+        if not _es_superusuario(payload.username.strip()):
+            raise HTTPException(
+                status_code=403,
+                detail="Usuario superusuario incorrecto.",
+            )
+    exigir_password_maestra(payload.password)
+    return {"ok": True}
+
+
+@app.get("/api/admin/accounts")
+def admin_list_accounts(request: Request):
+    username = _account_username_from_request(request)
+    if not username:
+        raise HTTPException(status_code=401, detail="Inicia sesión para consultar cuentas.")
+    _exigir_superusuario_respaldo(username, request, "listar las cuentas")
+    return {"accounts": _account_store().list_accounts()}
+
+
+@app.post("/api/admin/reset-password")
+def admin_reset_password(payload: ResetPasswordPayload, request: Request):
+    requester = _account_username_from_request(request)
+    if not requester:
+        raise HTTPException(status_code=401, detail="Inicia sesión para restablecer contraseñas.")
+    _exigir_superusuario_respaldo(requester, request, "restablecer contraseñas")
+    try:
+        _account_store().reset_password(payload.username, payload.new_password)
+        return {"ok": True, "username": payload.username.strip().lower()}
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+
+def _iterar_archivo_temporal(archivo_tmp, chunk_size: int = 1024 * 1024):
+    try:
+        while True:
+            bloque = archivo_tmp.read(chunk_size)
+            if not bloque:
+                break
+            yield bloque
+    finally:
+        archivo_tmp.close()
+
+@app.post("/api/backup/bootstrap-import")
+async def bootstrap_importar_respaldo_zip(
+    request: Request,
+    file: UploadFile = File(...),
+    username: str = Form(...),
+    password: str = Form(...),
+):
+    """Permite importar un respaldo global (.zip) desde la pantalla de inicio de sesión
+    validando el superusuario y contraseña guardados DENTRO del propio .zip."""
+    if not _request_is_local(request):
+        raise HTTPException(
+            status_code=403,
+            detail="La restauración inicial debe realizarse desde la misma PC.",
+        )
+
+    username_norm = str(username or "").strip().lower()
+    password_val = str(password or "")
+    if not username_norm or not password_val:
+        raise HTTPException(
+            status_code=400,
+            detail="Ingresa el superusuario y la contraseña del respaldo.",
+        )
+
+    base_dir = Path(__file__).resolve().parent
+    tmp = tempfile.TemporaryFile()
+    total_bytes = 0
+    restaurados = 0
+    bytes_extraidos = 0
+    procesados = 0
+
+    try:
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            total_bytes += len(chunk)
+            if total_bytes > MAX_BACKUP_ZIP_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="El archivo .zip supera el tamaño máximo permitido (200 MB).",
+                )
+            tmp.write(chunk)
+
+        if total_bytes == 0:
+            raise HTTPException(status_code=400, detail="El archivo .zip está vacío.")
+
+        tmp.seek(0)
+        with zipfile.ZipFile(tmp, "r") as zf:
+            if "manifest.json" not in zf.namelist():
+                raise HTTPException(
+                    status_code=400,
+                    detail="El archivo .zip no es un respaldo válido de Examinator.",
+                )
+            manifest_info = zf.getinfo("manifest.json")
+            if manifest_info.file_size > MAX_MANIFEST_BYTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail="El manifest.json es demasiado grande.",
+                )
+            with zf.open(manifest_info) as mf:
+                manifest = json.loads(mf.read(MAX_MANIFEST_BYTES + 1).decode("utf-8"))
+            if not isinstance(manifest, dict) or manifest.get("app") != "Examinator":
+                raise HTTPException(
+                    status_code=400,
+                    detail="El archivo no pertenece a Examinator.",
+                )
+            scope = manifest.get("scope")
+            if scope is None:
+                scope = "global"
+            if scope != "global":
+                raise HTTPException(
+                    status_code=400,
+                    detail="Para la restauración inicial se requiere un respaldo global.",
+                )
+
+            # Validar superusuario y contraseña contra las cuentas DENTRO del .zip
+            accounts_zip_path = "datos_persistentes/examinator_accounts.json"
+            if accounts_zip_path not in zf.namelist():
+                raise HTTPException(
+                    status_code=400,
+                    detail="El respaldo .zip no contiene cuentas de usuario (examinator_accounts.json).",
+                )
+            accounts_info = zf.getinfo(accounts_zip_path)
+            if accounts_info.file_size > 10 * 1024 * 1024:
+                raise HTTPException(
+                    status_code=400,
+                    detail="El archivo de cuentas del respaldo es demasiado grande.",
+                )
+            with zf.open(accounts_info) as af:
+                accounts_data = json.loads(af.read(10 * 1024 * 1024 + 1).decode("utf-8"))
+            accounts_map = accounts_data.get("accounts") if isinstance(accounts_data, dict) else None
+            if not isinstance(accounts_map, dict) or username_norm not in accounts_map:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Usuario o contraseña incorrectos para este respaldo.",
+                )
+            cuenta = accounts_map[username_norm]
+            salt = cuenta.get("salt", "") if isinstance(cuenta, dict) else ""
+            expected_hash = cuenta.get("passwordHash", "") if isinstance(cuenta, dict) else ""
+            actual_hash = AccountStore._hash(password_val, salt)
+            if not expected_hash or not hmac.compare_digest(actual_hash, expected_hash):
+                raise HTTPException(
+                    status_code=403,
+                    detail="Usuario o contraseña incorrectos para este respaldo.",
+                )
+
+            # Credenciales válidas: extraer archivos de CARPETAS_RESPALDO y certificados TLS de forma segura
+            tls_dir = _tls_dir_local()
+            tls_restaurados = 0
+            for info in zf.infolist():
+                if info.is_dir() or info.filename == "manifest.json":
+                    continue
+                procesados += 1
+                if procesados > MAX_BACKUP_FILES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="El respaldo contiene demasiados archivos.",
+                    )
+                if stat.S_ISLNK(info.external_attr >> 16):
+                    continue
+                nombre_norm = info.filename.replace("\\", "/")
+                ruta_zip = PurePosixPath(nombre_norm)
+                if (
+                    ruta_zip.is_absolute()
+                    or not ruta_zip.parts
+                    or any(p in ("", ".", "..") or ":" in p for p in ruta_zip.parts)
+                    or len(ruta_zip.parts) < 2
+                ):
+                    continue
+                es_tls = ruta_zip.parts[0] == TLS_BACKUP_PREFIX
+                if es_tls:
+                    if tls_dir is None:
+                        continue
+                    raiz_actual = tls_dir
+                    partes_destino = ruta_zip.parts[1:]
+                elif ruta_zip.parts[0] in CARPETAS_RESPALDO:
+                    raiz_actual = base_dir
+                    partes_destino = ruta_zip.parts
+                else:
+                    continue
+                destino_bruto = raiz_actual.joinpath(*partes_destino)
+                if _tiene_symlink_en_ruta(raiz_actual, destino_bruto):
+                    continue
+                destino = destino_bruto.resolve()
+                try:
+                    destino.relative_to(raiz_actual)
+                except ValueError:
+                    continue
+                if destino == raiz_actual or (destino.exists() and destino.is_dir()):
+                    continue
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                excede_limite = False
+                with zf.open(info) as src, open(destino, "wb") as dst:
+                    while True:
+                        bloque = src.read(65536)
+                        if not bloque:
+                            break
+                        bytes_extraidos += len(bloque)
+                        if bytes_extraidos > MAX_BACKUP_EXTRACTED_BYTES:
+                            excede_limite = True
+                            break
+                        dst.write(bloque)
+                if excede_limite:
+                    destino.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=400,
+                        detail="El contenido descomprimido supera el límite permitido (500 MB).",
+                    )
+                restaurados += 1
+                if es_tls:
+                    tls_restaurados += 1
+    except zipfile.BadZipFile:
+        raise HTTPException(status_code=400, detail="El archivo .zip está dañado.")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="El archivo .zip contiene metadatos dañados.")
+    finally:
+        tmp.close()
+
+    # Recargar almacenes en memoria y activar al usuario del respaldo como superusuario
+    global ACCOUNT_STORE, MOBILE_PAIRING_STORE
+    ACCOUNT_STORE = None
+    MOBILE_PAIRING_STORE = None
+
+    nuevos_superusers = username_norm if username_norm == "admin" else f"{username_norm},admin"
+    os.environ["EXAMINATOR_SUPERUSERS"] = nuevos_superusers
+    os.environ["EXAMINATOR_MASTER_BACKUP_PASSWORD"] = password_val
+
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        try:
+            examinator_dir = Path(local_appdata) / "Examinator"
+            examinator_dir.mkdir(parents=True, exist_ok=True)
+            (examinator_dir / "superusers.txt").write_text(nuevos_superusers + "\n", encoding="utf-8")
+            (examinator_dir / "master_backup_password.txt").write_text(password_val + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    usuarios_restaurados = 0
+    try:
+        usuarios_restaurados = len(_account_store().list_accounts())
+    except (OSError, ValueError):
+        usuarios_restaurados = 0
+
+    return {
+        "ok": True,
+        "username": username_norm,
+        "archivos_restaurados": restaurados,
+        "usuarios_restaurados": usuarios_restaurados,
+        "tls_restaurados": tls_restaurados,
+    }
+
+
+@app.get("/api/backup/export")
+def exportar_respaldo_zip(
+    request: Request,
+    scope: str = Query("user", description="'user' para la cuenta actual o 'global' solo superusuario"),
+):
+    username = _account_username_from_request(request)
+    if not username:
+        raise HTTPException(status_code=401, detail="Inicia sesión para exportar un respaldo.")
+
+    scope = scope.strip().lower()
+    if scope not in ("user", "global"):
+        raise HTTPException(status_code=400, detail="El parámetro scope debe ser 'user' o 'global'.")
+
+    base_dir = Path(__file__).resolve().parent
+    timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M")
+    tmp = tempfile.TemporaryFile()
+
+    try:
+        if scope == "global":
+            _exigir_superusuario_respaldo(username, request, "exportar el respaldo global")
+
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+                manifest = {
+                    "app": "Examinator",
+                    "version": 2,
+                    "scope": "global",
+                    "platform": "pc",
+                    "created_at": datetime.now().isoformat(),
+                    "folders": CARPETAS_RESPALDO,
+                }
+                zf.writestr(
+                    "manifest.json",
+                    json.dumps(manifest, indent=2, ensure_ascii=False),
+                )
+
+                for carpeta in CARPETAS_RESPALDO:
+                    carpeta_path = base_dir / carpeta
+                    if not carpeta_path.exists() or carpeta_path.is_symlink():
+                        continue
+                    carpeta_real = carpeta_path.resolve()
+                    try:
+                        carpeta_real.relative_to(base_dir)
+                    except ValueError:
+                        continue
+
+                    for archivo in carpeta_real.rglob("*"):
+                        if archivo.is_symlink() or not archivo.is_file():
+                            continue
+                        archivo_real = archivo.resolve()
+                        try:
+                            arcname = archivo_real.relative_to(base_dir).as_posix()
+                        except ValueError:
+                            continue
+                        zf.write(archivo_real, arcname)
+
+                # Incluir certificados HTTPS/CA locales en el respaldo global (nunca en scope=user)
+                tls_dir = _tls_dir_local()
+                if tls_dir and tls_dir.exists() and not tls_dir.is_symlink():
+                    for archivo in tls_dir.rglob("*"):
+                        if archivo.is_symlink() or not archivo.is_file():
+                            continue
+                        archivo_real = archivo.resolve()
+                        try:
+                            rel_tls = archivo_real.relative_to(tls_dir).as_posix()
+                        except ValueError:
+                            continue
+                        zf.write(archivo_real, f"{TLS_BACKUP_PREFIX}/{rel_tls}")
+
+            nombre = f"examinator-respaldo-global-{timestamp}.zip"
+        else:
+            safe_username, user_root = _resolver_raiz_respaldo_usuario(username)
+
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as zf:
+                manifest = {
+                    "app": "Examinator",
+                    "version": 2,
+                    "scope": "user",
+                    "owner": username,
+                    "platform": "pc",
+                    "created_at": datetime.now().isoformat(),
+                    "root_prefix": "user_data",
+                }
+                zf.writestr(
+                    "manifest.json",
+                    json.dumps(manifest, indent=2, ensure_ascii=False),
+                )
+
+                if user_root.exists() and not user_root.is_symlink():
+                    for archivo in user_root.rglob("*"):
+                        if archivo.is_symlink() or not archivo.is_file():
+                            continue
+                        archivo_real = archivo.resolve()
+                        if archivo_real.name.lower() == "examinator_accounts.json":
+                            continue
+                        try:
+                            rel = archivo_real.relative_to(user_root).as_posix()
+                        except ValueError:
+                            continue
+                        zf.write(archivo_real, f"user_data/{rel}")
+
+            etiqueta = re.sub(r"[^a-zA-Z0-9_-]", "_", safe_username) or "usuario"
+            nombre = f"examinator-respaldo-{etiqueta}-{timestamp}.zip"
+
+        tmp.seek(0, io.SEEK_END)
+        tamano = tmp.tell()
+        tmp.seek(0)
+    except Exception:
+        tmp.close()
+        raise
+
+    return StreamingResponse(
+        _iterar_archivo_temporal(tmp),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="{nombre}"',
+            "Content-Length": str(tamano),
+        },
+    )
+
+
+
+@app.post("/api/backup/import")
+async def importar_respaldo_zip(request: Request, file: UploadFile = File(...)):
+    username = _account_username_from_request(request)
+    if not username:
+        raise HTTPException(status_code=401, detail="Inicia sesión para importar un respaldo.")
+
+    if not file.filename or not file.filename.lower().endswith(".zip"):
+        raise HTTPException(status_code=400, detail="El archivo debe ser un .zip")
+
+    base_dir = Path(__file__).resolve().parent
+    tmp = tempfile.TemporaryFile()
+    restaurados = 0
+    procesados = 0
+    bytes_extraidos = 0
+    total_subido = 0
+
+    try:
+        while True:
+            bloque = await file.read(1024 * 1024)
+            if not bloque:
+                break
+            total_subido += len(bloque)
+            if total_subido > MAX_BACKUP_ZIP_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="El archivo .zip supera el tamaño máximo permitido (200 MB).",
+                )
+            tmp.write(bloque)
+
+        tmp.seek(0)
+
+        with zipfile.ZipFile(tmp, "r") as zf:
+            if "manifest.json" not in zf.namelist():
+                raise HTTPException(
+                    status_code=400,
+                    detail="El .zip no es un respaldo válido de Examinator.",
+                )
+
+            manifest_info = zf.getinfo("manifest.json")
+            if manifest_info.file_size > MAX_MANIFEST_BYTES:
+                raise HTTPException(
+                    status_code=400,
+                    detail="El manifest.json del respaldo es demasiado grande.",
+                )
+
+            manifest = json.loads(zf.read(manifest_info).decode("utf-8"))
+            if not isinstance(manifest, dict) or manifest.get("app") != "Examinator":
+                raise HTTPException(
+                    status_code=400,
+                    detail="El archivo no pertenece a Examinator.",
+                )
+
+            # Los respaldos antiguos (v1 sin campo scope) eran globales
+            scope = manifest.get("scope")
+            if scope is None:
+                scope = "global"
+            if scope not in ("user", "global"):
+                raise HTTPException(
+                    status_code=400,
+                    detail="Tipo de respaldo no reconocido.",
+                )
+
+            if scope == "global":
+                _exigir_superusuario_respaldo(username, request, "importar respaldos globales")
+                raiz_destino = base_dir
+            else:
+                _, raiz_destino = _resolver_raiz_respaldo_usuario(username)
+
+            for info in zf.infolist():
+                if info.is_dir() or info.filename == "manifest.json":
+                    continue
+
+                procesados += 1
+                if procesados > MAX_BACKUP_FILES:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="El respaldo contiene demasiados archivos.",
+                    )
+
+                if stat.S_ISLNK(info.external_attr >> 16):
+                    continue
+
+                nombre_zip = info.filename.replace("\\", "/")
+                if not nombre_zip or nombre_zip.startswith("/") or "\x00" in nombre_zip:
+                    continue
+
+                ruta_zip = PurePosixPath(nombre_zip)
+                if (
+                    ruta_zip.is_absolute()
+                    or not ruta_zip.parts
+                    or any(p in ("", ".", "..") or ":" in p for p in ruta_zip.parts)
+                ):
+                    continue
+
+                if scope == "user":
+                    if ruta_zip.parts[0] != "user_data" or len(ruta_zip.parts) < 2:
+                        continue
+                    raiz_actual = raiz_destino
+                    partes_destino = ruta_zip.parts[1:]
+                    if partes_destino[-1].lower() == "examinator_accounts.json":
+                        continue
+                else:
+                    if ruta_zip.parts[0] == TLS_BACKUP_PREFIX and len(ruta_zip.parts) >= 2:
+                        tls_dir = _tls_dir_local()
+                        if tls_dir is None:
+                            continue
+                        raiz_actual = tls_dir
+                        partes_destino = ruta_zip.parts[1:]
+                    elif ruta_zip.parts[0] in CARPETAS_RESPALDO and len(ruta_zip.parts) >= 2:
+                        raiz_actual = raiz_destino
+                        partes_destino = ruta_zip.parts
+                    else:
+                        continue
+
+                destino_bruto = raiz_actual.joinpath(*partes_destino)
+                if _tiene_symlink_en_ruta(raiz_actual, destino_bruto):
+                    continue
+
+                destino = destino_bruto.resolve()
+                try:
+                    destino.relative_to(raiz_actual)
+                except ValueError:
+                    continue
+                if destino == raiz_actual or (destino.exists() and destino.is_dir()):
+                    continue
+
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                excede_limite = False
+                with zf.open(info) as src, open(destino, "wb") as dst:
+                    while True:
+                        bloque = src.read(65536)
+                        if not bloque:
+                            break
+                        bytes_extraidos += len(bloque)
+                        if bytes_extraidos > MAX_BACKUP_EXTRACTED_BYTES:
+                            excede_limite = True
+                            break
+                        dst.write(bloque)
+                if excede_limite:
+                    destino.unlink(missing_ok=True)
+                    raise HTTPException(
+                        status_code=400,
+                        detail="El contenido descomprimido supera el límite permitido (500 MB).",
+                    )
+                restaurados += 1
+
+    except zipfile.BadZipFile:
+        raise HTTPException(status_code=400, detail="El archivo .zip está dañado.")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(status_code=400, detail="El manifest.json del respaldo está dañado.")
+    finally:
+        tmp.close()
+
+    usuarios_restaurados = 0
+    if scope == "global":
+        global ACCOUNT_STORE, MOBILE_PAIRING_STORE
+        ACCOUNT_STORE = None
+        MOBILE_PAIRING_STORE = None
+        try:
+            usuarios_restaurados = len(_account_store().list_accounts())
+        except (OSError, ValueError):
+            usuarios_restaurados = 0
+
+    return {
+        "ok": True,
+        "scope": scope,
+        "archivos_restaurados": restaurados,
+        "usuarios_restaurados": usuarios_restaurados,
+    }
+
+
 
 @app.post("/datos/sesiones/completadas")
 async def set_sesiones_completadas(request: Request):
@@ -9529,12 +10347,13 @@ async def guardar_imagen_practica(request: Request):
         imagen_bytes = base64.b64decode(base64_str)
         
         # Construir ruta de la carpeta de extracciones
-        from pathlib import Path
-        extracciones_path = _extracciones_usuario() / carpeta
+        extracciones_path = _resolver_ruta_usuario(carpeta, permitir_raiz=True)
         extracciones_path.mkdir(parents=True, exist_ok=True)
         
         # Guardar imagen
-        imagen_path = extracciones_path / nombre_archivo
+        if not nombre_archivo or Path(nombre_archivo).name != nombre_archivo or ".." in nombre_archivo:
+            raise HTTPException(status_code=400, detail="Nombre de archivo inválido.")
+        imagen_path = _resolver_ruta_usuario(nombre_archivo, subcarpeta=carpeta)
         with open(imagen_path, "wb") as f:
             f.write(imagen_bytes)
         
@@ -9582,10 +10401,9 @@ async def eliminar_imagen_practica(request: Request):
         ruta_relativa = ruta_normalizada[
             indice_extracciones + len("extracciones/"):
         ]
-        imagen_path = (_extracciones_usuario() / ruta_relativa).resolve()
         try:
-            imagen_path.relative_to(_extracciones_usuario().resolve())
-        except ValueError:
+            imagen_path = _resolver_ruta_usuario(ruta_relativa)
+        except HTTPException:
             return JSONResponse(
                 content={"error": "Ruta de imagen no válida"},
                 status_code=400,
@@ -10084,7 +10902,7 @@ def _mobile_sync_delete_item(category, key, root=None):
 def copy_javier_account_data(request: Request):
     if not _request_is_local(request):
         raise HTTPException(status_code=403, detail="La copia debe iniciarse desde la PC.")
-    if _account_username_from_request(request) != "javier":
+    if (_account_username_from_request(request) or "").strip().lower() != "javier":
         raise HTTPException(status_code=403, detail="Inicia sesión con la cuenta de Javier.")
     try:
         with MOBILE_SYNC_LOCK:

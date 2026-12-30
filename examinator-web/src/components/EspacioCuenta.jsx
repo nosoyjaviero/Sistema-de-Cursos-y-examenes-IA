@@ -3,12 +3,6 @@ import { exigirHttpsRemoto, getApiBaseUrl, saveApiBaseUrl } from "../utils/apiBa
 import "./EspacioCuenta.css";
 
 const SESSION_KEY = "examinator_pc_cuenta_temporal";
-const CATEGORIAS = [
-  ["notas", "Notas"],
-  ["flashcards", "Flashcards"],
-  ["practicas", "Prácticas"],
-  ["examenes", "Exámenes"],
-];
 
 function leerSesion() {
   try {
@@ -66,12 +60,15 @@ export default function EspacioCuenta() {
   const [estado, setEstado] = useState(null);
   const [datos, setDatos] = useState(null);
   const [pendientes, setPendientes] = useState([]);
-  const [categoria, setCategoria] = useState("notas");
-  const [consulta, setConsulta] = useState("");
-  const [seleccionado, setSeleccionado] = useState(null);
-  const [edicionNota, setEdicionNota] = useState(null);
   const [mensaje, setMensaje] = useState("");
+  const [mensajeTipo, setMensajeTipo] = useState("info");
   const [ocupado, setOcupado] = useState(false);
+  const [modoAuth, setModoAuth] = useState("login");
+  const [verClave, setVerClave] = useState(false);
+  const [mostrarRestaurar, setMostrarRestaurar] = useState(false);
+  const [archivoZip, setArchivoZip] = useState(null);
+  const [zipSuperusuario, setZipSuperusuario] = useState("admin");
+  const [zipClave, setZipClave] = useState("");
 
   const actualizar = useCallback(async () => {
     if (!sesion) return;
@@ -145,215 +142,400 @@ export default function EspacioCuenta() {
     }
   };
 
+  const restaurarDesdeZip = async (event) => {
+    event.preventDefault();
+    setOcupado(true);
+    setMensaje("");
+    setMensajeTipo("info");
+    try {
+      if (!archivoZip) {
+        throw new Error("Selecciona el archivo de respaldo global (.zip).");
+      }
+      if (!zipSuperusuario.trim() || !zipClave) {
+        throw new Error("Ingresa el superusuario y la contraseña del respaldo.");
+      }
+      const direccion = exigirHttpsRemoto(servidor);
+      setServidor(saveApiBaseUrl(direccion));
+      const formData = new FormData();
+      formData.append("file", archivoZip);
+      formData.append("username", zipSuperusuario.trim());
+      formData.append("password", zipClave);
+      const data = await solicitar("/api/backup/bootstrap-import", {
+        method: "POST",
+        body: formData,
+      });
+      setUsuario(data.username || zipSuperusuario.trim());
+      setClave("");
+      setZipClave("");
+      setArchivoZip(null);
+      setMostrarRestaurar(false);
+      setModoAuth("login");
+      setMensajeTipo("ok");
+      setMensaje(
+        `Respaldo restaurado (${data.archivos_restaurados} archivos y ${data.usuarios_restaurados} cuenta(s)). ` +
+        `El superusuario activo ahora es "${data.username}". Ya puedes iniciar sesión.`,
+      );
+    } catch (error) {
+      setMensajeTipo("error");
+      setMensaje(error.message);
+    } finally {
+      setOcupado(false);
+    }
+  };
+
   if (!sesion) {
+    const esRegistro = modoAuth === "register";
     return (
-      <main className="cuenta-pc">
-        <h1>Examinator · Cuentas</h1>
-        <p>Usa la misma cuenta que en el teléfono. Si aún no tienes una, elige
-          un usuario y contraseña nuevos y pulsa «Crear cuenta»; no hay credenciales predeterminadas.</p>
-        <p>Para el servidor seguro usa https://localhost:8000 tras instalar su autoridad local.</p>
-        <label>Servidor de Examinator
-          <input value={servidor} onChange={(event) => setServidor(event.target.value)} />
-        </label>
-        <button type="button" disabled={ocupado} onClick={() => {
-          try {
-            setServidor(saveApiBaseUrl(servidor));
-            setMensaje("Dirección del servidor guardada.");
-          } catch (error) {
-            setMensaje(error.message);
-          }
-        }}>Guardar dirección</button>
-        <form onSubmit={(event) => { event.preventDefault(); autenticar(false); }}>
-          <p>Para crear una cuenta: usuario de 3 a 40 caracteres, sin espacios
-            (letras, números, punto, guion o guion bajo), y contraseña de al menos 8 caracteres.</p>
-          <label>Usuario<input autoComplete="username" value={usuario} onChange={(event) => setUsuario(event.target.value)} required /></label>
-          <label>Contraseña<input type="password" autoComplete="current-password" value={clave} onChange={(event) => setClave(event.target.value)} required /></label>
-          <div className="cuenta-acciones">
-            <button type="submit" disabled={ocupado}>Iniciar sesión</button>
-            <button type="button" disabled={ocupado || !usuario || !clave} onClick={() => autenticar(true)}>Crear cuenta</button>
+      <div className="cuenta-auth-page">
+        <div className="cuenta-auth-glow cuenta-auth-glow-1" aria-hidden="true" />
+        <div className="cuenta-auth-glow cuenta-auth-glow-2" aria-hidden="true" />
+
+        <main className="cuenta-auth-card">
+          <header className="cuenta-auth-header">
+            <div className="cuenta-auth-logo" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 2L2 7l10 5 10-5-10-5z" />
+                <path d="M2 17l10 5 10-5" />
+                <path d="M2 12l10 5 10-5" />
+              </svg>
+            </div>
+            <div>
+              <h1>Examinator</h1>
+              <p>Accede a tus cursos, notas, flashcards y exámenes</p>
+            </div>
+          </header>
+
+          <div className="cuenta-auth-tabs" role="tablist" aria-label="Tipo de acceso">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!esRegistro}
+              className={!esRegistro ? "active" : ""}
+              onClick={() => {
+                setModoAuth("login");
+                setMensaje("");
+              }}
+            >
+              Iniciar sesión
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={esRegistro}
+              className={esRegistro ? "active" : ""}
+              onClick={() => {
+                setModoAuth("register");
+                setMensaje("");
+              }}
+            >
+              Crear cuenta
+            </button>
           </div>
-        </form>
-        {mensaje && <p role="alert">{mensaje}</p>}
-      </main>
+
+          <form
+            className="cuenta-auth-form"
+            onSubmit={async (event) => {
+              event.preventDefault();
+              setMensajeTipo(esRegistro ? "ok" : "error");
+              await autenticar(esRegistro);
+            }}
+          >
+            <div className="cuenta-field">
+              <label htmlFor="auth-usuario">Usuario</label>
+              <input
+                id="auth-usuario"
+                autoComplete="username"
+                placeholder="Ej. javier o admin"
+                value={usuario}
+                onChange={(event) => setUsuario(event.target.value)}
+                required
+              />
+            </div>
+
+            <div className="cuenta-field">
+              <label htmlFor="auth-clave">Contraseña</label>
+              <div className="cuenta-password-wrap">
+                <input
+                  id="auth-clave"
+                  type={verClave ? "text" : "password"}
+                  autoComplete={esRegistro ? "new-password" : "current-password"}
+                  placeholder={esRegistro ? "Mínimo 8 caracteres" : "Tu contraseña"}
+                  value={clave}
+                  onChange={(event) => setClave(event.target.value)}
+                  required
+                />
+                <button
+                  type="button"
+                  className="cuenta-password-toggle"
+                  onClick={() => setVerClave((prev) => !prev)}
+                  aria-label={verClave ? "Ocultar contraseña" : "Mostrar contraseña"}
+                >
+                  {verClave ? "Ocultar" : "Ver"}
+                </button>
+              </div>
+            </div>
+
+            {esRegistro && (
+              <p className="cuenta-hint">
+                Usuario de 3 a 40 caracteres sin espacios (letras, números, punto, guion o guion bajo). Contraseña mínima de 8 caracteres.
+              </p>
+            )}
+
+            <button type="submit" className="cuenta-btn-primary" disabled={ocupado}>
+              {ocupado
+                ? "Procesando…"
+                : esRegistro
+                  ? "Crear cuenta"
+                  : "Iniciar sesión"}
+            </button>
+          </form>
+
+          {mensaje && (
+            <div
+              role="alert"
+              className={`cuenta-alert cuenta-alert-${
+                mensaje.toLowerCase().includes("creada") ||
+                mensaje.toLowerCase().includes("guardada") ||
+                mensaje.toLowerCase().includes("restaurado") ||
+                mensajeTipo === "ok"
+                  ? "ok"
+                  : "error"
+              }`}
+            >
+              {mensaje}
+            </div>
+          )}
+
+          <div className="cuenta-auth-divider">
+            <span>Opciones de recuperación y servidor</span>
+          </div>
+
+          <div className="cuenta-auth-extras">
+            <button
+              type="button"
+              className="cuenta-btn-ghost"
+              disabled={ocupado}
+              onClick={() => setMostrarRestaurar((prev) => !prev)}
+            >
+              <span>📦 {mostrarRestaurar ? "Ocultar restauración desde .zip" : "Restaurar desde respaldo global (.zip)"}</span>
+              <span aria-hidden="true">{mostrarRestaurar ? "▲" : "▼"}</span>
+            </button>
+
+            {mostrarRestaurar && (
+              <form className="cuenta-restore-panel" onSubmit={restaurarDesdeZip}>
+                <p className="cuenta-hint">
+                  Selecciona tu respaldo global (<code>.zip</code>) e introduce el superusuario y la contraseña guardados dentro. Ese usuario quedará activo como superusuario.
+                </p>
+                <div className="cuenta-field">
+                  <label htmlFor="restore-zip">Archivo de respaldo (.zip)</label>
+                  <input
+                    id="restore-zip"
+                    type="file"
+                    accept=".zip,application/zip"
+                    onChange={(event) => setArchivoZip(event.target.files?.[0] || null)}
+                    required
+                  />
+                </div>
+                <div className="cuenta-field">
+                  <label htmlFor="restore-user">Superusuario del respaldo</label>
+                  <input
+                    id="restore-user"
+                    autoComplete="off"
+                    value={zipSuperusuario}
+                    onChange={(event) => setZipSuperusuario(event.target.value)}
+                    required
+                  />
+                </div>
+                <div className="cuenta-field">
+                  <label htmlFor="restore-pass">Contraseña del respaldo</label>
+                  <input
+                    id="restore-pass"
+                    type="password"
+                    autoComplete="off"
+                    value={zipClave}
+                    onChange={(event) => setZipClave(event.target.value)}
+                    required
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="cuenta-btn-secondary"
+                  disabled={ocupado || !archivoZip || !zipSuperusuario.trim() || !zipClave}
+                >
+                  Importar respaldo y activar superusuario
+                </button>
+              </form>
+            )}
+
+            <details className="cuenta-server-details">
+              <summary>⚙️ Dirección del servidor ({servidor})</summary>
+              <div className="cuenta-server-body">
+                <p className="cuenta-hint">
+                  Para conexión segura usa <code>https://localhost:8000</code> tras instalar su autoridad local.
+                </p>
+                <div className="cuenta-server-row">
+                  <input
+                    aria-label="Servidor de Examinator"
+                    value={servidor}
+                    onChange={(event) => setServidor(event.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="cuenta-btn-secondary"
+                    disabled={ocupado}
+                    onClick={() => {
+                      try {
+                        setServidor(saveApiBaseUrl(servidor));
+                        setMensajeTipo("ok");
+                        setMensaje("Dirección del servidor guardada.");
+                      } catch (error) {
+                        setMensajeTipo("error");
+                        setMensaje(error.message);
+                      }
+                    }}
+                  >
+                    Guardar
+                  </button>
+                </div>
+              </div>
+            </details>
+          </div>
+        </main>
+      </div>
     );
   }
 
-  const elementos = datos?.[categoria] || [];
-  const filtrados = elementos.filter((item) =>
-    JSON.stringify(item).toLocaleLowerCase().includes(consulta.trim().toLocaleLowerCase()),
-  );
-  const revisiones = CATEGORIAS.flatMap(([tipo, etiqueta]) =>
-    (datos?.[tipo] || []).filter((item) => item.proximaRevision || item.proxima_revision)
-      .map((item) => ({ tipo: etiqueta, nombre: titulo(item), fecha: item.proximaRevision || item.proxima_revision })),
-  ).sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
+  const inicialUsuario = String(sesion.username || "?").trim().charAt(0).toUpperCase();
 
   return (
-    <main className="cuenta-pc">
-      <header className="cuenta-cabecera">
-        <div><h1>Examinator · {sesion.username}</h1><p>Datos de esta cuenta en la PC</p></div>
-        <button type="button" disabled={ocupado} onClick={async () => {
-          if (edicionNota && !window.confirm("¿Descartar los cambios de la nota y cerrar sesión?")) return;
-          setOcupado(true);
-          try {
-            await solicitar("/api/accounts/logout", { method: "POST", token: sesion.token });
-            sessionStorage.removeItem(SESSION_KEY);
-            setSesion(null);
-            setDatos(null);
-            setEstado(null);
-            setSeleccionado(null);
-            setEdicionNota(null);
-            setMensaje("");
-          } catch (error) {
-            setMensaje(`No se pudo cerrar la sesión: ${error.message}`);
-          } finally {
-            setOcupado(false);
-          }
-        }}>Cerrar sesión</button>
-      </header>
-      <p className="cuenta-aviso">
-        Modo de transición: puedes editar notas de esta cuenta. Las demás funciones de
-        edición, las prácticas y la IA de la PC siguen bloqueadas hasta terminar su aislamiento.
-        Android conserva sus datos locales.
-      </p>
-      {mensaje && <p role="status">{mensaje}</p>}
-      {!estado && <p>Comprobando la cuenta…</p>}
-      {estado && !estado.ready && (
-        <section>
-          <h2>Preparar datos de esta cuenta</h2>
-          <p>{estado.legacyExists
-            ? "Hay datos de esta cuenta en la ubicación anterior. Se copiarán sin borrar los originales; no se sobrescribirán conflictos."
-            : "Se creará una carpeta vacía para esta cuenta sin modificar los datos antiguos compartidos."}</p>
-          <button type="button" disabled={ocupado} onClick={() => {
-            if (!window.confirm("¿Preparar la carpeta de esta cuenta?")) return;
-            ejecutar(async () => {
-              const result = await solicitar("/api/accounts/prepare-workspace", { method: "POST", token: sesion.token });
-              return `Carpeta preparada; ${result.copied} archivo(s) copiados.`;
-            });
-          }}>Preparar carpeta de cuenta</button>
-        </section>
-      )}
-      {estado?.ready && (
-        <>
-          <button type="button" disabled={ocupado} onClick={() => ejecutar(async () => "Datos actualizados.")}>
-            Actualizar datos
+    <div className="cuenta-pc-page">
+      <div className="cuenta-auth-glow cuenta-auth-glow-1" aria-hidden="true" />
+      <div className="cuenta-auth-glow cuenta-auth-glow-2" aria-hidden="true" />
+
+      <main className="cuenta-pc">
+        <header className="cuenta-cabecera">
+          <div className="cuenta-cabecera-identidad">
+            <div className="cuenta-avatar" aria-hidden="true">{inicialUsuario}</div>
+            <div>
+              <h1>Examinator · {sesion.username}</h1>
+              <p>Datos de esta cuenta en la PC</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            className="cuenta-btn-secondary"
+            disabled={ocupado}
+            onClick={async () => {
+              setOcupado(true);
+              try {
+                await solicitar("/api/accounts/logout", { method: "POST", token: sesion.token });
+                sessionStorage.removeItem(SESSION_KEY);
+                setSesion(null);
+                setDatos(null);
+                setEstado(null);
+                setMensaje("");
+              } catch (error) {
+                setMensaje(`No se pudo cerrar la sesión: ${error.message}`);
+              } finally {
+                setOcupado(false);
+              }
+            }}
+          >
+            Cerrar sesión
           </button>
-          {sesion.username === "javier" && <button type="button" disabled={ocupado} onClick={() => {
-            if (!window.confirm("¿Copiar los datos compartidos anteriores a Javier sin borrar los originales?")) return;
-            ejecutar(async () => {
-              const result = await solicitar("/api/accounts/copy-javier-data", { method: "POST", token: sesion.token });
-              return `Copia completada: ${result.copied} archivo(s) nuevos.`;
-            });
-          }}>Copiar datos compartidos a Javier</button>}
-          <section>
-            <h2>Solicitudes de teléfono</h2>
-            {!pendientes.length && <p>No hay solicitudes pendientes.</p>}
-            {pendientes.map((solicitud) => (
-              <div key={solicitud.id} className="cuenta-acciones">
-                <span>{solicitud.deviceName || "Teléfono"}</span>
-                {["approve", "reject"].map((accion) => (
-                  <button type="button" key={accion} disabled={ocupado} onClick={() => ejecutar(async () => {
-                    await solicitar(`/api/mobile-sync/pair/pending/${encodeURIComponent(solicitud.id)}/${accion}`, { method: "POST", token: sesion.token });
-                    return accion === "approve" ? "Teléfono autorizado." : "Solicitud rechazada.";
-                  })}>{accion === "approve" ? "Autorizar" : "Rechazar"}</button>
-                ))}
-              </div>
-            ))}
+        </header>
+
+        <p className="cuenta-aviso">
+          Modo de transición: puedes administrar tu cuenta y autorizar teléfonos aquí.
+          Para usar todas las herramientas de estudio pulsa «Ir a la aplicación».
+        </p>
+
+        {mensaje && <p className="cuenta-status-banner" role="status">{mensaje}</p>}
+        {!estado && <p className="cuenta-muted">Comprobando la cuenta…</p>}
+
+        {estado && !estado.ready && (
+          <section className="cuenta-card">
+            <h2>Preparar datos de esta cuenta</h2>
+            <p className="cuenta-muted">{estado.legacyExists
+              ? "Hay datos de esta cuenta en la ubicación anterior. Se copiarán sin borrar los originales; no se sobrescribirán conflictos."
+              : "Se creará una carpeta vacía para esta cuenta sin modificar los datos antiguos compartidos."}</p>
+            <button
+              type="button"
+              className="cuenta-btn-primary cuenta-btn-inline"
+              disabled={ocupado}
+              onClick={() => {
+                if (!window.confirm("¿Preparar la carpeta de esta cuenta?")) return;
+                ejecutar(async () => {
+                  const result = await solicitar("/api/accounts/prepare-workspace", { method: "POST", token: sesion.token });
+                  return `Carpeta preparada; ${result.copied} archivo(s) copiados.`;
+                });
+              }}
+            >
+              Preparar carpeta de cuenta
+            </button>
           </section>
-          <section>
-            <h2>Próximas revisiones</h2>
-            {!revisiones.length ? <p>No hay revisiones guardadas para mostrar.</p> : (
-              <ul>{revisiones.slice(0, 30).map((item, index) => <li key={`${item.tipo}:${index}`}>{item.fecha} · {item.tipo} · {item.nombre}</li>)}</ul>
-            )}
-          </section>
-          <section>
-            <h2>Contenido sincronizado</h2>
-            <nav className="cuenta-acciones">{CATEGORIAS.map(([claveCategoria, nombre]) => (
-              <button type="button" key={claveCategoria} aria-pressed={categoria === claveCategoria}
-                onClick={() => {
-                  if (edicionNota && !window.confirm("¿Descartar los cambios de la nota?")) return;
-                  setCategoria(claveCategoria); setSeleccionado(null); setEdicionNota(null);
-                }}>{nombre} ({datos?.[claveCategoria]?.length || 0})</button>
-            ))}</nav>
-            <label>Buscar<input type="search" value={consulta} onChange={(event) => setConsulta(event.target.value)} /></label>
-            {!filtrados.length && <p>No hay elementos en esta categoría.</p>}
-            <ul>{filtrados.map((item, index) => (
-              <li key={`${item.id ?? index}:${index}`}>
-                <button type="button" onClick={() => {
-                  if (edicionNota && !window.confirm("¿Descartar los cambios de la nota?")) return;
-                  setEdicionNota(null);
-                  setSeleccionado(item);
-                }}>{titulo(item)}</button>
-                {" "}<small>{item.carpeta_ruta || item.carpeta || "Raíz"}</small>
-              </li>
-            ))}</ul>
-            {seleccionado && <article>
-              <h3>{titulo(seleccionado)}</h3>
-              {categoria === "notas" && seleccionado.id != null && !edicionNota && (
-                <button type="button" onClick={() => {
-                  const actual = datos.notas.find((nota) => String(nota.id) === String(seleccionado.id));
-                  if (!actual) {
-                    setMensaje("Esta nota ya no existe. Actualiza los datos.");
-                    return;
-                  }
-                  setEdicionNota({
-                    nota: actual,
-                    version: datos.noteVersions[String(actual.id)],
-                    titulo: actual.titulo || "",
-                    contenido: actual.contenido || "",
-                  });
-                }}>Editar nota</button>
-              )}
-              {edicionNota ? (
-                <form onSubmit={async (event) => {
-                  event.preventDefault();
-                  setOcupado(true);
-                  setMensaje("");
-                  try {
-                    if (!edicionNota.titulo.trim()) throw new Error("Escribe un título para la nota.");
-                    const nota = {
-                      ...edicionNota.nota,
-                      titulo: edicionNota.titulo.trim(),
-                      contenido: edicionNota.contenido,
-                      fechaModificacion: new Date().toISOString(),
-                    };
-                    const result = await solicitar("/api/mobile-sync/apply", {
-                      method: "POST",
-                      token: sesion.token,
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ changes: { categories: [{
-                        category: "notas", id: String(nota.id), operation: "upsert",
-                        baseVersion: edicionNota.version, value: nota,
-                      }] } }),
+        )}
+
+        {estado?.ready && (
+          <>
+            <div className="cuenta-toolbar">
+              <button
+                type="button"
+                className="cuenta-btn-secondary"
+                disabled={ocupado}
+                onClick={() => ejecutar(async () => "Datos actualizados.")}
+              >
+                ↻ Actualizar datos
+              </button>
+              {sesion.username === "javier" && (
+                <button
+                  type="button"
+                  className="cuenta-btn-secondary"
+                  disabled={ocupado}
+                  onClick={() => {
+                    if (!window.confirm("¿Copiar los datos compartidos anteriores a Javier sin borrar los originales?")) return;
+                    ejecutar(async () => {
+                      const result = await solicitar("/api/accounts/copy-javier-data", { method: "POST", token: sesion.token });
+                      return `Copia completada: ${result.copied} archivo(s) nuevos.`;
                     });
-                    if (result.conflicts?.length || result.applied?.categories !== 1) {
-                      throw new Error("La nota cambió en otro dispositivo. Copia tus cambios y actualiza antes de volver a editar.");
-                    }
-                    setSeleccionado(nota);
-                    setEdicionNota(null);
-                    setMensaje("Nota guardada. Se sincronizará con el teléfono.");
-                    await actualizar();
-                  } catch (error) {
-                    setMensaje(error.message);
-                  } finally {
-                    setOcupado(false);
-                  }
-                }}>
-                  <label>Título<input value={edicionNota.titulo} required onChange={(event) => setEdicionNota({ ...edicionNota, titulo: event.target.value })} /></label>
-                  <label>Contenido (el formato existente se muestra como HTML)
-                    <textarea value={edicionNota.contenido} required rows={10} onChange={(event) => setEdicionNota({ ...edicionNota, contenido: event.target.value })} />
-                  </label>
-                  <div className="cuenta-acciones">
-                    <button type="submit" disabled={ocupado}>Guardar nota</button>
-                    <button type="button" disabled={ocupado} onClick={() => {
-                      if (window.confirm("¿Descartar los cambios de la nota?")) setEdicionNota(null);
-                    }}>Cancelar</button>
+                  }}
+                >
+                  Copiar datos compartidos a Javier
+                </button>
+              )}
+            </div>
+
+            <section className="cuenta-card">
+              <div className="cuenta-card-header">
+                <h2>Solicitudes de teléfono</h2>
+                <span className="cuenta-badge">{pendientes.length}</span>
+              </div>
+              {!pendientes.length && <p className="cuenta-muted">No hay solicitudes pendientes.</p>}
+              {pendientes.map((solicitud) => (
+                <div key={solicitud.id} className="cuenta-solicitud-row">
+                  <span>{solicitud.deviceName || "Teléfono"}</span>
+                  <div className="cuenta-acciones-inline">
+                    {["approve", "reject"].map((accion) => (
+                      <button
+                        type="button"
+                        key={accion}
+                        className={accion === "approve" ? "cuenta-btn-primary cuenta-btn-inline" : "cuenta-btn-secondary"}
+                        disabled={ocupado}
+                        onClick={() => ejecutar(async () => {
+                          await solicitar(`/api/mobile-sync/pair/pending/${encodeURIComponent(solicitud.id)}/${accion}`, { method: "POST", token: sesion.token });
+                          return accion === "approve" ? "Teléfono autorizado." : "Solicitud rechazada.";
+                        })}
+                      >
+                        {accion === "approve" ? "Autorizar" : "Rechazar"}
+                      </button>
+                    ))}
                   </div>
-                </form>
-              ) : <pre>{textoVisible(seleccionado)}</pre>}
-            </article>}
-          </section>
-        </>
-      )}
-    </main>
+                </div>
+              ))}
+            </section>
+          </>
+        )}
+      </main>
+    </div>
   );
 }

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { Capacitor } from "@capacitor/core";
 import { LocalNotifications } from "@capacitor/local-notifications";
 import { DescubrimientoServidor } from "./utils/descubrimientoServidor";
+import RespaldoZip from "./components/RespaldoZip";
 
 // 🔇 DESHABILITAR TODOS LOS LOGS EN CONSOLA (mejor rendimiento)
 // Para debug: cambiar a false temporalmente
@@ -78267,6 +78268,9 @@ Devuelve SOLO este JSON:
                 )}
               </section>
             )}
+            <section className="config-section">
+              <RespaldoZip apiBaseUrl={servidorDetectado?.baseUrl || API_URL_GLOBAL} />
+            </section>
 
             <section className="config-section" id="config-conexion">
               <h2>

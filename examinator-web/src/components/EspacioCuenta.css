@@ -1,24 +1,696 @@
-.cuenta-pc {
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 1.5rem;
-  font-family: system-ui, sans-serif;
-}
-.cuenta-pc section, .cuenta-pc form, .cuenta-aviso {
-  margin: 1rem 0;
-  padding: 1rem;
-  border: 1px solid #cbd5e1;
-  border-radius: 0.6rem;
-}
-.cuenta-cabecera, .cuenta-acciones {
+/* ==========================================================================
+   Pantalla moderna de inicio de sesión / registro / restauración
+   ========================================================================== */
+.cuenta-auth-page {
+  position: relative;
+  min-height: 100vh;
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem 1rem;
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: radial-gradient(circle at top, #172038 0%, #0b1020 55%, #070a14 100%);
+  color: #e5e7eb;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.cuenta-auth-page *,
+.cuenta-auth-page *::before,
+.cuenta-auth-page *::after {
+  box-sizing: border-box;
+}
+
+.cuenta-auth-glow {
+  position: absolute;
+  border-radius: 999px;
+  filter: blur(90px);
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+.cuenta-auth-glow-1 {
+  width: 380px;
+  height: 380px;
+  top: -120px;
+  left: -80px;
+  background: #4f46e5;
+}
+
+.cuenta-auth-glow-2 {
+  width: 340px;
+  height: 340px;
+  bottom: -100px;
+  right: -60px;
+  background: #0ea5e9;
+}
+
+.cuenta-auth-card {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  max-width: 440px;
+  padding: 2rem;
+  border-radius: 20px;
+  background: rgba(17, 24, 39, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(18px);
+}
+
+.cuenta-auth-header {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  margin-bottom: 1.5rem;
+}
+
+.cuenta-auth-logo {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  color: #ffffff;
+  background: linear-gradient(135deg, #6366f1 0%, #0ea5e9 100%);
+  box-shadow: 0 8px 24px rgba(79, 70, 229, 0.45);
+  flex-shrink: 0;
+}
+
+.cuenta-auth-header h1 {
+  margin: 0;
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #f8fafc;
+}
+
+.cuenta-auth-header p {
+  margin: 0.2rem 0 0;
+  font-size: 0.85rem;
+  color: #94a3b8;
+}
+
+.cuenta-auth-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.35rem;
+  padding: 0.3rem;
+  margin-bottom: 1.35rem;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.cuenta-auth-tabs button {
+  padding: 0.6rem 0.75rem;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.cuenta-auth-tabs button:hover {
+  color: #e2e8f0;
+}
+
+.cuenta-auth-tabs button.active {
+  background: linear-gradient(135deg, #4f46e5 0%, #2563eb 100%);
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
+}
+
+.cuenta-auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+.cuenta-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+}
+
+.cuenta-field label {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+
+.cuenta-field input,
+.cuenta-server-row input {
+  width: 100%;
+  padding: 0.7rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.78);
+  color: #f8fafc;
+  font-size: 0.93rem;
+  outline: none;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+
+.cuenta-field input::placeholder {
+  color: #64748b;
+}
+
+.cuenta-field input:focus,
+.cuenta-server-row input:focus {
+  border-color: #6366f1;
+  background: rgba(15, 23, 42, 0.95);
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.22);
+}
+
+.cuenta-field input[type="file"] {
+  padding: 0.5rem;
+  font-size: 0.83rem;
+  color: #cbd5e1;
+  cursor: pointer;
+}
+
+.cuenta-password-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.cuenta-password-wrap input {
+  padding-right: 4.5rem;
+}
+
+.cuenta-password-toggle {
+  position: absolute;
+  right: 0.45rem;
+  padding: 0.32rem 0.58rem;
+  border: none;
+  border-radius: 7px;
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.cuenta-password-toggle:hover {
+  background: rgba(148, 163, 184, 0.26);
+  color: #ffffff;
+}
+
+.cuenta-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: #94a3b8;
+}
+
+.cuenta-hint code {
+  padding: 0.08rem 0.32rem;
+  border-radius: 5px;
+  background: rgba(148, 163, 184, 0.14);
+  color: #e2e8f0;
+  font-size: 0.75rem;
+}
+
+.cuenta-btn-primary {
+  width: 100%;
+  margin-top: 0.25rem;
+  padding: 0.78rem 1rem;
+  border: none;
+  border-radius: 11px;
+  background: linear-gradient(135deg, #6366f1 0%, #2563eb 100%);
+  color: #ffffff;
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgba(79, 70, 229, 0.35);
+  transition: transform 0.12s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+}
+
+.cuenta-btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 26px rgba(79, 70, 229, 0.45);
+}
+
+.cuenta-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.cuenta-btn-secondary {
+  padding: 0.65rem 0.95rem;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 10px;
+  background: rgba(30, 41, 59, 0.9);
+  color: #e2e8f0;
+  font-size: 0.87rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.cuenta-btn-secondary:hover:not(:disabled) {
+  background: rgba(51, 65, 85, 0.95);
+  border-color: rgba(148, 163, 184, 0.45);
+}
+
+.cuenta-btn-secondary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cuenta-alert {
+  margin-top: 1rem;
+  padding: 0.72rem 0.88rem;
+  border-radius: 10px;
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.cuenta-alert-error {
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.38);
+  color: #fca5a5;
+}
+
+.cuenta-alert-ok {
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.38);
+  color: #6ee7b7;
+}
+
+.cuenta-auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 1.35rem 0 0.9rem;
+  color: #64748b;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.cuenta-auth-divider::before,
+.cuenta-auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: rgba(148, 163, 184, 0.18);
+}
+
+.cuenta-auth-extras {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.cuenta-btn-ghost {
+  width: 100%;
+  display: flex;
   align-items: center;
   justify-content: space-between;
+  padding: 0.68rem 0.88rem;
+  border-radius: 10px;
+  border: 1px dashed rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.5);
+  color: #cbd5e1;
+  font-size: 0.84rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
-.cuenta-pc label { display: block; margin: 0.7rem 0; }
-.cuenta-pc input, .cuenta-pc textarea { display: block; width: min(100%, 28rem); padding: 0.6rem; }
-.cuenta-pc button { padding: 0.6rem 0.8rem; cursor: pointer; }
-.cuenta-pc button[aria-pressed="true"] { font-weight: bold; outline: 2px solid #2563eb; }
-.cuenta-pc pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 32rem; overflow: auto; }
+
+.cuenta-btn-ghost:hover:not(:disabled) {
+  background: rgba(30, 41, 59, 0.7);
+  border-color: rgba(99, 102, 241, 0.5);
+  color: #f8fafc;
+}
+
+.cuenta-restore-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 0.95rem;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.cuenta-server-details {
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(15, 23, 42, 0.45);
+  padding: 0.6rem 0.85rem;
+}
+
+.cuenta-server-details summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  color: #94a3b8;
+  list-style: none;
+  user-select: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cuenta-server-details summary:hover {
+  color: #e2e8f0;
+}
+
+.cuenta-server-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.7rem;
+}
+
+.cuenta-server-row {
+  display: flex;
+  gap: 0.5rem;
+}
+
+/* ==========================================================================
+   Panel de cuenta autenticada (estilo moderno consistente)
+   ========================================================================== */
+.cuenta-pc-page {
+  position: relative;
+  min-height: 100vh;
+  padding: 2rem 1.25rem 5rem;
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: radial-gradient(circle at top, #172038 0%, #0b1020 55%, #070a14 100%);
+  color: #e5e7eb;
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+
+.cuenta-pc-page *,
+.cuenta-pc-page *::before,
+.cuenta-pc-page *::after {
+  box-sizing: border-box;
+}
+
+.cuenta-pc {
+  position: relative;
+  z-index: 1;
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.cuenta-cabecera {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1.25rem 1.5rem;
+  border-radius: 18px;
+  background: rgba(17, 24, 39, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(14px);
+}
+
+.cuenta-cabecera-identidad {
+  display: flex;
+  align-items: center;
+  gap: 0.95rem;
+}
+
+.cuenta-avatar {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: #ffffff;
+  background: linear-gradient(135deg, #6366f1 0%, #0ea5e9 100%);
+  box-shadow: 0 8px 20px rgba(79, 70, 229, 0.4);
+  flex-shrink: 0;
+}
+
+.cuenta-cabecera h1 {
+  margin: 0;
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #f8fafc;
+}
+
+.cuenta-cabecera p {
+  margin: 0.15rem 0 0;
+  font-size: 0.85rem;
+  color: #94a3b8;
+}
+
+.cuenta-aviso {
+  margin: 0;
+  padding: 0.9rem 1.15rem;
+  border-radius: 12px;
+  background: rgba(59, 130, 246, 0.1);
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  color: #bfdbfe;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+
+.cuenta-status-banner {
+  margin: 0;
+  padding: 0.78rem 1rem;
+  border-radius: 11px;
+  background: rgba(16, 185, 129, 0.14);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #6ee7b7;
+  font-size: 0.88rem;
+}
+
+.cuenta-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.cuenta-card {
+  padding: 1.3rem 1.45rem;
+  border-radius: 16px;
+  background: rgba(17, 24, 39, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(14px);
+}
+
+.cuenta-card h2 {
+  margin: 0 0 0.85rem;
+  font-size: 1.15rem;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.cuenta-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.cuenta-card-header h2,
+.cuenta-card-header h3 {
+  margin: 0;
+}
+
+.cuenta-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.22);
+  border: 1px solid rgba(99, 102, 241, 0.45);
+  color: #c7d2fe;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.cuenta-muted {
+  margin: 0;
+  color: #94a3b8;
+  font-size: 0.9rem;
+}
+
+.cuenta-btn-inline {
+  width: auto;
+  margin-top: 0;
+  padding: 0.6rem 1rem;
+  font-size: 0.87rem;
+}
+
+.cuenta-solicitud-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  margin-top: 0.55rem;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.cuenta-acciones-inline {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cuenta-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.cuenta-pills button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.52rem 0.9rem;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.65);
+  color: #cbd5e1;
+  font-size: 0.86rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.cuenta-pills button span {
+  padding: 0.08rem 0.42rem;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  font-size: 0.75rem;
+}
+
+.cuenta-pills button:hover {
+  border-color: rgba(99, 102, 241, 0.45);
+  color: #f8fafc;
+}
+
+.cuenta-pills button[aria-pressed="true"] {
+  background: linear-gradient(135deg, #4f46e5 0%, #2563eb 100%);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 6px 16px rgba(59, 130, 246, 0.35);
+}
+
+.cuenta-pills button[aria-pressed="true"] span {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.cuenta-search-field {
+  max-width: 28rem;
+  margin-bottom: 1rem;
+}
+
+.cuenta-items-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 0.65rem;
+  max-height: 22rem;
+  overflow-y: auto;
+}
+
+.cuenta-item-btn {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 11px;
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  background: rgba(15, 23, 42, 0.6);
+  color: #e2e8f0;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+}
+
+.cuenta-item-btn:hover {
+  border-color: rgba(99, 102, 241, 0.5);
+  background: rgba(30, 41, 59, 0.8);
+  transform: translateY(-1px);
+}
+
+.cuenta-item-btn.active {
+  border-color: #6366f1;
+  background: rgba(79, 70, 229, 0.18);
+}
+
+.cuenta-item-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #f8fafc;
+}
+
+.cuenta-item-btn small {
+  color: #94a3b8;
+  font-size: 0.76rem;
+}
+
+.cuenta-detail {
+  margin-top: 1.15rem;
+  padding: 1.15rem;
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.cuenta-detail h3 {
+  color: #f8fafc;
+  font-size: 1.05rem;
+}
+
+.cuenta-detail textarea {
+  width: 100%;
+  padding: 0.7rem 0.85rem;
+  border-radius: 10px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  font-size: 0.9rem;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.cuenta-pre {
+  margin: 0;
+  padding: 0.9rem;
+  border-radius: 10px;
+  background: rgba(7, 10, 20, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+  font-size: 0.82rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 28rem;
+  overflow: auto;
+}

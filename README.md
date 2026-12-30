@@ -1,0 +1,116 @@
+# Examinator — Guía de Respaldos, Superusuario (`admin`) y Recuperación de Contraseñas
+
+Guía rápida para configurar el superusuario, respaldar/restaurar datos (por usuario o globales) y restablecer contraseñas olvidadas.
+
+---
+
+## 1. Primera configuración (automática)
+
+Al ejecutar **`iniciar.bat`** por primera vez en una PC:
+
+1. El superusuario siempre se fija como **`admin`** (`EXAMINATOR_SUPERUSERS=admin`).
+2. Si no existe `%LOCALAPPDATA%\Examinator\master_backup_password.txt`, el iniciador te pedirá una **contraseña para `admin` y el respaldo global** (mínimo 8 caracteres).
+3. Con esa contraseña:
+   - Se guarda localmente en `%LOCALAPPDATA%\Examinator\master_backup_password.txt` (fuera del repositorio de Git).
+   - Se crea o actualiza automáticamente la cuenta **`admin`** en `datos_persistentes\examinator_accounts.json`.
+4. En los siguientes arranques, `iniciar.bat` carga todo automáticamente sin volver a preguntar.
+
+---
+
+## 2. Respaldo y restauración por usuario (modo normal)
+
+1. Inicia sesión con tu cuenta.
+2. Abre la sección **📦 Respaldo completo (.zip)**.
+3. Deja **desactivada** la casilla de superusuario.
+4. Usa:
+   - **Exportar mi respaldo (.zip)** → descarga solo los archivos de tu cuenta.
+   - **Importar mi respaldo (.zip)** → restaura tu respaldo en tu propia carpeta.
+
+---
+
+## 3. Respaldo y restauración global (todos los usuarios y contraseñas)
+
+Funciona **iniciando sesión como `admin`** o **desde cualquier cuenta** ingresando las credenciales de superusuario:
+
+1. Activa la casilla **"Respaldar/restaurar todos los usuarios (superusuario)"**.
+2. Escribe:
+   - **Usuario superusuario:** `admin`
+   - **Contraseña maestra de superusuario:** la que configuraste en `iniciar.bat`.
+3. Usa:
+   - **Exportar TODOS los usuarios (.zip)** → descarga el respaldo global.
+   - **Importar respaldo global (.zip)** → restaura todo el respaldo en el servidor.
+
+### ¿Qué incluye el respaldo global?
+
+Todas las carpetas de `CARPETAS_RESPALDO` en `api_server.py`:
+
+- `datos_persistentes` (**incluye `examinator_accounts.json` con todas las cuentas y sus hashes de contraseña PBKDF2-SHA256 + salt**)
+- `_examinator_tls` (**incluye los certificados HTTPS/CA de `%LOCALAPPDATA%\Examinator\tls`**, para que al cambiar de PC no tengas que reinstalar la CA en Android ni regenerar el APK)
+- `chats`, `chats_historial`
+- `extracciones`
+- `examenes_de_archivos`
+- `logs_practicas_detallado`
+- `indice_busqueda`
+- `md`, `imagenes`
+
+> Al restaurar un respaldo global, el servidor **recarga automáticamente** `examinator_accounts.json` y los emparejamientos en memoria (sin necesidad de reiniciar), así que **todos los usuarios y sus contraseñas funcionan inmediatamente** para iniciar sesión.
+
+### ¿Cómo reinstalar Examinator con todos tus datos y usuarios?
+
+1. Instala/descarga Examinator en la PC nueva y ejecuta **`iniciar.bat`** (te pedirá la contraseña inicial de `admin`).
+2. Inicia sesión como **`admin`**.
+3. Ve a **📦 Respaldo completo (.zip)**, activa **"Respaldar/restaurar todos los usuarios (superusuario)"** e ingresa `admin` y tu contraseña maestra.
+4. Pulsa **Importar respaldo global (.zip)** y selecciona tu respaldo.
+5. Verás el mensaje con la cantidad de archivos y cuentas restauradas. Recarga la app y ya podrás iniciar sesión con cualquiera de tus usuarios y sus contraseñas originales.
+
+---
+
+## 4. Recuperar o restablecer contraseñas
+
+Por seguridad, las contraseñas están hasheadas con PBKDF2-SHA256 y **no se pueden ver**; recuperar una contraseña significa **asignar una nueva** sin perder los datos ni el `id` de la cuenta.
+
+### A. Restablecer la contraseña de cualquier usuario (desde la web)
+
+1. Activa la casilla **"Respaldar/restaurar todos los usuarios (superusuario)"**.
+2. Ingresa el usuario superusuario (`admin`) y la contraseña maestra.
+3. En **🔑 Recuperar contraseña de un usuario**:
+   - Pulsa **Cargar usuarios** (o escribe el nombre manualmente).
+   - Escribe la **nueva contraseña** (mínimo 8 caracteres).
+   - Pulsa **Restablecer contraseña**.
+4. Las sesiones antiguas de ese usuario se invalidan y ya podrá iniciar sesión con la nueva contraseña.
+
+### B. Si olvidaste la contraseña de `admin`
+
+Opción 1 (recomendada):
+1. Ejecuta **`configurar_superusuario.bat`**.
+2. Escribe la nueva contraseña (mínimo 8 caracteres).
+3. Cierra la ventana **"Examinator Backend"** y vuelve a abrir **`iniciar.bat`**.
+
+Opción 2:
+1. Borra `%LOCALAPPDATA%\Examinator\master_backup_password.txt`.
+2. Abre **`iniciar.bat`**: te volverá a pedir una nueva contraseña para `admin` y actualizará la cuenta.
+
+---
+
+## 5. Endpoints de respaldo y administración
+
+| Método | Ruta | Permiso | Descripción |
+| --- | --- | --- | --- |
+| `GET` | `/api/backup/export?scope=user` | Usuario autenticado | Exporta respaldo `.zip` de la cuenta actual. |
+| `GET` | `/api/backup/export?scope=global` | Superusuario | Exporta respaldo `.zip` global (incluye `datos_persistentes`). |
+| `POST` | `/api/backup/import` | Usuario / Superusuario | Importa respaldo `.zip` (`scope=user` o `scope=global`). |
+| `POST` | `/api/backup/verify-master` | Público / App | Verifica usuario y contraseña maestra. |
+| `GET` | `/api/admin/accounts` | Superusuario | Lista `username` y `displayName` (nunca hashes ni salts). |
+| `POST` | `/api/admin/reset-password` | Superusuario | Asigna una nueva contraseña (mín. 8 caracteres) a una cuenta existente. |
+
+Cuando no se ha iniciado sesión como `admin`, los endpoints de superusuario aceptan las cabeceras HTTP:
+
+- `X-Master-Backup-User`: `admin`
+- `X-Master-Backup-Password`: `<contraseña maestra>`
+
+---
+
+## 6. Notas de seguridad
+
+- Los archivos en `%LOCALAPPDATA%\Examinator\` son locales de tu PC y no se suben a GitHub.
+- Guarda tus respaldos globales (`.zip`) en un lugar privado, ya que `datos_persistentes/examinator_accounts.json` incluye sesiones activas y hashes de cuentas.

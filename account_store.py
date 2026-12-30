@@ -111,6 +111,66 @@ class AccountStore:
             self._save()
             return account_id
 
+    def set_password_or_create(self, username, password, display_name=""):
+        username = self._normalize_username(username)
+        password = str(password or "")
+        if len(password) < 8:
+            raise ValueError("La contraseña debe tener al menos 8 caracteres.")
+        with self._lock:
+            salt = secrets.token_hex(16)
+            password_hash = self._hash(password, salt)
+            if username in self._accounts:
+                self._accounts[username]["salt"] = salt
+                self._accounts[username]["passwordHash"] = password_hash
+                if display_name:
+                    self._accounts[username]["displayName"] = str(display_name).strip()[:80]
+                self._sessions = {
+                    token: session
+                    for token, session in self._sessions.items()
+                    if session.get("username") != username
+                }
+                self._save()
+                return self._accounts[username]["id"]
+            self._validate_storage_username(username)
+            account_id = str(uuid.uuid4())
+            self._accounts[username] = {
+                "id": account_id,
+                "displayName": str(display_name or username).strip()[:80],
+                "salt": salt,
+                "passwordHash": password_hash,
+            }
+            self._save()
+            return account_id
+
+    def list_accounts(self):
+        with self._lock:
+            return [
+                {
+                    "username": username,
+                    "displayName": info.get("displayName", username),
+                }
+                for username, info in sorted(self._accounts.items())
+            ]
+
+    def reset_password(self, username, password):
+        username = self._normalize_username(username)
+        password = str(password or "")
+        if len(password) < 8:
+            raise ValueError("La contraseña debe tener al menos 8 caracteres.")
+        with self._lock:
+            if username not in self._accounts:
+                raise KeyError("Ese usuario no existe.")
+            salt = secrets.token_hex(16)
+            self._accounts[username]["salt"] = salt
+            self._accounts[username]["passwordHash"] = self._hash(password, salt)
+            self._sessions = {
+                token: session
+                for token, session in self._sessions.items()
+                if session.get("username") != username
+            }
+            self._save()
+            return self._accounts[username]["id"]
+
     def _validate_storage_username(self, username):
         safe = validate_storage_username(username)
         for existing in self._accounts:
