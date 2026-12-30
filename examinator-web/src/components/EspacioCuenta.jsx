@@ -66,6 +66,9 @@ export default function EspacioCuenta() {
   const [modoAuth, setModoAuth] = useState("login");
   const [verClave, setVerClave] = useState(false);
   const [mostrarRestaurar, setMostrarRestaurar] = useState(false);
+  const [necesitaSetup, setNecesitaSetup] = useState(false);
+  const [setupClave, setSetupClave] = useState("");
+  const [setupClaveConfirm, setSetupClaveConfirm] = useState("");
   const [archivoZip, setArchivoZip] = useState(null);
   const [zipSuperusuario, setZipSuperusuario] = useState("admin");
   const [zipClave, setZipClave] = useState("");
@@ -82,6 +85,21 @@ export default function EspacioCuenta() {
     setEstado(nuevoEstado);
     setDatos(nuevosDatos);
     setPendientes(solicitudes.requests);
+  }, [sesion]);
+
+  useEffect(() => {
+    if (sesion) return undefined;
+    let activo = true;
+    solicitar("/api/setup/status")
+      .then((data) => {
+        if (activo && data?.needsSetup) {
+          setNecesitaSetup(true);
+        }
+      })
+      .catch(() => {
+        // Si el servidor aún no responde, se mantiene el login normal.
+      });
+    return () => { activo = false; };
   }, [sesion]);
 
   useEffect(() => {
@@ -142,6 +160,41 @@ export default function EspacioCuenta() {
     }
   };
 
+  const configurarAdminInicial = async (event) => {
+    event.preventDefault();
+    setOcupado(true);
+    setMensaje("");
+    setMensajeTipo("info");
+    try {
+      if (setupClave.length < 8) {
+        throw new Error("La contraseña debe tener al menos 8 caracteres.");
+      }
+      if (setupClave !== setupClaveConfirm) {
+        throw new Error("Las contraseñas no coinciden.");
+      }
+      const direccion = exigirHttpsRemoto(servidor);
+      setServidor(saveApiBaseUrl(direccion));
+      await solicitar("/api/setup/init-admin", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password: setupClave }),
+      });
+      setNecesitaSetup(false);
+      setUsuario("admin");
+      setClave("");
+      setSetupClave("");
+      setSetupClaveConfirm("");
+      setModoAuth("login");
+      setMensajeTipo("ok");
+      setMensaje('Superusuario "admin" configurado correctamente. Ya puedes iniciar sesión.');
+    } catch (error) {
+      setMensajeTipo("error");
+      setMensaje(error.message);
+    } finally {
+      setOcupado(false);
+    }
+  };
+
   const restaurarDesdeZip = async (event) => {
     event.preventDefault();
     setOcupado(true);
@@ -169,6 +222,7 @@ export default function EspacioCuenta() {
       setZipClave("");
       setArchivoZip(null);
       setMostrarRestaurar(false);
+      setNecesitaSetup(false);
       setModoAuth("login");
       setMensajeTipo("ok");
       setMensaje(
@@ -182,6 +236,168 @@ export default function EspacioCuenta() {
       setOcupado(false);
     }
   };
+
+  if (!sesion && necesitaSetup) {
+    return (
+      <div className="cuenta-auth-page">
+        <div className="cuenta-auth-glow cuenta-auth-glow-1" aria-hidden="true" />
+        <div className="cuenta-auth-glow cuenta-auth-glow-2" aria-hidden="true" />
+
+        <main className="cuenta-auth-card">
+          <header className="cuenta-auth-header">
+            <div className="cuenta-auth-logo" aria-hidden="true">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 2L2 7l10 5 10-5-10-5z" />
+                <path d="M2 17l10 5 10-5" />
+                <path d="M2 12l10 5 10-5" />
+              </svg>
+            </div>
+            <div>
+              <h1>Bienvenido a Examinator</h1>
+              <p>Configura el superusuario inicial o importa un respaldo</p>
+            </div>
+          </header>
+
+          <div className="cuenta-auth-tabs" role="tablist" aria-label="Configuración inicial">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!mostrarRestaurar}
+              className={!mostrarRestaurar ? "active" : ""}
+              onClick={() => {
+                setMostrarRestaurar(false);
+                setMensaje("");
+              }}
+            >
+              Configurar admin
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mostrarRestaurar}
+              className={mostrarRestaurar ? "active" : ""}
+              onClick={() => {
+                setMostrarRestaurar(true);
+                setMensaje("");
+              }}
+            >
+              Importar respaldo (.zip)
+            </button>
+          </div>
+
+          {!mostrarRestaurar ? (
+            <form className="cuenta-auth-form" onSubmit={configurarAdminInicial}>
+              <p className="cuenta-hint">
+                Crea la contraseña del superusuario <code>admin</code> (mínimo 8 caracteres). También servirá como contraseña maestra para respaldos globales.
+              </p>
+              <div className="cuenta-field">
+                <label htmlFor="setup-pass">Contraseña para admin</label>
+                <div className="cuenta-password-wrap">
+                  <input
+                    id="setup-pass"
+                    type={verClave ? "text" : "password"}
+                    autoComplete="new-password"
+                    placeholder="Mínimo 8 caracteres"
+                    value={setupClave}
+                    onChange={(event) => setSetupClave(event.target.value)}
+                    required
+                  />
+                  <button
+                    type="button"
+                    className="cuenta-password-toggle"
+                    onClick={() => setVerClave((prev) => !prev)}
+                  >
+                    {verClave ? "Ocultar" : "Ver"}
+                  </button>
+                </div>
+              </div>
+              <div className="cuenta-field">
+                <label htmlFor="setup-pass-confirm">Confirmar contraseña</label>
+                <input
+                  id="setup-pass-confirm"
+                  type={verClave ? "text" : "password"}
+                  autoComplete="new-password"
+                  placeholder="Repite la contraseña"
+                  value={setupClaveConfirm}
+                  onChange={(event) => setSetupClaveConfirm(event.target.value)}
+                  required
+                />
+              </div>
+              <button type="submit" className="cuenta-btn-primary" disabled={ocupado}>
+                {ocupado ? "Guardando…" : "Guardar contraseña de admin"}
+              </button>
+            </form>
+          ) : (
+            <form className="cuenta-auth-form" onSubmit={restaurarDesdeZip}>
+              <p className="cuenta-hint">
+                Selecciona tu respaldo global (<code>.zip</code>) e introduce el superusuario y la contraseña que vienen guardados en ese respaldo. Ese usuario quedará activo como superusuario.
+              </p>
+              <div className="cuenta-field">
+                <label htmlFor="setup-zip">Archivo de respaldo (.zip)</label>
+                <input
+                  id="setup-zip"
+                  type="file"
+                  accept=".zip,application/zip"
+                  onChange={(event) => setArchivoZip(event.target.files?.[0] || null)}
+                  required
+                />
+              </div>
+              <div className="cuenta-field">
+                <label htmlFor="setup-zip-user">Superusuario del respaldo</label>
+                <input
+                  id="setup-zip-user"
+                  autoComplete="off"
+                  value={zipSuperusuario}
+                  onChange={(event) => setZipSuperusuario(event.target.value)}
+                  required
+                />
+              </div>
+              <div className="cuenta-field">
+                <label htmlFor="setup-zip-pass">Contraseña del respaldo</label>
+                <input
+                  id="setup-zip-pass"
+                  type="password"
+                  autoComplete="off"
+                  value={zipClave}
+                  onChange={(event) => setZipClave(event.target.value)}
+                  required
+                />
+              </div>
+              <button
+                type="submit"
+                className="cuenta-btn-primary"
+                disabled={ocupado || !archivoZip || !zipSuperusuario.trim() || !zipClave}
+              >
+                {ocupado ? "Importando…" : "Importar respaldo y activar superusuario"}
+              </button>
+            </form>
+          )}
+
+          {mensaje && (
+            <div role="alert" className={`cuenta-alert cuenta-alert-${mensajeTipo === "ok" ? "ok" : "error"}`}>
+              {mensaje}
+            </div>
+          )}
+
+          <div className="cuenta-auth-divider">
+            <span>¿Ya tienes cuenta?</span>
+          </div>
+          <button
+            type="button"
+            className="cuenta-btn-ghost"
+            onClick={() => {
+              setNecesitaSetup(false);
+              setMostrarRestaurar(false);
+              setMensaje("");
+            }}
+          >
+            <span>Ir al inicio de sesión</span>
+            <span aria-hidden="true">→</span>
+          </button>
+        </main>
+      </div>
+    );
+  }
 
   if (!sesion) {
     const esRegistro = modoAuth === "register";

@@ -182,6 +182,8 @@ async def require_pairing_for_lan_requests(request: Request, call_next):
             "/api/accounts/register",
             "/api/accounts/login",
             "/api/backup/bootstrap-import",
+            "/api/setup/status",
+            "/api/setup/init-admin",
         )
     ):
         return await call_next(request)
@@ -8947,6 +8949,60 @@ def _iterar_archivo_temporal(archivo_tmp, chunk_size: int = 1024 * 1024):
             yield bloque
     finally:
         archivo_tmp.close()
+
+class SetupAdminPayload(BaseModel):
+    password: str
+
+
+def _necesita_configuracion_inicial() -> bool:
+    if os.environ.get("EXAMINATOR_MASTER_BACKUP_PASSWORD", "").strip():
+        return False
+    cuentas = {c["username"] for c in _account_store().list_accounts()}
+    return "admin" not in cuentas
+
+
+@app.get("/api/setup/status")
+def setup_status(request: Request):
+    if not _request_is_local(request):
+        return {"needsSetup": False}
+    return {"needsSetup": _necesita_configuracion_inicial()}
+
+
+@app.post("/api/setup/init-admin")
+def setup_init_admin(payload: SetupAdminPayload, request: Request):
+    """Configura la contraseña inicial del superusuario admin desde la web (solo primera vez, solo local)."""
+    if not _request_is_local(request):
+        raise HTTPException(
+            status_code=403,
+            detail="La configuración inicial debe realizarse desde la misma PC.",
+        )
+    if not _necesita_configuracion_inicial():
+        raise HTTPException(
+            status_code=403,
+            detail="El superusuario ya está configurado. Usa configurar_superusuario.bat para cambiar la contraseña.",
+        )
+    pw = str(payload.password or "")
+    if len(pw) < 8:
+        raise HTTPException(
+            status_code=400,
+            detail="La contraseña debe tener al menos 8 caracteres.",
+        )
+    _account_store().set_password_or_create("admin", pw, "Administrador")
+    os.environ["EXAMINATOR_SUPERUSERS"] = "admin"
+    os.environ["EXAMINATOR_MASTER_BACKUP_PASSWORD"] = pw
+
+    local_appdata = os.environ.get("LOCALAPPDATA")
+    if local_appdata:
+        try:
+            examinator_dir = Path(local_appdata) / "Examinator"
+            examinator_dir.mkdir(parents=True, exist_ok=True)
+            (examinator_dir / "superusers.txt").write_text("admin\n", encoding="utf-8")
+            (examinator_dir / "master_backup_password.txt").write_text(pw + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    return {"ok": True, "username": "admin"}
+
 
 @app.post("/api/backup/bootstrap-import")
 async def bootstrap_importar_respaldo_zip(
