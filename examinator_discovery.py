@@ -25,7 +25,7 @@ class ExaminatorDiscovery:
         self._zeroconf = None
         self._service_info = None
 
-    def start(self, server_id, scheme="http"):
+    def start(self, server_id, scheme="https"):
         if self._zeroconf:
             return
         if scheme not in ("http", "https"):
@@ -48,8 +48,9 @@ class ExaminatorDiscovery:
         )
         registered = False
         try:
-            zeroconf.register_service(service_info)
-            registered = True
+            zeroconf.register_service(service_info, allow_name_change=True)
+        except NonUniqueNameException:
+            print("[AVISO] El servicio mDNS ya estaba registrado en la red local.")
         finally:
             if not registered:
                 zeroconf.close()

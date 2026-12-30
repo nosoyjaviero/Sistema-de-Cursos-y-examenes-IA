@@ -590,7 +590,8 @@ async def startup_event():
         await asyncio.to_thread(
             MOBILE_DISCOVERY.start,
             _mobile_pairings().server_id,
-            "https" if getattr(app.state, "mobile_https", False) else "http",
+            # "https" if getattr(app.state, "mobile_https", False) else "http",
+            "https",
         )
         print("📡 Examinator se anuncia para sincronización automática en la red local.")
     except (EventLoopBlocked, OSError, RuntimeError, ValueError) as error:

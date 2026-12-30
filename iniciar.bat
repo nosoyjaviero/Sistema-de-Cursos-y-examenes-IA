@@ -214,11 +214,11 @@ echo    [4.1] Instalando dependencias base...
 "%VENV_PIP%" install wheel setuptools filelock fsspec huggingface-hub
 echo       [OK] Dependencias base instaladas
 
-echo    [4.2] Instalando servidor FastAPI...
-"%VENV_PIP%" install fastapi uvicorn python-multipart requests beautifulsoup4
+echo    [4.2] Instalando servidor FastAPI y dependencias HTTPS/Red...
+"%VENV_PIP%" install fastapi uvicorn python-multipart requests beautifulsoup4 "cryptography>=42.0.0" "zeroconf>=0.131.0"
 if !errorlevel! neq 0 (
     echo       ADVERTENCIA: Reintentando FastAPI...
-    "%VENV_PIP%" install fastapi uvicorn python-multipart requests beautifulsoup4 --force-reinstall
+    "%VENV_PIP%" install fastapi uvicorn python-multipart requests beautifulsoup4 "cryptography>=42.0.0" "zeroconf>=0.131.0" --force-reinstall
 )
 REM Verificar que FastAPI se instalo
 "%VENV_PYTHON%" -c "import fastapi" >nul 2>&1
@@ -401,10 +401,60 @@ if errorlevel 1 (
     )
 )
 
+REM ============================================================================
+REM GENERACION AUTOMATICA DE CERTIFICADOS HTTPS (SOLO SI NO EXISTEN)
+REM ============================================================================
+set "SSL_DIR=%LOCALAPPDATA%\Examinator\tls"
+set "SSL_CA=%SSL_DIR%\autoridad-publica.crt"
+set "SSL_CERT=%SSL_DIR%\servidor-publico.pem"
+set "SSL_KEY=%SSL_DIR%\servidor-privado.pem"
+
+set "FALTA_HTTPS=0"
+if not exist "%SSL_CA%" set "FALTA_HTTPS=1"
+if not exist "%SSL_CERT%" set "FALTA_HTTPS=1"
+if not exist "%SSL_KEY%" set "FALTA_HTTPS=1"
+
+if "!FALTA_HTTPS!"=="1" (
+    "%PYTHON_VENV%" -c "import cryptography" >nul 2>&1
+    if errorlevel 1 (
+        echo Instalando dependencia cryptography para HTTPS local...
+        "%PYTHON_VENV%" -m pip install --prefer-binary "cryptography>=42.0.0"
+        if errorlevel 1 (
+            echo    ADVERTENCIA: No se pudo instalar cryptography. Se intentara continuar sin HTTPS.
+        )
+    )
+    if exist "configurar_https_windows.ps1" (
+        echo [3.5/7]  Certificados HTTPS no encontrados. Generando automaticamente...
+        powershell -NoProfile -ExecutionPolicy Bypass -File "%CD%\configurar_https_windows.ps1"
+        if !errorlevel! neq 0 (
+            echo    ADVERTENCIA: No se pudieron generar los certificados HTTPS.
+            echo    Se continuara en modo HTTP.
+        ) else (
+            echo    [OK] Certificados HTTPS generados en %SSL_DIR%
+        )
+        echo.
+    ) else (
+        echo    ADVERTENCIA: No se encontro configurar_https_windows.ps1.
+        echo.
+    )
+)
+
+REM ============================================================================
+REM PREPARAR CERTIFICADO EN ANDROID Y GENERAR APK (SOLO SI NO EXISTE EL APK)
+REM ============================================================================
+set "APK_OUTPUT=%CD%\examinator-web\android\app\build\outputs\apk\moderno\debug\app-moderno-debug.apk"
+if not exist "%APK_OUTPUT%" (
+    if exist "%CD%\examinator-web\android\generar apk.bat" (
+        echo [3.6/7]  APK no encontrado. Iniciando generacion automatica del APK...
+        start "Examinator - Generar APK" /D "%CD%\examinator-web\android" cmd /c "generar apk.bat"
+    ) else (
+        echo    ADVERTENCIA: No se encontro examinator-web\android\generar apk.bat
+    )
+    echo.
+)
+
 REM Iniciar servidor backend (con HTTPS si existen los certificados)
 echo [4/7]  Iniciando servidor Backend (Python/FastAPI^)...
-set "SSL_CERT=%LOCALAPPDATA%\Examinator\tls\servidor-publico.pem"
-set "SSL_KEY=%LOCALAPPDATA%\Examinator\tls\servidor-privado.pem"
 set "BACKEND_URL=http://localhost:8000"
 
 if exist "%SSL_CERT%" (
