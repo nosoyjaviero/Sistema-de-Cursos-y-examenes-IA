@@ -189,8 +189,8 @@ test("keeps errors that failed during a later review even if originally correct"
   assert.equal(
     resultadoEsErrorRepaso({
       correcto: true,
-      estado_error: "ok",
-      corregido: true,
+      estado_error: "fallo",
+      corregido: false,
       estado_repaso: "fallo",
     }),
     true,
@@ -252,29 +252,32 @@ test("classifies failed legacy results using English and status fields", () => {
   );
 });
 
-test("does not turn an explicitly correct low-score result into an error", () => {
+test("trusts the verdict of closed questions but not of scored open ones", () => {
   const resultado = {
     correcto: true,
     puntos: 0,
     puntos_maximos: 2,
   };
+  const cerrada = { ...resultado, tipo: "mcq" };
 
-  assert.equal(resultadoEsErrorRepaso(resultado), false);
-  assert.equal(resultadoEsAciertoRepaso(resultado), true);
+  assert.equal(resultadoEsErrorRepaso(cerrada), false);
+  assert.equal(resultadoEsAciertoRepaso(cerrada), true);
+  assert.equal(resultadoEsErrorRepaso(resultado), true);
+  assert.equal(resultadoEsAciertoRepaso(resultado), false);
 });
 
-test("requires a perfect score for Cloze items to enter success review", () => {
+test("requires 90 percent for Cloze items to enter success review", () => {
   for (const tipo of ["cloze", "reading_cloze"]) {
     const parcial = {
       tipo,
       correcto: true,
-      puntos: 47,
+      puntos: 43,
       puntos_maximos: 48,
     };
     const perfecto = {
       tipo,
       correcto: true,
-      puntos: 48,
+      puntos: 44,
       puntos_maximos: 48,
     };
     const sinCalificacion = { tipo, correcto: true };

@@ -49,8 +49,7 @@ class ExaminatorDiscovery:
         registered = False
         try:
             zeroconf.register_service(service_info, allow_name_change=True)
-        except NonUniqueNameException:
-            print("[AVISO] El servicio mDNS ya estaba registrado en la red local.")
+            registered = True
         finally:
             if not registered:
                 zeroconf.close()

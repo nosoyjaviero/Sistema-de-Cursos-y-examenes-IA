@@ -1,3 +1,5 @@
+import { PORCENTAJE_MINIMO_ACIERTO } from "./evaluacionResultado.js";
+
 export const normalizarRutaRepaso = (ruta) => {
   let normalizada = String(ruta || "")
     .replace(/\\/g, "/")
@@ -117,6 +119,21 @@ export const obtenerResultadosEvaluacionRepaso = (item) => {
   return [];
 };
 
+const obtenerPorcentajeResultado = (resultado) => {
+  const maximo = Number(resultado.puntos_maximos ?? resultado.max_points);
+  return maximo > 0
+    ? (Number(resultado.puntos ?? resultado.points) / maximo) * 100
+    : Number.NaN;
+};
+
+const esTipoObjetivo = (resultado) =>
+  /mcq|multiple|verdadero|true_false/i.test(String(resultado.tipo || ""));
+
+// Un fallo en aciertos deja de estar pendiente al corregirlo en errores.
+export const repasoFallidoPendiente = (resultado) =>
+  resultado?.estado_repaso === "fallo" &&
+  !(resultado.corregido && resultado.estado_error === "ok");
+
 export const resultadoEsErrorRepaso = (resultado) => {
   if (!resultado || typeof resultado !== "object") return false;
   const esCloze = ["cloze", "reading_cloze"].includes(
@@ -170,18 +187,17 @@ export const resultadoEsErrorRepaso = (resultado) => {
     tiposEscrituraLibre.includes(resultado.tipo) &&
     !["fallo", "critical"].includes(resultado.estado_error) &&
     resultado.estado_repaso !== "fallo" &&
-    correcto !== false
+    correcto === undefined
   ) {
     return false;
   }
 
-  const porcentaje =
-    Number(resultado.puntos_maximos ?? resultado.max_points) > 0
-      ? (Number(resultado.puntos ?? resultado.points) /
-          Number(resultado.puntos_maximos ?? resultado.max_points)) *
-        100
-      : Number.NaN;
-  if (esCloze && porcentaje !== 100) return true;
+  const porcentaje = obtenerPorcentajeResultado(resultado);
+  const corregidoDespues =
+    resultado.corregido && resultado.estado_error === "ok";
+  if (esCloze && !corregidoDespues && !(porcentaje >= PORCENTAJE_MINIMO_ACIERTO)) {
+    return true;
+  }
   const esErrorPorEstadoRespuesta = [
     "fallo",
     "incorrecto",
@@ -189,16 +205,17 @@ export const resultadoEsErrorRepaso = (resultado) => {
     "wrong",
     "failed",
   ].includes(estadoRespuesta);
+  // En opción cerrada manda el veredicto verificado; en el resto, el porcentaje.
   const esErrorOriginal =
-    correcto === false ||
-    (correcto === undefined &&
-      Number.isFinite(porcentaje) &&
-      porcentaje < 60) ||
-    esErrorPorEstadoRespuesta;
+    (esTipoObjetivo(resultado) && correcto !== undefined
+      ? !correcto
+      : Number.isFinite(porcentaje)
+        ? porcentaje < PORCENTAJE_MINIMO_ACIERTO
+        : correcto === false) || esErrorPorEstadoRespuesta;
   const esErrorPorEstado = ["fallo", "critical"].includes(
     resultado.estado_error,
   );
-  const esErrorPorRepasoFallido = resultado.estado_repaso === "fallo";
+  const esErrorPorRepasoFallido = repasoFallidoPendiente(resultado);
 
   if (
     !esErrorOriginal &&
@@ -217,30 +234,21 @@ export const resultadoEsErrorRepaso = (resultado) => {
 
 export const resultadoEsAciertoRepaso = (resultado) => {
   if (!resultado || typeof resultado !== "object") return false;
-  if (resultado.estado_repaso === "fallo") return false;
-  const esCloze = ["cloze", "reading_cloze"].includes(
-    String(resultado.tipo || "").toLocaleLowerCase(),
-  );
+  if (repasoFallidoPendiente(resultado)) return false;
 
-  const porcentaje =
-    Number(resultado.puntos_maximos ?? resultado.max_points) > 0
-      ? (Number(resultado.puntos ?? resultado.points) /
-          Number(resultado.puntos_maximos ?? resultado.max_points)) *
-        100
-      : Number.NaN;
-  if (esCloze && porcentaje !== 100) return false;
+  const porcentaje = obtenerPorcentajeResultado(resultado);
   const correcto =
     resultado.correcto ?? resultado.esCorrecta ?? resultado.correct;
-  const esAcierto =
+  const esCorrectoDeclarado =
     correcto === true ||
     correcto === 1 ||
     correcto === "true" ||
-    correcto === "correcto" ||
-    (porcentaje >= 60 &&
-      correcto !== false &&
-      correcto !== 0 &&
-      correcto !== "false") ||
-    resultado.estado_error === "ok";
+    correcto === "correcto";
+  const esAcierto =
+    (Number.isFinite(porcentaje) &&
+    !(esTipoObjetivo(resultado) && correcto !== undefined)
+      ? porcentaje >= PORCENTAJE_MINIMO_ACIERTO
+      : esCorrectoDeclarado) || resultado.estado_error === "ok";
 
   return esAcierto && !resultadoEsErrorRepaso(resultado);
 };

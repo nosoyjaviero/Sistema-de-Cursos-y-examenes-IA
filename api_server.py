@@ -1,10 +1,11 @@
 """
 API Backend para Examinator Web
 """
-from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Request, Query, Header
+from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Request, Query, Header, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pathlib import Path, PurePosixPath
+from urllib.parse import unquote
 from typing import List, Optional
 import base64
 import hashlib
@@ -68,11 +69,59 @@ app = FastAPI(title="Examinator API", docs_url="/api/docs", openapi_url="/api/op
 MOBILE_PAIRING_STORE = None
 ACCOUNT_STORE = None
 MOBILE_DISCOVERY = ExaminatorDiscovery()
+IMAGE_FILE_EXTENSIONS = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".svg",
+    ".bmp",
+    ".ico",
+    ".heic",
+    ".avif",
+    ".tif",
+}
 
 MAX_BACKUP_ZIP_BYTES = 200 * 1024 * 1024        # 200 MB comprimido
 MAX_BACKUP_EXTRACTED_BYTES = 500 * 1024 * 1024  # 500 MB descomprimido
 MAX_BACKUP_FILES = 10_000
 MAX_MANIFEST_BYTES = 1024 * 1024
+
+PATRON_IMAGEN_REFERENCIADA = re.compile(
+    r"""(?:/api/imagen/|extracciones/)([^"'<>\n\r?#]*?\.(?:"""
+    + "|".join(sorted(e.lstrip(".") for e in IMAGE_FILE_EXTENSIONS))
+    + r"""))(?![\w.])""",
+    re.IGNORECASE,
+)
+
+
+def _imagenes_referenciadas_faltantes(raiz: Path) -> list[str]:
+    """Imágenes citadas por los datos de una carpeta que no existen en ella."""
+    referencias: set[str] = set()
+    pendientes: list = []
+    for archivo in raiz.rglob("*.json"):
+        partes = archivo.relative_to(raiz).parts
+        # Cada cuenta dentro de la carpeta compartida se revisa por separado.
+        if partes[0] == "usuarios" or archivo.is_symlink() or not archivo.is_file():
+            continue
+        try:
+            pendientes.append(json.loads(archivo.read_text(encoding="utf-8-sig")))
+        except (OSError, ValueError):
+            continue
+    while pendientes:
+        valor = pendientes.pop()
+        if isinstance(valor, dict):
+            pendientes.extend(valor.values())
+        elif isinstance(valor, list):
+            pendientes.extend(valor)
+        elif isinstance(valor, str) and not valor.startswith("data:"):
+            referencias.update(
+                unquote(ruta).replace("\\", "/")
+                for ruta in PATRON_IMAGEN_REFERENCIADA.findall(valor)
+            )
+    return sorted(ruta for ruta in referencias if not (raiz / ruta).is_file())
+
 
 def _es_superusuario(username: str) -> bool:
     """Devuelve True solo si la cuenta está configurada como superusuario."""
@@ -194,6 +243,13 @@ async def require_pairing_for_lan_requests(request: Request, call_next):
         if authorization.lower().startswith("bearer ")
         else ""
     )
+    if (
+        not token
+        and request.method == "GET"
+        and (path.startswith("/api/imagen/") or path.startswith("/extracciones/"))
+        and PurePosixPath(path).suffix.lower() in IMAGE_FILE_EXTENSIONS
+    ):
+        token = request.cookies.get("examinator_cuenta_token", "")
     username = _account_store().username_from_token(token) if token else None
     if not username:
         return JSONResponse(
@@ -1089,7 +1145,7 @@ async def register_account(request: Request):
 
 
 @app.post("/api/accounts/login")
-async def login_account(request: Request):
+async def login_account(request: Request, response: Response):
     try:
         payload = await request.json()
         result = _account_store().login(
@@ -1103,11 +1159,21 @@ async def login_account(request: Request):
             status_code=401,
             detail="Usuario o contraseña incorrectos.",
         )
+    is_https = request.url.scheme == "https"
+    response.set_cookie(
+        key="examinator_cuenta_token",
+        value=result["token"],
+        max_age=AccountStore.SESSION_LIFETIME_SECONDS,
+        httponly=True,
+        secure=is_https,
+        samesite="none" if is_https else "lax",
+        path="/",
+    )
     return result
 
 
 @app.post("/api/accounts/logout")
-async def logout_account(request: Request):
+async def logout_account(request: Request, response: Response):
     authorization = request.headers.get("authorization", "")
     token = (
         authorization[7:].strip()
@@ -1115,6 +1181,14 @@ async def logout_account(request: Request):
         else ""
     )
     _account_store().logout(token)
+    is_https = request.url.scheme == "https"
+    response.delete_cookie(
+        key="examinator_cuenta_token",
+        httponly=True,
+        secure=is_https,
+        samesite="none" if is_https else "lax",
+        path="/",
+    )
     return {"ok": True}
 
 
@@ -4898,41 +4972,7 @@ async def evaluar_respuesta_textual(datos: dict):
         print(f"   📝 Pregunta: {pregunta[:100]}...")
         print(f"   💭 Respuesta usuario: {respuesta_usuario[:100]}...")
         
-        # ── Evaluación LOCAL para short_answer con palabras_clave ──────────────
-        if tipo_pregunta == "short_answer" and palabras_clave:
-            texto_usuario = respuesta_usuario.strip().lower()
-            encontradas = [kw for kw in palabras_clave if str(kw).strip().lower() in texto_usuario]
-            faltantes   = [kw for kw in palabras_clave if str(kw).strip().lower() not in texto_usuario]
-            proporcion  = len(encontradas) / len(palabras_clave)
-            puntuacion  = round(proporcion * 10, 1)
-            aprobada    = proporcion >= 0.6
-            
-            if proporcion == 1.0:
-                fb = f"✅ Excelente — incluiste todos los conceptos clave: {', '.join(palabras_clave)}."
-            elif aprobada:
-                fb = (f"✅ Bien — encontraste {len(encontradas)}/{len(palabras_clave)} conceptos clave. "
-                      f"Faltaron: {', '.join(faltantes)}." if faltantes else
-                      f"✅ Bien — encontraste {len(encontradas)}/{len(palabras_clave)} conceptos clave.")
-            else:
-                fb = (f"❌ Incompleto — solo {len(encontradas)}/{len(palabras_clave)} conceptos. "
-                      f"Asegúrate de mencionar: {', '.join(faltantes)}.")
-            
-            sugerencias = (f"Incluye las palabras clave faltantes en tu respuesta: {', '.join(faltantes)}."
-                           if faltantes else "¡Respuesta completa!")
-            
-            print(f"   ✅ Eval local short_answer: {puntuacion}/10 | Aprobada: {aprobada}")
-            return {
-                "success": True,
-                "evaluacion": {
-                    "puntuacion": puntuacion,
-                    "feedback": fb,
-                    "aprobada": aprobada,
-                    "sugerencias": sugerencias
-                }
-            }
-        # ───────────────────────────────────────────────────────────────────────
-        
-        # Construir prompt de evaluación (tipos que usan IA / open_question, etc.)
+        # Construir prompt de evaluación
         historial_intentos = "\n".join([
             f"Intento {i+1} (puntuación {intento.get('puntuacion', 0)}/10): {intento.get('respuesta', '')}\nFeedback: {intento.get('feedback', '')}"
             for i, intento in enumerate(intentos_previos)
@@ -4959,10 +4999,12 @@ HISTORIAL DE INTENTOS PREVIOS:
 {historial_intentos}
 
 Evalúa la respuesta con los siguientes criterios:
-1. Precisión conceptual (¿es correcta?)
-2. Completitud (¿incluye todos los puntos clave?){' Verifica especialmente las palabras clave indicadas.' if palabras_clave else ''}
+1. Precisión conceptual (¿es correcta?). Compara el significado: acepta sinónimos, paráfrasis y diferencias de acentos o mayúsculas.
+2. Completitud (¿incluye todos los puntos clave?){' Verifica las ideas de las palabras clave indicadas, aunque use otras palabras.' if palabras_clave else ''}
 3. Claridad (¿está bien explicada?)
 4. Mejora respecto a intentos anteriores (si aplica)
+
+Puntúa 9 o 10 solo si la respuesta es correcta y completa. Si es menor que 10, "sugerencias" debe indicar las deficiencias concretas.
 
 IMPORTANTE: Responde ÚNICAMENTE con un JSON válido en este formato exacto:
 {{
@@ -5017,6 +5059,13 @@ NO incluyas texto adicional fuera del JSON. NO uses markdown. Solo el JSON puro.
                         "sugerencias": "Por favor, revisa tu respuesta y vuelve a intentarlo"
                     }
                 
+                # La aprobación la decide la puntuación, no el modelo.
+                try:
+                    evaluacion["aprobada"] = float(evaluacion.get("puntuacion", 0)) >= 9
+                except (TypeError, ValueError):
+                    evaluacion["puntuacion"] = 0
+                    evaluacion["aprobada"] = False
+
                 print(f"   ✅ Evaluación: {evaluacion.get('puntuacion')}/10 - Aprobada: {evaluacion.get('aprobada')}")
                 
                 return {
@@ -8881,7 +8930,7 @@ def exigir_password_maestra(password_recibida: str | None) -> None:
 
 def _exigir_superusuario_respaldo(username: str, request: Request, accion: str = "realizar esta operación") -> None:
     """Permite respaldo/restauración global si la sesión es superusuario o si se envían credenciales maestras válidas."""
-    if _es_superusuario(username):
+    if username and _es_superusuario(username):
         return
     master_user = (request.headers.get("X-Master-Backup-User") or "").strip()
     master_pass = request.headers.get("X-Master-Backup-Password") or ""
@@ -8919,18 +8968,14 @@ def verify_master_backup_password(payload: VerificarMaestraPayload):
 @app.get("/api/admin/accounts")
 def admin_list_accounts(request: Request):
     username = _account_username_from_request(request)
-    if not username:
-        raise HTTPException(status_code=401, detail="Inicia sesión para consultar cuentas.")
-    _exigir_superusuario_respaldo(username, request, "listar las cuentas")
+    _exigir_superusuario_respaldo(username or "", request, "listar las cuentas")
     return {"accounts": _account_store().list_accounts()}
 
 
 @app.post("/api/admin/reset-password")
 def admin_reset_password(payload: ResetPasswordPayload, request: Request):
     requester = _account_username_from_request(request)
-    if not requester:
-        raise HTTPException(status_code=401, detail="Inicia sesión para restablecer contraseñas.")
-    _exigir_superusuario_respaldo(requester, request, "restablecer contraseñas")
+    _exigir_superusuario_respaldo(requester or "", request, "restablecer contraseñas")
     try:
         _account_store().reset_password(payload.username, payload.new_password)
         return {"ok": True, "username": payload.username.strip().lower()}
@@ -9246,6 +9291,13 @@ def exportar_respaldo_zip(
                     "created_at": datetime.now().isoformat(),
                     "folders": CARPETAS_RESPALDO,
                 }
+                extracciones = base_dir / "extracciones"
+                manifest["missing_images"] = [
+                    f"{raiz.relative_to(extracciones).as_posix()}/{ruta}".removeprefix("./")
+                    for raiz in (extracciones, *extracciones.glob("usuarios/*"))
+                    if raiz.is_dir()
+                    for ruta in _imagenes_referenciadas_faltantes(raiz)
+                ]
                 zf.writestr(
                     "manifest.json",
                     json.dumps(manifest, indent=2, ensure_ascii=False),
@@ -9297,6 +9349,7 @@ def exportar_respaldo_zip(
                     "platform": "pc",
                     "created_at": datetime.now().isoformat(),
                     "root_prefix": "user_data",
+                    "missing_images": _imagenes_referenciadas_faltantes(user_root),
                 }
                 zf.writestr(
                     "manifest.json",
@@ -9505,6 +9558,9 @@ async def importar_respaldo_zip(request: Request, file: UploadFile = File(...)):
         "scope": scope,
         "archivos_restaurados": restaurados,
         "usuarios_restaurados": usuarios_restaurados,
+        "imagenes_faltantes": manifest.get("missing_images", [])
+        if scope == "global"
+        else _imagenes_referenciadas_faltantes(raiz_destino),
     }
 
 

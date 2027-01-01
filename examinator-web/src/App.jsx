@@ -98,7 +98,17 @@ import {
   anexarIntentoCorreccionLatex,
   ejercicioRequiereCorreccionLatex,
 } from "./utils/correccionesLatex";
-import { determinarResultadoCorrecto } from "./utils/evaluacionResultado";
+import {
+  calificacionAprueba,
+  determinarResultadoCorrecto,
+  PORCENTAJE_MINIMO_ACIERTO,
+} from "./utils/evaluacionResultado";
+import {
+  evaluarConModeloLocal,
+  formatearRetroalimentacion,
+  normalizarEvaluacion,
+  obtenerRespuestaEsperada,
+} from "./utils/evaluacionAbierta";
 import {
   calificarPracticaMCQ,
   calificarRespuestaMCQ,
@@ -109,6 +119,7 @@ import {
 import {
   diagnosticarClaveCloze,
   evaluarCloze,
+  evaluarUltimaRespuestaCloze,
 } from "./utils/evaluacionCloze";
 import {
   anexarImagenesPregunta,
@@ -884,6 +895,7 @@ function App() {
       }
       const response = await fetch(`${baseUrl}/api/accounts/login`, {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body,
       });
@@ -6415,68 +6427,7 @@ function App() {
             }
           }
 
-          // 🔥 VERIFICAR SI FUE CORRECTA DESDE LA PRÁCTICA INICIAL
-          // Si la primera respuesta (practica_inicial) fue correcta, NO es un error
-          const historialPrevio =
-            resultado.historial_respuestas ||
-            preguntaOriginal?.historial_respuestas ||
-            [];
-          const primeraRespuesta = historialPrevio.find(
-            (h) => h.contexto === "practica_inicial",
-          );
-          const fueCorrectaEnPracticaInicial =
-            !!primeraRespuesta?.correcta || !!resultado.correcto;
-
-          // Si la pregunta fue correcta desde el inicio y NO tiene estado de error/fallo posterior, ignorarla
-          // 🔥 PERO solo si también tiene buen porcentaje (>=60%), para no excluir parciales con correcto=true
-          if (
-            fueCorrectaEnPracticaInicial &&
-            porcentaje >= 60 &&
-            !["fallo", "critical"].includes(resultado.estado_error) &&
-            resultado.estado_repaso !== "fallo"
-          ) {
-            console.log(
-              "✅ Pregunta correcta desde práctica inicial (ignorada de errores):",
-              {
-                pregunta: resultado.pregunta.substring(0, 40) + "...",
-                correcto: resultado.correcto,
-                primeraRespuestaCorrecta: primeraRespuesta?.correcta,
-              },
-            );
-            return; // No incluir preguntas que fueron correctas desde el inicio
-          }
-
-          // 🔥 TIPOS DE ESCRITURA LIBRE (evaluados únicamente por IA):
-          // Solo añadir a errores si fueron EXPLÍCITAMENTE calificados como incorrectos.
-          // Si aún no tienen calificación (correcto === undefined/null) o fueron correctos,
-          // se omiten de errores (van a Repaso de Aciertos o quedan pendientes de calificar).
-          const tiposEscrLibre = [
-            "oraciones_propias",
-            "oracion_propia_item",
-            "constructor_oraciones",
-            "constructor_oracion_item",
-            "sentence_builder_libre",
-            "picture_description_libre",
-            "writing_short_libre",
-            "writing_paraphrase_libre",
-            "writing_correction_libre",
-            "writing_transformation_libre",
-          ];
-          if (tiposEscrLibre.includes(resultado.tipo)) {
-            const tieneEstadoFalloLibre =
-              ["fallo", "critical"].includes(resultado.estado_error) ||
-              resultado.estado_repaso === "fallo";
-            if (!tieneEstadoFalloLibre && resultado.correcto !== false) {
-              return; // Sin fallo explícito → no mostrar en Corrección de Errores
-            }
-          }
-
-          // Considerar error si:
-          // 1. 🔥 CAMBIO: Si correcto === false, SIEMPRE es error (sin importar porcentaje)
-          //    Esto asegura que si fallas al menos un hueco en cloze, aparezca en errores
-          // 2. Obtuvo menos del 60% originalmente
-          // 3. Tiene estado_error = 'fallo' o 'critical' (falló en corrección de errores)
-          // 4. Tiene estado_repaso = 'fallo' (falló en repaso de aciertos)
+          // Considerar error si la calificación no llega al mínimo o hay un fallo posterior
           if (resultadoEsErrorRepaso(resultado)) {
             // 🔥 VERIFICAR SI YA FUE CORREGIDO HOY - NO mostrar de nuevo el mismo día
             if (resultado.estado_error === "ok" && resultado.fechaCorreccion) {
@@ -6488,46 +6439,6 @@ function App() {
                   fechaCorreccion: resultado.fechaCorreccion,
                 });
                 return; // No mostrar errores corregidos hoy
-              }
-            }
-
-            // 🔥 SI YA FUE CORREGIDO CON ESTADO "ok" → va a "Repaso de Aciertos", NO a errores
-            // EXCEPTO si falló en repaso de aciertos (estado_repaso === 'fallo')
-            if (resultado.corregido && resultado.estado_error === "ok") {
-              // Si falló en repaso de aciertos, vuelve a errores
-              if (resultado.estado_repaso === "fallo") {
-                const fechaProximaRevisionError =
-                  obtenerFechaRevisionErrorRepaso(resultado);
-                const proximaRev = fechaProximaRevisionError
-                  ? convertirFechaRepasoALocal(fechaProximaRevisionError)
-                  : null;
-                if (proximaRev) {
-                  const proximaRevNormalizada = new Date(proximaRev);
-                  proximaRevNormalizada.setHours(0, 0, 0, 0);
-                  if (proximaRevNormalizada <= hoy) {
-                    console.log(
-                      "🔄 Error corregido pero falló en repaso → vuelve a errores:",
-                      {
-                        pregunta: resultado.pregunta.substring(0, 40) + "...",
-                        proximaRevision: proximaRev.toISOString().split("T")[0],
-                      },
-                    );
-                    // Continuar con el flujo (incluir en errores)
-                  } else {
-                    return; // Aún no toca
-                  }
-                }
-              } else {
-                // Error corregido sin fallo posterior → pertenece a "Repaso de Aciertos"
-                console.log(
-                  "✅ Error corregido → va a Repaso de Aciertos (excluido de errores):",
-                  {
-                    pregunta: resultado.pregunta.substring(0, 40) + "...",
-                    estado_error: resultado.estado_error,
-                    proximaRevisionError: resultado.proximaRevisionError,
-                  },
-                );
-                return; // NO incluir en errores, lo maneja extraerAciertosParaRepaso
               }
             }
 
@@ -7258,12 +7169,6 @@ function App() {
             // 🔥 EXCLUIR preguntas que ya fallaron en repaso (estado_repaso === 'fallo')
             let necesitaRepaso = false;
             let fuente = "pregunta"; // 'pregunta' o 'error_corregido'
-
-            // 🔥 Si tiene estado_repaso === 'fallo', NO debe aparecer en repaso de aciertos
-            // Debe ir a "corrigiendo errores" en su lugar
-            if (resultado.estado_repaso === "fallo") {
-              return; // Saltar este resultado
-            }
 
             // 🔥 VERIFICAR SI YA FUE REPASADO HOY - NO mostrar de nuevo el mismo día
             const historial =
@@ -9664,7 +9569,7 @@ Califica ahora:`;
       const puntos = calificacion.puntos || 0;
 
       const nuevoJsonCalificacion = {
-        correcto: calificacion.correcto === true,
+        correcto: calificacionAprueba(calificacion, puntosMax),
         puntos: puntos,
         puntos_maximos: puntosMax,
         feedback: calificacion.feedback || "",
@@ -9679,7 +9584,7 @@ Califica ahora:`;
       // También crear el feedbackIA para que marcarErrorComprendido lo use
       // IMPORTANTE: El UI usa 'texto' no 'feedback'
       const nuevoFeedbackIA = {
-        esSuficiente: calificacion.correcto === true,
+        esSuficiente: calificacionAprueba(calificacion, puntosMax),
         puntaje: (puntos / puntosMax) * 100,
         texto: calificacion.feedback || "",
       };
@@ -9823,6 +9728,59 @@ Califica ahora:`;
   };
 
   // 🔥 NUEVA: Función para evaluar respuesta textual con IA (usando backend con modelo configurado)
+
+  // Evaluación de respuestas escritas, común a repaso de errores y de aciertos
+  const evaluarRespuestaAbierta = async (
+    preguntaActual,
+    respuesta,
+    intentosPrevios,
+  ) => {
+    if (ES_APP_ANDROID && modeloChatLocal && modeloChatLocal !== "pc") {
+      if (!(await modeloDescargado(modeloChatLocal))) {
+        throw new Error(
+          "El modelo local elegido no está disponible. Compruébalo en Configuración.",
+        );
+      }
+      return evaluarConModeloLocal(preguntaActual, respuesta, (mensajes) =>
+        ejecutarModelo(modeloChatLocal, "generar", { mensajes }),
+      );
+    }
+
+    const modelo = configuracion?.modelo_ollama_activo || modeloSeleccionado;
+    if (!modelo) {
+      throw new Error(
+        "No hay un modelo seleccionado. Activa un modelo en la configuración.",
+      );
+    }
+    const esperada = obtenerRespuestaEsperada(preguntaActual);
+    const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+    const response = await fetch(
+      `${conexion.url}/api/evaluar-respuesta-textual`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...conexion.headers },
+        body: JSON.stringify({
+          pregunta: preguntaActual.pregunta,
+          respuesta_usuario: respuesta,
+          respuesta_correcta: preguntaActual.respuesta_correcta || esperada,
+          respuesta_esperada: esperada,
+          palabras_clave: preguntaActual.palabras_clave || [],
+          tipo_pregunta: preguntaActual.tipo || "short_answer",
+          intentos_previos: intentosPrevios,
+          modelo,
+        }),
+      },
+    );
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(
+        errorData.detail || `Error del servidor: ${response.status}`,
+      );
+    }
+    const data = await response.json();
+    return normalizarEvaluacion(data.evaluacion);
+  };
+
   const evaluarRespuestaTextual = async () => {
     if (!respuestaTextual.trim()) {
       alert("Por favor escribe una respuesta antes de enviar");
@@ -9830,67 +9788,18 @@ Califica ahora:`;
     }
 
     const errorActual = erroresActuales[indiceErrorActual];
+    if (!errorActual) return;
+
     setEvaluandoRespuesta(true);
 
     try {
-      // Obtener el modelo activo desde la configuración
-      const modelo = configuracion?.modelo_ollama_activo || modeloSeleccionado;
-
-      if (!modelo) {
-        alert(
-          "⚠️ No hay un modelo seleccionado. Por favor, activa un modelo en la configuración.",
-        );
-        setEvaluandoRespuesta(false);
-        return;
-      }
-
-      console.log("🤖 Evaluando con modelo configurado:", modelo);
-      console.log("   📝 Pregunta:", errorActual.pregunta);
-      console.log("   💭 Respuesta usuario:", respuestaTextual);
-
-      // Llamar al nuevo endpoint del backend que usa el modelo configurado
-      const response = await fetch(`${API_URL}/api/evaluar-respuesta-textual`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          pregunta: errorActual.pregunta,
-          respuesta_usuario: respuestaTextual,
-          respuesta_correcta:
-            errorActual.respuesta_correcta ||
-            errorActual.respuesta_esperada ||
-            "",
-          respuesta_esperada:
-            errorActual.respuesta_esperada ||
-            errorActual.respuesta_correcta ||
-            "",
-          palabras_clave: errorActual.palabras_clave || [],
-          tipo_pregunta: errorActual.tipo || "short_answer",
-          intentos_previos: historialIntentos,
-          modelo: modelo,
-        }),
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(
-          errorData.detail || `Error del servidor: ${response.status}`,
-        );
-      }
-
-      const data = await response.json();
-      const evaluacion = data.evaluacion;
-
-      console.log("✅ Evaluación recibida:", evaluacion);
-
-      // Convertir puntuación 0-10 a 0-100 para compatibilidad
-      const puntaje = Math.round((evaluacion.puntuacion / 10) * 100);
-
-      // Construir feedback en formato compatible
-      const feedbackTexto = `Puntaje: ${puntaje}/100 (${evaluacion.puntuacion}/10)
-
-${evaluacion.feedback}
-
-${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
+      const evaluacion = await evaluarRespuestaAbierta(
+        errorActual,
+        respuestaTextual,
+        historialIntentos,
+      );
+      const { puntaje } = evaluacion;
+      const feedbackTexto = formatearRetroalimentacion(evaluacion, errorActual);
 
       // Guardar en historial
       setHistorialIntentos((prev) => [
@@ -9905,31 +9814,19 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
 
       setFeedbackIA({
         texto: feedbackTexto,
+        feedback: feedbackTexto,
         puntaje: puntaje,
-        esSuficiente: evaluacion.aprobada || puntaje >= 70,
+        esSuficiente: evaluacion.aprobada,
       });
 
       // Si la respuesta fue aprobada, marcar como respondido
-      if (evaluacion.aprobada || puntaje >= 70) {
+      if (evaluacion.aprobada) {
         setRespuestaErrorSeleccionada(respuestaTextual);
         setErrorYaRespondido(true);
       }
     } catch (error) {
       console.error("❌ Error al evaluar respuesta:", error);
-
-      let mensajeError = "Error al evaluar con el modelo.";
-
-      if (error.message.includes("conectar") || error.message.includes("503")) {
-        mensajeError =
-          "❌ No se pudo conectar con Ollama. Verifica que esté corriendo.";
-      } else if (error.message.includes("modelo")) {
-        mensajeError =
-          "❌ Error con el modelo. Verifica que esté correctamente configurado.";
-      } else {
-        mensajeError = `❌ ${error.message}`;
-      }
-
-      alert(mensajeError);
+      alert(`❌ ${error?.message || error}`);
     } finally {
       setEvaluandoRespuesta(false);
     }
@@ -10007,7 +9904,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
           errorActual,
           respuestaErrorSeleccionada,
         );
-        esCorrecta = resultadoCloze?.correcta === true;
+        esCorrecta = resultadoCloze?.porcentaje >= PORCENTAJE_MINIMO_ACIERTO;
         console.log(
           `🔍 Cloze error: ${resultadoCloze?.correctas || 0}/${resultadoCloze?.total || 0} huecos correctos → ${esCorrecta ? "✅" : "❌"}`,
         );
@@ -10048,7 +9945,8 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     } else if (
       !esCloze &&
       feedbackIA &&
-      (feedbackIA.esSuficiente || feedbackIA.puntaje >= 70)
+      (feedbackIA.esSuficiente ||
+        feedbackIA.puntaje >= PORCENTAJE_MINIMO_ACIERTO)
     ) {
       esCorrecta = true;
       console.log("✅ Respuesta de texto CORRECTA (aprobada por IA)");
@@ -10069,7 +9967,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       jsonCalificacionSentenceBuilderLibreError ||
       (jsonCalificacionOracionesPropError?.find?.((x) => x) ?? null);
     if (calificacionIAActiva && !esCloze) {
-      esCorrecta = calificacionIAActiva.correcto;
+      esCorrecta = calificacionAprueba(calificacionIAActiva);
       console.log(
         `🤖 Calificación externa de IA: correcto=${esCorrecta}, puntos=${calificacionIAActiva.puntos_obtenidos || calificacionIAActiva.puntos}`,
       );
@@ -10288,6 +10186,9 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       if (preguntaIndex === -1) throw new Error("Pregunta no encontrada");
 
       // 🔥 ACTUALIZAR CAMPOS DE REPETICIÓN ESPACIADA SM-2
+      if (esCorrecta && resultados[preguntaIndex].estado_repaso === "fallo") {
+        resultados[preguntaIndex].estado_repaso = "pendiente";
+      }
       resultados[preguntaIndex].estado_error = nuevoEstado;
       resultados[preguntaIndex].veces_fallada = nuevasVecesFallada;
       resultados[preguntaIndex].proximaRevisionError =
@@ -10545,40 +10446,16 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     setEvaluandoRespuestaAcierto(true);
 
     try {
-      const modelo = configuracion?.modelo_ollama_activo || modeloSeleccionado;
-
-      if (!modelo) {
-        alert(
-          "⚠️ No hay un modelo seleccionado. Por favor, activa un modelo en la configuración.",
-        );
-        setEvaluandoRespuestaAcierto(false);
-        return;
-      }
-
-      const response = await fetch(`${API_URL}/api/evaluar-respuesta-textual`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          pregunta: aciertoActual.pregunta,
-          respuesta_usuario: respuestaTextualAcierto,
-          respuesta_correcta: aciertoActual.respuesta_correcta,
-          intentos_previos: historialIntentosAcierto,
-          modelo: modelo,
-        }),
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(
-          errorData.detail || `Error del servidor: ${response.status}`,
-        );
-      }
-
-      const data = await response.json();
-      const evaluacion = data.evaluacion;
-      const puntaje = Math.round((evaluacion.puntuacion / 10) * 100);
-
-      const feedbackTexto = `Puntaje: ${puntaje}/100 (${evaluacion.puntuacion}/10)\n\n${evaluacion.feedback}\n\n${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
+      const evaluacion = await evaluarRespuestaAbierta(
+        aciertoActual,
+        respuestaTextualAcierto,
+        historialIntentosAcierto,
+      );
+      const { puntaje } = evaluacion;
+      const feedbackTexto = formatearRetroalimentacion(
+        evaluacion,
+        aciertoActual,
+      );
 
       setHistorialIntentosAcierto((prev) => [
         ...prev,
@@ -10592,11 +10469,12 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
 
       setFeedbackIAAcierto({
         texto: feedbackTexto,
+        feedback: feedbackTexto,
         puntaje: puntaje,
-        esSuficiente: evaluacion.aprobada || puntaje >= 70,
+        esSuficiente: evaluacion.aprobada,
       });
 
-      if (evaluacion.aprobada || puntaje >= 70) {
+      if (evaluacion.aprobada) {
         setRespuestaAciertoSeleccionada(respuestaTextualAcierto);
         setAciertoYaRespondido(true);
       }
@@ -10677,7 +10555,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
           aciertoActual,
           respuestaAciertoSeleccionada,
         );
-        esCorrecta = resultadoCloze?.correcta === true;
+        esCorrecta = resultadoCloze?.porcentaje >= PORCENTAJE_MINIMO_ACIERTO;
         console.log(
           `🔍 Cloze acierto: ${resultadoCloze?.correctas || 0}/${resultadoCloze?.total || 0} huecos correctos → ${esCorrecta ? "✅" : "❌"}`,
         );
@@ -10714,7 +10592,8 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
     } else if (
       !esCloze &&
       feedbackIAAcierto &&
-      (feedbackIAAcierto.esSuficiente || feedbackIAAcierto.puntaje >= 70)
+      (feedbackIAAcierto.esSuficiente ||
+        feedbackIAAcierto.puntaje >= PORCENTAJE_MINIMO_ACIERTO)
     ) {
       esCorrecta = true;
     }
@@ -10728,7 +10607,7 @@ ${evaluacion.sugerencias ? `💡 Sugerencias: ${evaluacion.sugerencias}` : ""}`;
       jsonCalificacionWritingAcierto ||
       (jsonCalificacionOracionesPropAcierto?.find?.((x) => x) ?? null);
     if (calificacionIAActivaAcierto && !esCloze) {
-      esCorrecta = calificacionIAActivaAcierto.correcto;
+      esCorrecta = calificacionAprueba(calificacionIAActivaAcierto);
       console.log(
         `🤖 Calificación externa de IA (aciertos): correcto=${esCorrecta}, puntos=${calificacionIAActivaAcierto.puntos_obtenidos || calificacionIAActivaAcierto.puntos}`,
       );
@@ -19639,11 +19518,12 @@ JSON:`;
                   const respuestaItem = respuestasUsuario[itemIdx] || "";
                   const tieneRespuesta = respuestaItem.length > 0;
 
-                  // Si la respuesta existe y los puntos son >= 50%, marcar como correcto
+                  // La respuesta del sub-ítem aprueba con la nota mínima
                   const porcentajeGeneral =
                     (resultado.puntos || 0) / (resultado.puntos_maximos || 1);
                   const itemCorrecto =
-                    tieneRespuesta && porcentajeGeneral >= 0.5;
+                    tieneRespuesta &&
+                    porcentajeGeneral * 100 >= PORCENTAJE_MINIMO_ACIERTO;
 
                   // 🧠 Primera vez: siempre mañana (diagnóstico)
                   const diasRevisionItem = 1;
@@ -19983,11 +19863,12 @@ JSON:`;
                   const respuestaItem = respuestasUsuarioItems[itemIdx] || "";
                   const tieneRespuesta = respuestaItem.length > 0;
 
-                  // Si la respuesta existe y los puntos son >= 50%, marcar como correcto
+                  // La respuesta del sub-ítem aprueba con la nota mínima
                   const porcentajeGeneral =
                     (resultado.puntos || 0) / (resultado.puntos_maximos || 1);
                   const itemCorrecto =
-                    tieneRespuesta && porcentajeGeneral >= 0.5;
+                    tieneRespuesta &&
+                    porcentajeGeneral * 100 >= PORCENTAJE_MINIMO_ACIERTO;
 
                   // 🧠 Primera vez: siempre mañana (diagnóstico)
                   const diasRevisionItem = 1;
@@ -26188,8 +26069,7 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
           preguntaDesglosada.tipo === "cloze" ||
           preguntaDesglosada.tipo === "reading_cloze";
         let feedbackCloze = null;
-        let esCorrectoVerificado =
-          r.correcto ?? puntosObtenidos >= puntosMaximos * 0.5;
+        let esCorrectoVerificado = r.correcto ?? false;
 
         if (esCloze) {
           const resultadoCloze = evaluarCloze(
@@ -26202,7 +26082,16 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
             porcentajePregunta =
               (resultadoCloze.correctas / resultadoCloze.total) * 100;
             esCorrectoVerificado =
-              resultadoCloze.correcta && porcentajePregunta === 100;
+              porcentajePregunta >= PORCENTAJE_MINIMO_ACIERTO;
+            if (porcentajePregunta < 100) {
+              const fallados = resultadoCloze.porHueco
+                .filter((hueco) => !hueco.correcta)
+                .map(
+                  (hueco) =>
+                    `hueco ${hueco.indice + 1}: "${hueco.respuesta || "(vacío)"}" → ${hueco.respuestasAceptadas.join(" / ")}`,
+                );
+              feedbackCloze = `${resultadoCloze.correctas}/${resultadoCloze.total} huecos correctos. Fallaste ${fallados.join("; ")}.`;
+            }
           } else {
             const diagnostico = diagnosticarClaveCloze(preguntaDesglosada);
             puntosObtenidos = 0;
@@ -26251,24 +26140,17 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
               );
             }
             esCorrectoVerificado = false;
+            puntosObtenidos = 0;
+            porcentajePregunta = 0;
           } else if (coincidePorLetra || coincideCompleto) {
             esCorrectoVerificado = true;
+            puntosObtenidos = puntosMaximos;
+            porcentajePregunta = 100;
           }
-        }
-
-        // 🔥 UMBRAL 70% para ejercicios de escritura extensa / evaluación holística
-        // Writing essay, email formal, descripción de imagen y caso de estudio:
-        // si porcentaje < 70% → correcto = false → aparece en corrección de errores
-        // si porcentaje >= 70% → correcto = true → aparece en repaso de aciertos
-        const tiposUmbral70 = [
-          "writing_essay",
-          "formal_email",
-          "picture_description",
-          "picture_description_libre",
-          "caso_estudio",
-        ];
-        if (tiposUmbral70.includes(preguntaDesglosada.tipo)) {
-          esCorrectoVerificado = porcentajePregunta >= 70;
+        } else if (!esCloze && puntosMaximos > 0) {
+          // Manda la nota: la IA no decide el umbral de aprobación.
+          esCorrectoVerificado =
+            porcentajePregunta >= PORCENTAJE_MINIMO_ACIERTO;
         }
 
         // 🧠 Repetición espaciada: primera generación SIEMPRE = mañana (día 1)
@@ -26366,7 +26248,9 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
               (sum, r) => sum + (r.puntos_maximos || 1),
               0,
             );
-            esCorrecta = puntosObtenidos >= puntosMaximos * 0.5;
+            esCorrecta =
+              puntosObtenidos * 100 >=
+              puntosMaximos * PORCENTAJE_MINIMO_ACIERTO;
             feedback = subResultados.map((r) => r.feedback).join(" | ");
           }
         } else if (resultadoPregunta) {
@@ -26530,17 +26414,14 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
         let nuevaFacilidad = facilidadAnterior;
         let nuevasRep = repAnterior;
 
-        if (porcentaje >= 70) {
+        if (porcentaje >= PORCENTAJE_MINIMO_ACIERTO) {
           // ✅ Aprobó → progresión SM-2
           nuevasRep += 1;
-          nuevaFacilidad = Math.min(
-            3.0,
-            nuevaFacilidad + (porcentaje >= 90 ? 0.15 : 0.05),
-          );
+          nuevaFacilidad = Math.min(3.0, nuevaFacilidad + 0.15);
           if (nuevasRep === 1) {
-            diasBase = porcentaje >= 90 ? 3 : 2;
+            diasBase = 3;
           } else if (nuevasRep === 2) {
-            diasBase = porcentaje >= 90 ? 7 : 5;
+            diasBase = 7;
           } else {
             diasBase = Math.min(
               90,
@@ -26630,14 +26511,8 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
 
         if (carpetaRuta) {
           const ahora = new Date();
-          const diasBase =
-            porcentaje >= 90
-              ? 7
-              : porcentaje >= 70
-                ? 3
-                : porcentaje >= 50
-                  ? 1
-                  : 0.5;
+          // Sin aprobar se repite al día siguiente
+          const diasBase = porcentaje >= PORCENTAJE_MINIMO_ACIERTO ? 7 : 1;
           const proximaFecha = new Date(ahora);
           proximaFecha.setDate(proximaFecha.getDate() + diasBase);
 
@@ -26668,7 +26543,8 @@ Califica ahora las ${totalPreguntasReales} preguntas:`;
             intervalo: diasBase,
             repeticiones: 1,
             facilidad: porcentaje >= 70 ? 2.5 : porcentaje >= 50 ? 2.0 : 1.5,
-            estadoRevision: porcentaje >= 70 ? "aprendida" : "repaso",
+            estadoRevision:
+              porcentaje >= PORCENTAJE_MINIMO_ACIERTO ? "aprendida" : "repaso",
             es_practica: true,
             tipo: "custom_chatgpt",
             resultado: {
@@ -32954,7 +32830,7 @@ Generate an educational reading passage about this topic that would be suitable 
                                       (evaluacion.puntos /
                                         evaluacion.puntos_maximos) *
                                       100,
-                                    esSuficiente: evaluacion.correcto,
+                                    esSuficiente: calificacionAprueba(evaluacion),
                                   });
                                   setJsonCalificacionIA(evaluacion);
                                   setErrorYaRespondido(true);
@@ -37156,14 +37032,18 @@ Generate an educational reading passage about this topic that would be suitable 
                                           <span
                                             style={{
                                               color:
-                                                porcentaje >= 70
+                                                porcentaje >=
+                                                PORCENTAJE_MINIMO_ACIERTO
                                                   ? "#22c55e"
                                                   : "#ef4444",
                                               fontWeight: "600",
                                               fontSize: "1rem",
                                             }}
                                           >
-                                            {porcentaje >= 70 ? "✅" : "❌"}{" "}
+                                            {porcentaje >=
+                                            PORCENTAJE_MINIMO_ACIERTO
+                                              ? "✅"
+                                              : "❌"}{" "}
                                             {correctas}/{numEventos} correctas (
                                             {porcentaje}%)
                                           </span>
@@ -38661,14 +38541,14 @@ IMPORTANTE: Responde SOLO con un JSON válido:
                                         <span
                                           style={{
                                             color:
-                                              porcentaje >= 60
+                                              porcentaje >= PORCENTAJE_MINIMO_ACIERTO
                                                 ? "#22c55e"
                                                 : "#ef4444",
                                             fontWeight: "600",
                                             fontSize: "1rem",
                                           }}
                                         >
-                                          {porcentaje >= 60 ? "✅" : "❌"}{" "}
+                                          {porcentaje >= PORCENTAJE_MINIMO_ACIERTO ? "✅" : "❌"}{" "}
                                           {correctas}/{total} correctas (
                                           {porcentaje}%)
                                         </span>
@@ -40201,14 +40081,8 @@ INSTRUCCIÓN: ${errorActual?.pregunta || "Describe la imagen"}
                                         textAlign: "center",
                                       }}
                                     >
-                                      <img
-                                        src={
-                                          imagen.url &&
-                                          (imagen.url.startsWith("http") ||
-                                            imagen.url.startsWith("data:"))
-                                            ? imagen.url
-                                            : `${API_URL}/${encodeURI(imagen.url || "")}`
-                                        }
+                                      <ImagenFlashcard
+                                        imagen={obtenerUrlImagenGuardada(imagen)}
                                         alt="Imagen a describir"
                                         style={{
                                           maxWidth: "100%",
@@ -44597,7 +44471,7 @@ Devuelve SOLO este JSON:
                                             Intento {idx + 1}
                                           </span>
                                           <span
-                                            className={`intento-puntaje ${intento.puntaje >= 70 ? "aprobado" : "pendiente"}`}
+                                            className={`intento-puntaje ${intento.puntaje >= PORCENTAJE_MINIMO_ACIERTO ? "aprobado" : "pendiente"}`}
                                           >
                                             {intento.puntaje}/100
                                           </span>
@@ -44952,8 +44826,9 @@ Devuelve SOLO este JSON:
                                                           100
                                                         : 0,
                                                     esSuficiente:
-                                                      jsonCalificacionIA.correcto ===
-                                                      true,
+                                                      calificacionAprueba(
+                                                        jsonCalificacionIA,
+                                                      ),
                                                   });
                                                 }}
                                                 style={{
@@ -46682,7 +46557,7 @@ Devuelve SOLO este JSON:
                                       (evaluacion.puntos /
                                         evaluacion.puntos_maximos) *
                                       100,
-                                    esSuficiente: evaluacion.correcto,
+                                    esSuficiente: calificacionAprueba(evaluacion),
                                   });
                                   setJsonCalificacionIA(evaluacion);
                                   setAciertoYaRespondido(true);
@@ -48656,6 +48531,10 @@ Devuelve SOLO este JSON:
                               );
                               const diagnosticoClozeAcierto =
                                 diagnosticarClaveCloze(aciertoActual);
+                              const clozeAnterior =
+                                evaluarUltimaRespuestaCloze(aciertoActual);
+                              const huecoFallado = (i) =>
+                                clozeAnterior?.porHueco[i]?.correcta === false;
 
                               return (
                                 <div className="error-cloze-container">
@@ -48763,8 +48642,13 @@ Devuelve SOLO este JSON:
                                             // Input para responder
                                             <input
                                               type="text"
-                                              className="cloze-input"
+                                              className={`cloze-input ${huecoFallado(i) ? "incorrecto" : ""}`}
                                               placeholder={`(${i + 1})`}
+                                              title={
+                                                huecoFallado(i)
+                                                  ? `Fallaste este hueco: "${clozeAnterior.porHueco[i].respuesta || "(vacío)"}"`
+                                                  : undefined
+                                              }
                                               value={
                                                 respuestasClozeAcierto[i] || ""
                                               }
@@ -48790,10 +48674,12 @@ Devuelve SOLO este JSON:
                                                 padding: "6px 12px",
                                                 margin: "0 4px",
                                                 borderRadius: "6px",
-                                                border:
-                                                  "2px solid rgba(102, 126, 234, 0.5)",
-                                                background:
-                                                  "rgba(102, 126, 234, 0.1)",
+                                                border: huecoFallado(i)
+                                                  ? "2px solid #ef4444"
+                                                  : "2px solid rgba(102, 126, 234, 0.5)",
+                                                background: huecoFallado(i)
+                                                  ? "rgba(239, 68, 68, 0.15)"
+                                                  : "rgba(102, 126, 234, 0.1)",
                                                 color:
                                                   "var(--text-primary, #e0e0e0)",
                                                 fontSize: "0.95rem",
@@ -48804,6 +48690,15 @@ Devuelve SOLO este JSON:
                                       </React.Fragment>
                                     ))}
                                   </div>
+                                  {!aciertoYaRespondido &&
+                                    clozeAnterior?.porHueco.some(
+                                      (hueco) => !hueco.correcta,
+                                    ) && (
+                                      <p style={{ color: "#f87171" }}>
+                                        ❌ Marcados en rojo los huecos que
+                                        fallaste la última vez.
+                                      </p>
+                                    )}
                                   {diagnosticoClozeAcierto.cantidadIncompatible && (
                                     <p className="cloze-calificacion-aviso">
                                       No se pueden colorear estas respuestas:
@@ -49759,14 +49654,18 @@ Devuelve SOLO este JSON:
                                           <span
                                             style={{
                                               color:
-                                                porcentaje >= 70
+                                                porcentaje >=
+                                                PORCENTAJE_MINIMO_ACIERTO
                                                   ? "#22c55e"
                                                   : "#ef4444",
                                               fontWeight: "600",
                                               fontSize: "1rem",
                                             }}
                                           >
-                                            {porcentaje >= 70 ? "✅" : "❌"}{" "}
+                                            {porcentaje >=
+                                            PORCENTAJE_MINIMO_ACIERTO
+                                              ? "✅"
+                                              : "❌"}{" "}
                                             {correctas}/{numEventos} correctas (
                                             {porcentaje}%)
                                           </span>
@@ -50852,18 +50751,10 @@ RESPONDE SOLO CON UN JSON VÁLIDO:
                                             "2px solid rgba(34, 197, 94, 0.3)",
                                         }}
                                       >
-                                        <img
-                                          src={
-                                            imagenAcierto.url &&
-                                            (imagenAcierto.url.startsWith(
-                                              "http",
-                                            ) ||
-                                              imagenAcierto.url.startsWith(
-                                                "data:",
-                                              ))
-                                              ? imagenAcierto.url
-                                              : `${API_URL}/${encodeURI(imagenAcierto.url || "")}`
-                                          }
+                                        <ImagenFlashcard
+                                          imagen={obtenerUrlImagenGuardada(
+                                            imagenAcierto,
+                                          )}
                                           alt="Imagen a describir"
                                           style={{
                                             maxWidth: "100%",
@@ -57324,7 +57215,7 @@ Devuelve SOLO este JSON:
                                               Intento {idx + 1}
                                             </span>
                                             <span
-                                              className={`intento-puntaje ${intento.puntaje >= 70 ? "aprobado" : "pendiente"}`}
+                                              className={`intento-puntaje ${intento.puntaje >= PORCENTAJE_MINIMO_ACIERTO ? "aprobado" : "pendiente"}`}
                                             >
                                               {intento.puntaje}/100
                                             </span>
@@ -57657,7 +57548,9 @@ Devuelve SOLO este JSON:
                                                           100
                                                         : 0,
                                                     esSuficiente:
-                                                      jsonCalificacionIA.correcto,
+                                                      calificacionAprueba(
+                                                        jsonCalificacionIA,
+                                                      ),
                                                   });
                                                 }}
                                                 style={{
@@ -75606,14 +75499,10 @@ Devuelve SOLO este JSON:
                                   {/* Thumbnail de imagen si existe */}
                                   {flashcard.imagenes &&
                                     flashcard.imagenes.length > 0 && (
-                                      <img
-                                        src={
-                                          typeof flashcard.imagenes[0] ===
-                                          "string"
-                                            ? flashcard.imagenes[0]
-                                            : flashcard.imagenes[0]?.url ||
-                                              flashcard.imagenes[0]?.data
-                                        }
+                                      <ImagenFlashcard
+                                        imagen={obtenerUrlImagenGuardada(
+                                          flashcard.imagenes[0],
+                                        )}
                                         alt="Preview"
                                         style={{
                                           width: "50px",
@@ -75972,13 +75861,10 @@ Devuelve SOLO este JSON:
                               {/* Thumbnail de imagen si existe */}
                               {flashcard.imagenes &&
                                 flashcard.imagenes.length > 0 && (
-                                  <img
-                                    src={
-                                      typeof flashcard.imagenes[0] === "string"
-                                        ? flashcard.imagenes[0]
-                                        : flashcard.imagenes[0]?.url ||
-                                          flashcard.imagenes[0]?.data
-                                    }
+                                  <ImagenFlashcard
+                                    imagen={obtenerUrlImagenGuardada(
+                                      flashcard.imagenes[0],
+                                    )}
                                     alt="Preview"
                                     style={{
                                       width: "50px",
@@ -77777,6 +77663,7 @@ Devuelve SOLO este JSON:
                       try {
                         const login = await fetch("https://127.0.0.1:8000/api/accounts/login", {
                           method: "POST",
+                          credentials: "include",
                           headers: { "Content-Type": "application/json" },
                           body: JSON.stringify({ username: "javier", password: claveJavierPC }),
                         });
@@ -77798,6 +77685,7 @@ Devuelve SOLO este JSON:
                           try {
                             const logout = await fetch("https://127.0.0.1:8000/api/accounts/logout", {
                               method: "POST",
+                              credentials: "include",
                               headers: { Authorization: `Bearer ${token}` },
                             });
                             if (!logout.ok) throw new Error(`HTTP ${logout.status}`);
@@ -77887,9 +77775,33 @@ Devuelve SOLO este JSON:
                       <button
                         type="button"
                         className="btn-secondary"
-                        onClick={() => {
+                        onClick={async () => {
                           if (sincronizacionEnCurso.current) {
                             setMensaje({ tipo: "warning", texto: "Espera a que termine la sincronización antes de cerrar sesión." });
+                            return;
+                          }
+                          try {
+                            const response = await fetch(
+                              `${servidorDetectado?.baseUrl || API_URL_GLOBAL}/api/accounts/logout`,
+                              {
+                                method: "POST",
+                                credentials: "include",
+                                headers: {
+                                  Authorization: `Bearer ${cuentaToken}`,
+                                },
+                              },
+                            );
+                            const data = await response.json().catch(() => ({}));
+                            if (!response.ok) {
+                              throw new Error(
+                                data.detail || `Error HTTP ${response.status}.`,
+                              );
+                            }
+                          } catch (error) {
+                            setMensaje({
+                              tipo: "error",
+                              texto: `No se pudo cerrar sesión: ${error.message}`,
+                            });
                             return;
                           }
                           localStorage.setItem("examinator_cuentas_activadas", "1");

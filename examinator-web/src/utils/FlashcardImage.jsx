@@ -3,8 +3,10 @@ import {
   buscarImagenFlashcardLocal,
   obtenerFuenteImagenFlashcard,
   obtenerRutaImagenFlashcard,
+  resolverUrlImagenApi,
 } from "./imagenFlashcard.js";
 import { leerDatoOffline } from "./offlineStore.js";
+import { getApiBaseUrl } from "./apiBaseUrl.js";
 
 function blobDesdeBase64(base64, tipo) {
   const coincidencia = base64.match(/^data:([^;,]+)?;base64,(.+)$/i);
@@ -19,10 +21,47 @@ function blobDesdeBase64(base64, tipo) {
 }
 
 export default function ImagenFlashcard({ imagen, alt, style, onError }) {
-  const fuenteOriginal = obtenerFuenteImagenFlashcard(imagen);
+  const fuenteOriginal = resolverUrlImagenApi(
+    obtenerFuenteImagenFlashcard(imagen),
+    getApiBaseUrl(),
+  );
   const [estadoImagen, setEstadoImagen] = useState(null);
   const estadoActual = estadoImagen?.imagen === imagen ? estadoImagen : null;
-  const manejarError = (event) => {
+
+  useEffect(
+    () => () => {
+      if (estadoImagen?.temporal) URL.revokeObjectURL(estadoImagen.fuente);
+    },
+    [estadoImagen],
+  );
+
+  // Un <img> no envía Authorization: si el servidor lo rechaza, se pide con el token.
+  const manejarError = async (event) => {
+    const token = localStorage.getItem("examinator_cuenta_token");
+    const base = getApiBaseUrl();
+    const esDeLaApi =
+      fuenteOriginal.startsWith(`${base}/api/imagen/`) ||
+      fuenteOriginal.startsWith(`${base}/extracciones/`);
+
+    if (token && esDeLaApi && !estadoActual) {
+      const elemento = event.target;
+      try {
+        const respuesta = await fetch(fuenteOriginal, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (respuesta.ok) {
+          const fuente = URL.createObjectURL(await respuesta.blob());
+          setEstadoImagen({ imagen, fuente, temporal: true });
+          return;
+        }
+      } catch (error) {
+        console.error("No se pudo descargar la imagen:", error);
+      }
+      setEstadoImagen({ imagen, error: true });
+      onError?.({ target: elemento });
+      return;
+    }
+
     setEstadoImagen({ imagen, error: true });
     onError?.(event);
   };

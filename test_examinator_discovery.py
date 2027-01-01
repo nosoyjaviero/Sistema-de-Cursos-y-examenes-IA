@@ -26,10 +26,27 @@ class ExaminatorDiscoveryTests(unittest.TestCase):
         zeroconf_class.return_value.register_service.assert_called_once()
         info = zeroconf_class.return_value.register_service.call_args.args[0]
         self.assertEqual(info.properties[b"scheme"], b"https")
+        zeroconf_class.return_value.close.assert_not_called()
 
         discovery.stop()
         zeroconf_class.return_value.unregister_service.assert_called_once()
         zeroconf_class.return_value.close.assert_called_once()
+
+    @patch("examinator_discovery._lan_ipv4_address")
+    @patch("examinator_discovery.Zeroconf")
+    def test_registration_failure_closes_zeroconf_and_propagates_error(
+        self, zeroconf_class, lan_address
+    ):
+        lan_address.return_value = socket.inet_aton("192.168.0.9")
+        zeroconf_class.return_value.register_service.side_effect = OSError("red no disponible")
+        discovery = ExaminatorDiscovery()
+
+        with self.assertRaisesRegex(OSError, "red no disponible"):
+            discovery.start("server-id", "https")
+
+        zeroconf_class.return_value.close.assert_called_once()
+        discovery.stop()
+        zeroconf_class.return_value.unregister_service.assert_not_called()
 
     def test_rejects_unknown_schemes(self):
         with self.assertRaises(ValueError):

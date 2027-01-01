@@ -19,7 +19,11 @@ async function solicitar(path, { token, ...options } = {}) {
   const servidor = exigirHttpsRemoto(getApiBaseUrl());
   let response;
   try {
-    response = await fetch(`${servidor}${path}`, { ...options, headers });
+    response = await fetch(`${servidor}${path}`, {
+      ...options,
+      headers,
+      credentials: "include",
+    });
   } catch (error) {
     if (!(error instanceof TypeError)) throw error;
     throw new Error(
@@ -72,6 +76,9 @@ export default function EspacioCuenta() {
   const [archivoZip, setArchivoZip] = useState(null);
   const [zipSuperusuario, setZipSuperusuario] = useState("admin");
   const [zipClave, setZipClave] = useState("");
+  const [recuperacionUsuario, setRecuperacionUsuario] = useState("");
+  const [recuperacionNuevaClave, setRecuperacionNuevaClave] = useState("");
+  const [mostrarRecuperacion, setMostrarRecuperacion] = useState(false);
 
   const actualizar = useCallback(async () => {
     if (!sesion) return;
@@ -229,6 +236,93 @@ export default function EspacioCuenta() {
         `Respaldo restaurado (${data.archivos_restaurados} archivos y ${data.usuarios_restaurados} cuenta(s)). ` +
         `El superusuario activo ahora es "${data.username}". Ya puedes iniciar sesión.`,
       );
+    } catch (error) {
+      setMensajeTipo("error");
+      setMensaje(error.message);
+    } finally {
+      setOcupado(false);
+    }
+  };
+
+  const descargarArchivoRecuperacion = async () => {
+    setOcupado(true);
+    setMensaje("");
+    setMensajeTipo("info");
+    try {
+      if (!zipSuperusuario.trim() || !zipClave) {
+        throw new Error("Ingresa el superusuario y la contraseña maestra del respaldo.");
+      }
+      const direccion = exigirHttpsRemoto(servidor);
+      setServidor(saveApiBaseUrl(direccion));
+      const headers = new Headers({
+        "X-Master-Backup-User": zipSuperusuario.trim(),
+        "X-Master-Backup-Password": zipClave,
+      });
+      const response = await fetch(`${direccion}/api/backup/export?scope=global`, {
+        method: "GET",
+        headers,
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.detail || "No se pudo crear el archivo de recuperación.");
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `examinator-recuperacion-${new Date().toISOString().slice(0, 10)}.zip`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setMensajeTipo("ok");
+      setMensaje("Archivo de recuperación descargado. Guárdalo en un lugar privado.");
+      setZipClave("");
+    } catch (error) {
+      setMensajeTipo("error");
+      setMensaje(error.message);
+    } finally {
+      setOcupado(false);
+    }
+  };
+
+  const restablecerClaveRecuperacion = async (event) => {
+    event.preventDefault();
+    setOcupado(true);
+    setMensaje("");
+    setMensajeTipo("info");
+    try {
+      if (!zipSuperusuario.trim() || !zipClave) {
+        throw new Error("Ingresa el superusuario y la contraseña maestra.");
+      }
+      if (!recuperacionUsuario.trim()) {
+        throw new Error("Ingresa el usuario cuya contraseña quieres restablecer.");
+      }
+      if (recuperacionNuevaClave.length < 8) {
+        throw new Error("La nueva contraseña debe tener al menos 8 caracteres.");
+      }
+      const direccion = exigirHttpsRemoto(servidor);
+      setServidor(saveApiBaseUrl(direccion));
+      const response = await fetch(`${direccion}/api/admin/reset-password`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Master-Backup-User": zipSuperusuario.trim(),
+          "X-Master-Backup-Password": zipClave,
+        },
+        body: JSON.stringify({
+          username: recuperacionUsuario.trim(),
+          new_password: recuperacionNuevaClave,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.detail || "No se pudo restablecer la contraseña.");
+      }
+      setRecuperacionNuevaClave("");
+      setZipClave("");
+      setMensajeTipo("ok");
+      setMensaje(`Contraseña de "${data.username}" restablecida correctamente.`);
     } catch (error) {
       setMensajeTipo("error");
       setMensaje(error.message);
@@ -581,6 +675,84 @@ export default function EspacioCuenta() {
                   Importar respaldo y activar superusuario
                 </button>
               </form>
+            )}
+
+            <button
+              type="button"
+              className="cuenta-btn-ghost"
+              disabled={ocupado}
+              onClick={() => setMostrarRecuperacion((prev) => !prev)}
+            >
+              <span>🔐 {mostrarRecuperacion ? "Ocultar recuperación" : "Recuperar cuenta o contraseña"}</span>
+              <span aria-hidden="true">{mostrarRecuperacion ? "▲" : "▼"}</span>
+            </button>
+
+            {mostrarRecuperacion && (
+              <div className="cuenta-restore-panel">
+                <p className="cuenta-hint">
+                  Usa el usuario superusuario y su contraseña maestra para descargar un respaldo global o restablecer la contraseña de una cuenta. Las contraseñas se almacenan cifradas y no pueden mostrarse.
+                </p>
+                <div className="cuenta-field">
+                  <label htmlFor="recovery-superuser">Superusuario</label>
+                  <input
+                    id="recovery-superuser"
+                    autoComplete="off"
+                    value={zipSuperusuario}
+                    onChange={(event) => setZipSuperusuario(event.target.value)}
+                  />
+                </div>
+                <div className="cuenta-field">
+                  <label htmlFor="recovery-master-password">Contraseña maestra</label>
+                  <input
+                    id="recovery-master-password"
+                    type="password"
+                    autoComplete="off"
+                    value={zipClave}
+                    onChange={(event) => setZipClave(event.target.value)}
+                  />
+                </div>
+                <button
+                  type="button"
+                  className="cuenta-btn-secondary"
+                  disabled={ocupado || !zipSuperusuario.trim() || !zipClave}
+                  onClick={descargarArchivoRecuperacion}
+                >
+                  Descargar archivo de recuperación (.zip)
+                </button>
+
+                <form className="cuenta-auth-form" onSubmit={restablecerClaveRecuperacion}>
+                  <div className="cuenta-field">
+                    <label htmlFor="recovery-username">Cuenta a recuperar</label>
+                    <input
+                      id="recovery-username"
+                      autoComplete="off"
+                      placeholder="Ej. javier"
+                      value={recuperacionUsuario}
+                      onChange={(event) => setRecuperacionUsuario(event.target.value)}
+                      required
+                    />
+                  </div>
+                  <div className="cuenta-field">
+                    <label htmlFor="recovery-new-password">Nueva contraseña</label>
+                    <input
+                      id="recovery-new-password"
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder="Mínimo 8 caracteres"
+                      value={recuperacionNuevaClave}
+                      onChange={(event) => setRecuperacionNuevaClave(event.target.value)}
+                      required
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="cuenta-btn-primary"
+                    disabled={ocupado || !zipSuperusuario.trim() || !zipClave || !recuperacionUsuario.trim() || recuperacionNuevaClave.length < 8}
+                  >
+                    Restablecer contraseña
+                  </button>
+                </form>
+              </div>
             )}
 
             <details className="cuenta-server-details">

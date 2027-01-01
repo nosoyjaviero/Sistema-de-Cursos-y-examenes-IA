@@ -402,42 +402,35 @@ if errorlevel 1 (
 )
 
 REM ============================================================================
-REM GENERACION AUTOMATICA DE CERTIFICADOS HTTPS (SOLO SI NO EXISTEN)
+REM PREPARAR HTTPS PARA LA DIRECCION ACTUAL DE LA RED
 REM ============================================================================
 set "SSL_DIR=%LOCALAPPDATA%\Examinator\tls"
 set "SSL_CA=%SSL_DIR%\autoridad-publica.crt"
 set "SSL_CERT=%SSL_DIR%\servidor-publico.pem"
 set "SSL_KEY=%SSL_DIR%\servidor-privado.pem"
 
-set "FALTA_HTTPS=0"
-if not exist "%SSL_CA%" set "FALTA_HTTPS=1"
-if not exist "%SSL_CERT%" set "FALTA_HTTPS=1"
-if not exist "%SSL_KEY%" set "FALTA_HTTPS=1"
-
-if "!FALTA_HTTPS!"=="1" (
-    "%PYTHON_VENV%" -c "import cryptography" >nul 2>&1
+echo [3.5/7]  Preparando HTTPS para la red actual...
+"%PYTHON_VENV%" -c "import cryptography" >nul 2>&1
+if errorlevel 1 (
+    echo Instalando dependencia cryptography para HTTPS local...
+    "%PYTHON_VENV%" -m pip install --prefer-binary "cryptography>=42.0.0"
     if errorlevel 1 (
-        echo Instalando dependencia cryptography para HTTPS local...
-        "%PYTHON_VENV%" -m pip install --prefer-binary "cryptography>=42.0.0"
-        if errorlevel 1 (
-            echo    ADVERTENCIA: No se pudo instalar cryptography. Se intentara continuar sin HTTPS.
-        )
-    )
-    if exist "configurar_https_windows.ps1" (
-        echo [3.5/7]  Certificados HTTPS no encontrados. Generando automaticamente...
-        powershell -NoProfile -ExecutionPolicy Bypass -File "%CD%\configurar_https_windows.ps1"
-        if !errorlevel! neq 0 (
-            echo    ADVERTENCIA: No se pudieron generar los certificados HTTPS.
-            echo    Se continuara en modo HTTP.
-        ) else (
-            echo    [OK] Certificados HTTPS generados en %SSL_DIR%
-        )
-        echo.
-    ) else (
-        echo    ADVERTENCIA: No se encontro configurar_https_windows.ps1.
-        echo.
+        echo    ADVERTENCIA: No se pudo instalar cryptography.
     )
 )
+if exist "configurar_https_windows.ps1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%CD%\configurar_https_windows.ps1"
+    if !errorlevel! neq 0 (
+        echo    ADVERTENCIA: No se pudo actualizar HTTPS para la red actual.
+        echo    La sincronizacion puede no funcionar; revisa el error anterior.
+    ) else (
+        echo    [OK] Certificados HTTPS preparados en %SSL_DIR%
+    )
+) else (
+    echo    ADVERTENCIA: No se encontro configurar_https_windows.ps1.
+    echo    No se puede garantizar la sincronizacion con dispositivos.
+)
+echo.
 
 REM ============================================================================
 REM PREPARAR CERTIFICADO EN ANDROID Y GENERAR APK (SOLO SI NO EXISTE EL APK)

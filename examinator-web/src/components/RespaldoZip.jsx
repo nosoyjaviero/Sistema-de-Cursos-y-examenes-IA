@@ -1,10 +1,24 @@
 import { useRef, useState } from "react";
 import JSZip from "jszip";
 import { Capacitor } from "@capacitor/core";
+import { contarImagenesSinArchivo } from "../utils/imagenFlashcard.js";
 
 const IDB_NAME = "examinator-mobile";
 const IDB_VERSION = 1;
 const IDB_STORE = "datos";
+
+const avisoImagenesFaltantes = (cantidad) =>
+  cantidad > 0
+    ? ` ⚠️ Atención: faltan ${cantidad} imagen(es) citadas por tus datos; no elimines los originales.`
+    : "";
+
+const contarImagenesFaltantesLocales = (registros) =>
+  contarImagenesSinArchivo(
+    registros,
+    registros
+      .filter((registro) => registro.key.endsWith("archivos:locales"))
+      .flatMap((registro) => registro.value || []),
+  );
 
 const CLAVES_SESION_PROTEGIDAS = new Set([
   "examinator_cuenta_usuario",
@@ -513,6 +527,11 @@ export default function RespaldoZip({ apiBaseUrl = "" }) {
         mensajeOk = modoSuperusuario
           ? "Respaldo global de PC (todos los usuarios) descargado."
           : "Respaldo de tu cuenta en PC descargado.";
+        const contenido = await JSZip.loadAsync(blob);
+        const manifest = JSON.parse(
+          await contenido.file("manifest.json").async("string"),
+        );
+        mensajeOk += avisoImagenesFaltantes(manifest.missing_images?.length);
       } else {
         if (modoSuperusuario) {
           await verificarPasswordMaestraRemota(
@@ -581,6 +600,9 @@ export default function RespaldoZip({ apiBaseUrl = "" }) {
           scope === "all"
             ? `Respaldo de TODOS los usuarios descargado (${registrosFiltrados.length} registros y ${state.blobCount} archivos binarios).`
             : `Respaldo de ${scope === "user" ? contexto.username : "datos locales"} descargado (${registrosFiltrados.length} registros y ${state.blobCount} archivos binarios).`;
+        mensajeOk += avisoImagenesFaltantes(
+          contarImagenesFaltantesLocales(registrosFiltrados),
+        );
       }
 
       const url = URL.createObjectURL(blob);
@@ -631,7 +653,7 @@ export default function RespaldoZip({ apiBaseUrl = "" }) {
             ? ` y ${data.usuarios_restaurados} cuenta(s)`
             : "";
         setEstado(
-          `Respaldo restaurado (${data.archivos_restaurados} archivos${extraUsuarios}). Recarga la app.`,
+          `Respaldo restaurado (${data.archivos_restaurados} archivos${extraUsuarios}). Recarga la app.${avisoImagenesFaltantes(data.imagenes_faltantes?.length)}`,
         );
         if (modoSuperusuario) setPasswordMaestra("");
       } else {
@@ -764,7 +786,7 @@ export default function RespaldoZip({ apiBaseUrl = "" }) {
           ? registrosRestaurar.length
           : 0;
         setEstado(
-          `Respaldo móvil restaurado (${totalRegistros} registros en base local). Recarga la aplicación para ver todos los cambios.`,
+          `Respaldo móvil restaurado (${totalRegistros} registros en base local). Recarga la aplicación para ver todos los cambios.${avisoImagenesFaltantes(contarImagenesFaltantesLocales(registrosRestaurar || []))}`,
         );
         if (modoSuperusuario) setPasswordMaestra("");
       }

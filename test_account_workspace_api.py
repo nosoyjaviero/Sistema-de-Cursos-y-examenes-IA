@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import socket
 import tempfile
@@ -122,6 +123,65 @@ class AccountWorkspaceApiTests(unittest.TestCase):
         self.assertTrue(previous.joinpath("notas.json").is_file())
         self.assertEqual(original.read_text(encoding="utf-8"), '[{"id":"compartida","titulo":"Original"}]')
         self.assertTrue(Path("extracciones", "usuarios", "javier", "notas.json").is_file())
+
+    def test_browser_image_requests_use_the_session_cookie_and_stay_account_scoped(self):
+        self.client.cookies.clear()
+        self.assertEqual(
+            self.client.get("/api/imagen/curso/foto.png").status_code,
+            401,
+        )
+
+        image_paths = {}
+        for username, content in (
+            ("imagen-cookie-a", b"imagen de A"),
+            ("imagen-cookie-b", b"imagen de B"),
+        ):
+            headers = self.register_and_login(username)
+            self.assertEqual(
+                self.client.post(
+                    "/api/accounts/prepare-workspace",
+                    headers=headers,
+                ).status_code,
+                200,
+            )
+            image_path = (
+                Path("extracciones")
+                / "usuarios"
+                / username
+                / "curso"
+                / "foto.png"
+            )
+            image_path.parent.mkdir(parents=True, exist_ok=True)
+            image_path.write_bytes(content)
+            image_paths[username] = content
+
+            response = self.client.get("/api/imagen/curso/foto.png")
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.content, content)
+
+        response = self.client.get("/extracciones/curso/foto.png")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.content, image_paths["imagen-cookie-b"])
+        self.assertEqual(
+            self.client.get("/extracciones/curso/notas.json").status_code,
+            401,
+        )
+
+    def test_backup_reports_referenced_images_that_are_missing(self):
+        headers = self.register_and_login("respaldo")
+        self.client.post("/api/accounts/prepare-workspace", headers=headers)
+        root = Path("extracciones", "usuarios", "respaldo")
+        root.joinpath("curso").mkdir(parents=True, exist_ok=True)
+        root.joinpath("curso", "foto (1).png").write_bytes(b"png")
+        root.joinpath("notas.json").write_text(json.dumps([{
+            "contenido": '<img src="https://localhost:8000/api/imagen/curso/foto%20(1).png">',
+            "imagenes": ["extracciones/curso/perdida.jpg"],
+        }]), encoding="utf-8")
+
+        self.assertEqual(
+            self.api._imagenes_referenciadas_faltantes(root),
+            ["curso/perdida.jpg"],
+        )
 
     def test_pairing_token_alone_cannot_access_an_account(self):
         secret = "un-secreto-de-prueba-suficientemente-largo"

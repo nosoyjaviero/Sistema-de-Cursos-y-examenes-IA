@@ -15,6 +15,12 @@ Al ejecutar **`iniciar.bat`** por primera vez en una PC:
    - Se crea o actualiza automáticamente la cuenta **`admin`** en `datos_persistentes\examinator_accounts.json`.
 4. En los siguientes arranques, `iniciar.bat` carga todo automáticamente sin volver a preguntar.
 
+Para sincronizar dispositivos, conecta la PC a la red local antes de iniciar. El
+iniciador actualiza el certificado HTTPS para la IP actual conservando la misma
+autoridad; revisa cualquier advertencia de HTTPS antes de conectar el teléfono.
+Si aún no confías en esa autoridad en el dispositivo, sigue la guía de conexión
+HTTPS de la aplicación.
+
 ---
 
 ## 2. Respaldo y restauración por usuario (modo normal)

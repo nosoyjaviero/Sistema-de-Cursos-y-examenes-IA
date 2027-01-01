@@ -1,3 +1,31 @@
+export function resolverUrlImagenApi(fuente, apiBase) {
+  const ruta = String(fuente || "").replace(/\\/g, "/");
+  return /^\/?(api\/imagen|extracciones)\//i.test(ruta)
+    ? `${apiBase}/${encodeURI(ruta.replace(/^\/+/, ""))}`
+    : fuente;
+}
+
+export function contarImagenesSinArchivo(registros, archivos = []) {
+  const referencias = new Set();
+  const pendientes = [registros];
+  while (pendientes.length > 0) {
+    const valor = pendientes.pop();
+    if (typeof valor === "string") {
+      if (valor.startsWith("data:")) continue;
+      for (const [referencia] of valor.matchAll(
+        /(?:\/api\/imagen\/|extracciones\/)[^"'<>\n\r?#]*?\.(?:png|jpe?g|gif|webp|svg|bmp|avif|heic|ico|tif)(?![\w.])/gi,
+      )) {
+        referencias.add(obtenerRutaImagenFlashcard(referencia));
+      }
+    } else if (valor && typeof valor === "object" && !ArrayBuffer.isView(valor)) {
+      pendientes.push(...Object.values(valor));
+    }
+  }
+  return [...referencias].filter(
+    (ruta) => !buscarImagenFlashcardLocal({ ruta }, archivos),
+  ).length;
+}
+
 export function obtenerFuenteImagenFlashcard(imagen) {
   if (typeof imagen === "string") return imagen;
   return imagen?.url || imagen?.data || imagen?.base64 || "";

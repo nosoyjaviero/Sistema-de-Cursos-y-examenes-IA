@@ -151,6 +151,15 @@ export const separarRespuestasCloze = (
   return [textoRespuesta];
 };
 
+// Huecos de la última respuesta guardada, para señalar en el repaso los que se fallaron.
+export const evaluarUltimaRespuestaCloze = (item) => {
+  const ultima = [...(item?.historial_respuestas || [])]
+    .reverse()
+    .find((entrada) => String(entrada?.respuesta || "").trim());
+  const respuesta = ultima?.respuesta ?? item?.respuesta_usuario_inicial;
+  return respuesta ? evaluarCloze(item, respuesta) : null;
+};
+
 export const evaluarCloze = (pregunta, respuestaUsuario) => {
   const respuestasEsperadas = obtenerRespuestasEsperadas(pregunta);
   if (respuestasEsperadas.length === 0) return null;

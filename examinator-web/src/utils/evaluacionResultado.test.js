@@ -35,11 +35,11 @@ test("verifies multiple-choice answers instead of trusting their score", () => {
   );
 });
 
-test("uses the established 70 percent threshold for holistic writing exercises", () => {
+test("requires 90 percent for holistic writing exercises", () => {
   assert.equal(
     determinarResultadoCorrecto({
       tipo: "writing_essay",
-      puntos: 69,
+      puntos: 89,
       puntos_maximos: 100,
     }),
     false,
@@ -47,7 +47,7 @@ test("uses the established 70 percent threshold for holistic writing exercises",
   assert.equal(
     determinarResultadoCorrecto({
       tipo: "writing_essay",
-      puntos: 70,
+      puntos: 90,
       puntos_maximos: 100,
     }),
     true,
