@@ -309,6 +309,9 @@ const MathEditor = forwardRef(
 
       // 🔥 Función para parsear y renderizar documento LaTeX mixto
       const renderContenidoMixto = (texto) => {
+        if (/\\(?:begin|end)\{(?:aligned|gathered|enumerate)\}/.test(texto)) {
+          return renderMixedContent(texto);
+        }
         // Limpiar preámbulo de documento
         let contenido = texto
           .replace(/\\documentclass(\[.*?\])?\{.*?\}/gi, "")

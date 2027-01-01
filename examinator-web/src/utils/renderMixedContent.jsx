@@ -4,10 +4,19 @@ import "katex/contrib/mhchem";
 import GraficaTikz from "../components/GraficaTikz";
 import {
   esDesarrolloLatexMultilinea,
+  normalizarEspaciadoFilasLatex,
   normalizarSaltosLineaLatex,
+  separarListaLatex,
+  tieneDelimitadoresEnEntornoMatematico,
 } from "./normalizarLatex";
 
 export { normalizarSaltosLineaLatex } from "./normalizarLatex";
+
+const errorLatex = (error) => (
+  <span role="alert" style={{ color: "#fca5a5" }}>
+    No se pudo mostrar el LaTeX: {error.message}
+  </span>
+);
 
 /**
  * Funciones auxiliares para conversión de colores
@@ -325,6 +334,27 @@ const ColorMix = ({ colors, result }) => {
 export const renderMixedContent = (text) => {
   if (!text) return null;
 
+  if (text.includes("\\begin{enumerate}") || text.includes("\\end{enumerate}")) {
+    const partes = separarListaLatex(text);
+    if (!partes) {
+      return <div role="alert">No se pudo interpretar la lista LaTeX. Revisa los comandos enumerate e item.<pre style={{ whiteSpace: "pre-wrap" }}>{text}</pre></div>;
+    }
+    return <div>{partes.map((parte, indice) => parte.tipo === "lista" ? (
+      <ol key={indice} style={{ listStyle: "none", paddingLeft: "1.5rem" }}>
+        {parte.items.map((item, index) => {
+          const etiqueta = item.match(/^\s*(?:\\\(([a-z])\)?\\\)|\(([a-z])\)|\[([^\]]+)\])\s*/i);
+          const contenido = etiqueta ? item.slice(etiqueta[0].length) : item;
+          const rotulo = etiqueta
+            ? etiqueta[3] || `(${etiqueta[1] || etiqueta[2]})`
+            : parte.etiqueta && index < 26
+              ? parte.etiqueta === String.raw`label=(\alph*)` ? `(${String.fromCharCode(97 + index)})` : `${String.fromCharCode(97 + index)})`
+              : `${index + 1}.`;
+          return <li key={index}><span>{rotulo} </span>{renderMixedContent(contenido)}</li>;
+        })}
+      </ol>
+    ) : <div key={indice}>{renderMixedContent(parte.texto)}</div>)}</div>;
+  }
+
   if (text.includes("\\begin{tikzpicture}")) {
     const patron = /\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}/g;
     const partes = [];
@@ -344,19 +374,40 @@ export const renderMixedContent = (text) => {
     return <div>{partes}</div>;
   }
 
+  if (/\\(?:begin\{center\}|end\{center\}|hrule\b|vspace\{|hfill\b)/.test(text)) {
+    const contenido = text
+      .replace(/\\(?:begin|end)\{center\}/g, "")
+      .replace(/\\(?:hrule|hfill)\b/g, "")
+      .replace(/\\vspace\{[^{}]*\}/g, "")
+      .replace(/\\textbf\{([^{}]*)\}/g, (_, contenidoNegrita) => `$\\textbf{${contenidoNegrita}}$`)
+      .replace(/\\\\(?=\s|$)/g, "\n");
+    return renderMixedContent(contenido);
+  }
+
   // Preprocesar documentos LaTeX completos (detectar \documentclass o \begin{document})
   if (text.includes("\\documentclass") || text.includes("\\begin{document}")) {
     return renderLatexDocument(text);
+  }
+
+  text = normalizarEspaciadoFilasLatex(text);
+  if (tieneDelimitadoresEnEntornoMatematico(text)) {
+    return (
+      <div role="alert">
+        El entorno matemático contiene delimitadores \(...\) o \[...\] no válidos.
+        Corrige los intervalos y los delimitadores en el editor; no se modificaron sus extremos.
+        <pre style={{ whiteSpace: "pre-wrap" }}>{text}</pre>
+      </div>
+    );
   }
 
   text = text
     .replace(/\\\[([\s\S]*?)\\\]/g, (_, formula) => `$$${formula}$$`)
     .replace(/\\\(([\s\S]*?)\\\)/g, (_, formula) => `$${formula}$`);
 
-  if (esDesarrolloLatexMultilinea(text)) {
+  if (!text.includes("$") && esDesarrolloLatexMultilinea(text)) {
     return (
       <div style={{ overflowX: "auto", width: "100%" }}>
-        <BlockMath math={normalizarSaltosLineaLatex(text)} />
+        <BlockMath math={normalizarSaltosLineaLatex(text)} renderError={errorLatex} />
       </div>
     );
   }
@@ -451,7 +502,7 @@ export const renderMixedContent = (text) => {
             borderRadius: "8px",
           }}
         >
-          <BlockMath math={latexLimpio} />
+          <BlockMath math={latexLimpio} renderError={errorLatex} />
         </div>
       );
     } catch (e) {

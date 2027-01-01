@@ -14,6 +14,8 @@ Las preguntas MCQ que incluyen `respuesta_correcta` en el JSON se pueden calific
 
 ## Búsqueda en cada sección
 
+Dentro de una carpeta, **Ver esta carpeta en** permite cambiar entre Mis Cursos, Exámenes, Prácticas, Notas y Flashcards sin perder la ubicación. **Atrás** o **Volver** abre la carpeta padre de la sección actual.
+
 En Android, en Mis Cursos, Exámenes, Prácticas, Notas y Flashcards puedes buscar desde la carpeta abierta y sus subcarpetas. Los resultados aparecen mientras escribes; al seleccionarlos se abre su carpeta y, si corresponde, el elemento. La búsqueda incluye nombres de carpetas y el contenido de los elementos de la sección, incluidos los bloques de notas y preguntas. En Mis Cursos busca el contenido de archivos de texto compatibles y el nombre de los archivos binarios, pero no el contenido de PDF u otros binarios. Sin conexión busca únicamente datos y archivos guardados o sincronizados en el teléfono.
 
 Al mover una nota en Android, usa **Ir a la raíz** o **Carpeta anterior** y selecciona las subcarpetas para navegar hasta el destino. También puedes escribir una ruta nueva.
@@ -34,6 +36,8 @@ Para buscar por significado en Android, descarga el modelo de búsqueda: se acti
 
 En Android, las prácticas mixtas de MCQ, verdadero/falso y Cloze con claves válidas se califican sin descargar IA. Al seleccionar un modelo local disponible, también se pueden intentar evaluar respuestas textuales breves con **Calificar con IA del teléfono**. La opción **Calificar con ChatGPT (manual)** es independiente. Las evaluaciones de IA son estimaciones, pueden contener errores y deben revisarse. Se rechazan respuestas estructuradas sin evaluador específico, respuestas inválidas del modelo y preguntas multimedia o demasiado largas. No todos los tipos de práctica ni las funciones individuales de repaso están verificados con el modelo local.
 
+En los repasos de errores y aciertos, la evaluación textual usa el modelo seleccionado en Configuración y requiere al menos 90/100 para aprobar. Si editas la respuesta, se borra la evaluación anterior y puedes evaluarla de nuevo. Una salida inválida o un texto local demasiado largo produce un aviso en vez de guardar una nota inventada. Los modelos pueden interpretar mal una respuesta incluso cuando devuelven un formato válido: revisa la retroalimentación y la respuesta esperada.
+
 En una prueba con Android 17, Qwen 0.5B respondió al chat y la búsqueda semántica encontró una nota, pero no calificó de forma fiable una respuesta sencilla. Qwen 1.5B no pudo cargarse por falta de memoria. No se ha comprobado la compatibilidad en Android 16.
 
 ## Calificación individual de ejercicios Cloze
@@ -52,7 +56,7 @@ El botón fijo **Guardar ejercicio** está debajo del flujo de transcripción y 
 
 El desplegable para escribir una corrección LaTeX en los repasos aparece solo en ejercicios que declaran explícitamente LaTeX mediante `latex`, `requiere_latex`, `usa_latex`, `pregunta_latex` o `enunciado_latex`. Tener únicamente una respuesta esperada en formato LaTeX no activa ese editor en una pregunta normal.
 
-El editor de ejercicios incluye un editor de funciones que inserta PGFPlots en el enunciado, la solución o la respuesta. Acepta una función explícita `f(x)`, límites finitos, un dominio, puntos abiertos o cerrados y asíntotas introducidas manualmente. La vista es una aproximación numérica; no calcula intersecciones, límites ni asíntotas automáticamente. Los ángulos se interpretan en radianes. La aplicación solo representa el formato PGFPlots generado por este editor, no TikZ o PGFPlots general; si encuentra comandos no admitidos, muestra un error y el código original. No ejecuta código TeX.
+El editor de ejercicios incluye un editor de funciones que inserta PGFPlots en el enunciado, la solución o la respuesta. Acepta una función explícita `f(x)`, límites finitos, un dominio, puntos abiertos o cerrados y asíntotas introducidas manualmente. También puede mostrar ciertos gráficos PGFPlots con varios trazos, listas de coordenadas, puntos y flechas. La vista es aproximada; las curvas suavizadas son interpolaciones y no se calculan intersecciones, límites ni asíntotas automáticamente. Las funciones trigonométricas requieren radianes explícitos. No admite TikZ o PGFPlots general: si encuentra comandos u opciones no admitidos, muestra un error y el código original. No ejecuta código TeX.
 
 En **Prácticas > Crear Práctica**, marca **Incluir una gráfica de funciones a partir de una imagen** y selecciona los tipos de pregunta. Copia las instrucciones, adjunta la imagen al chat que elijas y pega el JSON devuelto. La vista previa muestra los bloques PGFPlots de los enunciados antes de cargar la práctica. Al crearla desde la raíz, se guarda en **Sin carpeta**; si estás dentro de una carpeta, se guarda en ella. En el JSON deben duplicarse las barras invertidas de LaTeX; si hay barras mal escapadas, corrige el JSON antes de importarlo. Compara la gráfica aproximada con la imagen: la IA puede interpretar mal puntos o curvas. Este flujo también está limitado a una función explícita por gráfica, con puntos y asíntotas manuales; no admite regiones sombreadas ni todo TikZ.
 

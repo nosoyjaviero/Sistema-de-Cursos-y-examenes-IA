@@ -157,7 +157,7 @@ export default function PreguntaLatexStudio({
   const [editorDestino, setEditorDestino] = useState("pregunta");
   const [mensaje, setMensaje] = useState("");
   const [guardando, setGuardando] = useState(false);
-  const promptFoto = `Analiza la imagen adjunta y transcribe fielmente el ejercicio. No inventes ni corrijas el enunciado. Usa LaTeX válido para todas las expresiones, unidades, símbolos y tablas. Si algo es ilegible, marca \\text{[ilegible]}. Identifica la materia. Calcula también una solución esperada paso a paso y criterios de evaluación, comprobando el resultado. En el enunciado y la solución, conserva cada paso en su propio renglón; para desarrollos matemáticos usa \\begin{aligned}...\\end{aligned} o \\begin{gathered}...\\end{gathered} y separa los renglones con \\\\. Devuelve únicamente este JSON válido, sin Markdown. En las cadenas JSON, escribe cada barra invertida de LaTeX como doble barra invertida y escapa las comillas dobles internas como \\". Por ejemplo: {"pregunta_latex":"\\\\text{La \\"fracción\\"}","respuesta_esperada_latex":"\\\\frac{1}{3}"}:
+  const promptFoto = `Analiza la imagen adjunta y transcribe fielmente el ejercicio. No inventes ni corrijas el enunciado. Usa LaTeX válido para todas las expresiones, unidades, símbolos y tablas. Si algo es ilegible, marca \\text{[ilegible]}. Identifica la materia. Calcula también una solución esperada paso a paso y criterios de evaluación, comprobando el resultado. En el enunciado y la solución, conserva cada paso en su propio renglón; para desarrollos matemáticos usa \\begin{aligned}...\\end{aligned} o \\begin{gathered}...\\end{gathered} y separa los renglones con \\\\. Dentro de esos entornos no uses delimitadores $ ni \\(, \\), \\[ o \\]. Escribe los corchetes de intervalos literalmente y conserva si cada extremo es abierto o cerrado. Para espacio entre filas usa, por ejemplo, \\\\[8pt]. No uses enumerate ni comandos LaTeX fuera de los compatibles con KaTeX. Si hay una gráfica, indica que se necesita la imagen original y no inventes datos que no se puedan leer. Devuelve únicamente este JSON válido, sin Markdown. En las cadenas JSON, escribe cada barra invertida de LaTeX como doble barra invertida y escapa las comillas dobles internas como \\". Por ejemplo: {"pregunta_latex":"\\\\text{La \\"fracción\\"}","respuesta_esperada_latex":"\\\\frac{1}{3}"}:
 {"materia":"${materia}","pregunta_latex":"Enunciado completo transcrito en LaTeX","respuesta_esperada_latex":"Solución esperada desarrollada paso a paso en LaTeX","explicacion":"Respuesta final y criterios de evaluación"}`;
   const promptTranscripcion = `Transcribe exactamente a código LaTeX la respuesta manuscrita de la imagen adjunta. Conserva el orden, las operaciones, unidades y pasos. No la corrijas ni la resuelvas. Si un símbolo no es legible, indícalo como \\text{[ilegible]}. Mantén cada paso en un renglón separado; usa \\begin{aligned}...\\end{aligned} cuando aplique y separa los renglones con \\\\. Devuelve únicamente el código LaTeX, sin Markdown ni bloques de código, para pegarlo directamente en el editor.`;
 
@@ -445,7 +445,9 @@ export default function PreguntaLatexStudio({
           </details>
           <p style={{ color: "#94a3b8" }}>
             Adjunta la foto en ChatGPT y pega su JSON aquí. Usa “Cargar transcripción” para
-            transferirla a los campos LaTeX y ver las fórmulas.
+            transferirla a los campos LaTeX y ver las fórmulas. La foto seleccionada aquí
+            solo sirve como referencia y no se guarda en la práctica; una descripción en
+            texto tampoco reproduce la gráfica.
           </p>
           <textarea
             value={transcripcionFoto}

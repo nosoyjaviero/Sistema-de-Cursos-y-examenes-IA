@@ -5,6 +5,8 @@ import {
   evaluarConModeloLocal,
   formatearRetroalimentacion,
   interpretarSalidaModelo,
+  normalizarEvaluacion,
+  resultadoEvaluacionRespuesta,
 } from "./evaluacionAbierta.js";
 import { evaluarUltimaRespuestaCloze } from "./evaluacionCloze.js";
 
@@ -24,10 +26,63 @@ test("approval depends on the score, not on the model's verdict", () => {
 test("an answer matching the expected one does not need the model", async () => {
   const evaluacion = await evaluarConModeloLocal(
     { respuesta_correcta: "La célula" },
-    "la celula.",
+    "La célula",
     () => assert.fail("no debe llamar al modelo"),
   );
   assert.equal(evaluacion.puntaje, 100);
+});
+
+test("meaningful punctuation, signs and accents are not ignored by the exact-match shortcut", async () => {
+  for (const [esperada, respuesta] of [
+    ["-5", "5"],
+    ["2+3", "2-3"],
+    ["año", "ano"],
+    ["x", "X"],
+  ]) {
+    let invocado = false;
+    const evaluacion = await evaluarConModeloLocal(
+      { pregunta: "Responde", respuesta_esperada: esperada },
+      respuesta,
+      async () => {
+        invocado = true;
+        return '{"puntuacion": 0, "feedback": "Incorrecta"}';
+      },
+    );
+    assert.equal(invocado, true);
+    assert.equal(evaluacion.aprobada, false);
+  }
+});
+
+test("rejects malformed or out-of-range scores and does not round up to approval", () => {
+  for (const puntuacion of [-1, 11, 90, "9/10", "texto 9", null]) {
+    assert.throws(() => normalizarEvaluacion({ puntuacion }), /puntuación válida/);
+  }
+  assert.equal(normalizarEvaluacion({ puntuacion: 8.99 }).aprobada, false);
+  assert.equal(normalizarEvaluacion({ puntuacion: "9,0" }).aprobada, true);
+  assert.throws(
+    () => interpretarSalidaModelo('{"puntuacion": -1, "feedback": "9/10"}'),
+    /puntuación válida/,
+  );
+  assert.throws(() => interpretarSalidaModelo("Calificación: 9/10"), /JSON válida/);
+});
+
+test("review result uses the evaluation of the selected answer", () => {
+  const feedback = { respuesta: "mi respuesta", puntaje: 90, esSuficiente: false };
+  assert.equal(resultadoEvaluacionRespuesta(feedback, "mi respuesta"), true);
+  assert.equal(resultadoEvaluacionRespuesta({ ...feedback, puntaje: 89 }, "mi respuesta"), false);
+  assert.equal(resultadoEvaluacionRespuesta(feedback, "otra respuesta"), null);
+  assert.equal(resultadoEvaluacionRespuesta({ puntaje: 90 }, "mi respuesta"), null);
+});
+
+test("local evaluation rejects oversized input rather than grading truncated answers", async () => {
+  await assert.rejects(
+    evaluarConModeloLocal(
+      { pregunta: "x".repeat(6001), respuesta_esperada: "correcta" },
+      "incorrecta",
+      () => assert.fail("no debe llamar al modelo"),
+    ),
+    /demasiado largas/,
+  );
 });
 
 test("90 is the minimum to leave errors for successful review", () => {

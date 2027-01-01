@@ -5048,23 +5048,27 @@ NO incluyas texto adicional fuera del JSON. NO uses markdown. Solo el JSON puro.
                 # Extraer JSON de la respuesta
                 import re
                 json_match = re.search(r'\{[\s\S]*\}', respuesta_ia)
-                if json_match:
-                    evaluacion = json.loads(json_match.group())
-                else:
-                    # Si no hay JSON, crear evaluación por defecto
-                    evaluacion = {
-                        "puntuacion": 5,
-                        "feedback": respuesta_ia[:200] if respuesta_ia else "No se pudo evaluar la respuesta",
-                        "aprobada": False,
-                        "sugerencias": "Por favor, revisa tu respuesta y vuelve a intentarlo"
-                    }
+                if not json_match:
+                    raise HTTPException(
+                        status_code=502,
+                        detail="El modelo no devolvió una evaluación JSON válida. Intenta de nuevo.",
+                    )
+                evaluacion = json.loads(json_match.group())
                 
                 # La aprobación la decide la puntuación, no el modelo.
                 try:
-                    evaluacion["aprobada"] = float(evaluacion.get("puntuacion", 0)) >= 9
-                except (TypeError, ValueError):
-                    evaluacion["puntuacion"] = 0
-                    evaluacion["aprobada"] = False
+                    valor = evaluacion["puntuacion"]
+                    if isinstance(valor, bool):
+                        raise ValueError("puntuación booleana")
+                    puntuacion = float(str(valor).replace(",", "."))
+                    if not 0 <= puntuacion <= 10:
+                        raise ValueError("puntuación fuera de rango")
+                except (KeyError, TypeError, ValueError):
+                    raise HTTPException(
+                        status_code=502,
+                        detail="El modelo no devolvió una puntuación válida. Intenta de nuevo.",
+                    )
+                evaluacion["aprobada"] = puntuacion >= 9
 
                 print(f"   ✅ Evaluación: {evaluacion.get('puntuacion')}/10 - Aprobada: {evaluacion.get('aprobada')}")
                 
@@ -5086,6 +5090,8 @@ NO incluyas texto adicional fuera del JSON. NO uses markdown. Solo el JSON puro.
                 detail=f"La respuesta del modelo no tiene el formato esperado: {str(e)}"
             )
             
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"❌ Error en evaluar_respuesta_textual: {e}")
         import traceback

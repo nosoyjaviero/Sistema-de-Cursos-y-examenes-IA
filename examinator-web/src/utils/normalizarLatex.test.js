@@ -4,9 +4,12 @@ import katex from "katex";
 import {
   esDesarrolloLatexMultilinea,
   leerTranscripcionLatex,
+  normalizarEspaciadoFilasLatex,
   normalizarSaltosLineaLatex,
   normalizarTextoLatexDesdeJson,
   parsearJsonConLatex,
+  separarListaLatex,
+  tieneDelimitadoresEnEntornoMatematico,
 } from "./normalizarLatex.js";
 
 test("turns plain newline-separated expressions into visible aligned rows", () => {
@@ -99,4 +102,73 @@ test("KaTeX renders each normalized equation as its own visual row", () => {
     });
     assert.equal((html.match(/<mtr/g) || []).length, 2);
   }
+});
+
+test("separates a LaTeX list without dropping the surrounding question", () => {
+  const source = String.raw`\begin{gathered}\text{Pregunta}\\ x=1\end{gathered}
+\begin{enumerate}
+\item(a) \text{El dominio }D.
+\item(b) \text{El ámbito de }h.
+\end{enumerate}
+\textbf{Descripción:} \text{Una gráfica.}`;
+  const parts = separarListaLatex(source);
+  assert.deepEqual(parts.map((part) => part.tipo), ["contenido", "lista", "contenido"]);
+  assert.match(parts[0].texto, /Pregunta/);
+  assert.deepEqual(parts[1].items, [
+    String.raw`(a) \text{El dominio }D.`,
+    String.raw`(b) \text{El ámbito de }h.`,
+  ]);
+  assert.match(parts[2].texto, /Descripción/);
+});
+
+test("accepts alphabetic enumerate labels without including them in the first item", () => {
+  const parts = separarListaLatex(String.raw`\begin{enumerate}[label=\alph*)]
+\item El dominio \(D\).
+\item El ámbito.
+\end{enumerate}`);
+  assert.equal(parts[0].etiqueta, String.raw`label=\alph*)`);
+  assert.deepEqual(parts[0].items, [String.raw`El dominio \(D\).`, "El ámbito."]);
+  assert.equal(separarListaLatex(String.raw`\begin{enumerate}[label=\Roman*]\item x\end{enumerate}`), null);
+});
+
+test("rejects incomplete or nested LaTeX lists instead of discarding content", () => {
+  for (const source of [
+    String.raw`\begin{enumerate}\item x`,
+    String.raw`\begin{enumerate}\item x\begin{enumerate}\item y\end{enumerate}\end{enumerate}`,
+    String.raw`\begin{enumerate}texto\item x\end{enumerate}`,
+  ]) {
+    assert.equal(separarListaLatex(source), null);
+  }
+});
+
+test("repairs malformed row spacing without changing the saved transcription", () => {
+  const source = String.raw`\begin{gathered}
+\text{Encabezado}\\\(4pt\)
+\text{Ejercicio}\\\\\[8pt\)
+\text{Fin}
+\end{gathered}`;
+  const repaired = normalizarEspaciadoFilasLatex(source);
+  assert.match(repaired, /Encabezado\}\\\\\[4pt\]/);
+  assert.match(repaired, /Ejercicio\}\\\\\[8pt\]/);
+  assert.doesNotThrow(() => katex.renderToString(normalizarSaltosLineaLatex(repaired)));
+  assert.match(source, /\\\(4pt\\\)/);
+  const outsideMath = String.raw`Texto\\\(4pt\)`;
+  assert.equal(normalizarEspaciadoFilasLatex(outsideMath), outsideMath);
+});
+
+test("detects math delimiters inside environments without guessing interval endpoints", () => {
+  const source = String.raw`\begin{aligned}
+&D=(-\infty,-1)\cup\(0,+\\infty).\\\\\[8pt\)
+&\operatorname{Im}(h)=\(-3,+\\infty).
+\end{aligned}`;
+  const repaired = normalizarEspaciadoFilasLatex(source);
+  assert.equal(tieneDelimitadoresEnEntornoMatematico(repaired), true);
+  assert.match(repaired, /\\cup\\\(0/);
+  assert.match(repaired, /=\\\(-3/);
+  assert.equal(tieneDelimitadoresEnEntornoMatematico(
+    String.raw`Texto \(x+1\) \begin{aligned}x&=1\\[8pt] y&=2\end{aligned}`,
+  ), false);
+  assert.equal(tieneDelimitadoresEnEntornoMatematico(
+    String.raw`\begin{aligned}x &= \(1\)\end{aligned}`,
+  ), true);
 });

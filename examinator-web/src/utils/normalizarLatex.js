@@ -1,3 +1,20 @@
+export const normalizarEspaciadoFilasLatex = (latex) =>
+  latex.replace(
+    /\\begin\{(aligned|gathered|split|array|cases|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix)\}([\s\S]*?)\\end\{\1\}/g,
+    (entorno, nombre, interior) =>
+      `\\begin{${nombre}}${interior.replace(
+        /(?:\\\\)+\\[[(](\d+(?:\.\d+)?(?:pt|em|ex))\\\)/g,
+        (_, espacio) => `\\\\[${espacio}]`,
+      )}\\end{${nombre}}`,
+  );
+
+export const tieneDelimitadoresEnEntornoMatematico = (texto) => {
+  const entornos = /\\begin\{(aligned|gathered|split|array|cases|matrix|pmatrix|bmatrix|Bmatrix|vmatrix|Vmatrix|smallmatrix)\}([\s\S]*?)\\end\{\1\}/g;
+  return [...texto.matchAll(entornos)].some((entorno) =>
+    /(?<!\\)(?:\\\\)*\\[()[\]]/.test(entorno[2]),
+  );
+};
+
 const normalizarFinalesDeFila = (contenido) =>
   contenido
     .split("\n")
@@ -11,7 +28,8 @@ const normalizarFinalesDeFila = (contenido) =>
 
 export const normalizarSaltosLineaLatex = (latex) => {
   if (typeof latex !== "string") return "";
-  const contenido = latex.replace(/\r\n?/g, "\n").trim();
+  const contenido = normalizarEspaciadoFilasLatex(latex)
+    .replace(/\r\n?/g, "\n").trim();
   if (!contenido) return "";
 
   const entornosMultilinea =
@@ -256,4 +274,29 @@ export const esDesarrolloLatexMultilinea = (texto) => {
       /\\[a-zA-Z]+|[=<>≤≥≠≈±×÷^_{}&]/.test(linea),
     )
   );
+};
+
+export const separarListaLatex = (texto) => {
+  const patron = /\\begin\{enumerate\}(?:\s*\[([^\]]*)\])?([\s\S]*?)\\end\{enumerate\}/g;
+  const partes = [];
+  let inicio = 0;
+  let coincidencia;
+  while ((coincidencia = patron.exec(texto))) {
+    if (/\\(?:begin|end)\{enumerate\}/.test(texto.slice(inicio, coincidencia.index))) return null;
+    if (coincidencia.index > inicio) {
+      partes.push({ tipo: "contenido", texto: texto.slice(inicio, coincidencia.index) });
+    }
+    const opcion = coincidencia[1]?.trim();
+    if (opcion && opcion !== String.raw`label=\alph*)` && opcion !== String.raw`label=(\alph*)`) return null;
+    const fragmentos = coincidencia[2].split(/\\item\b/);
+    if (fragmentos[0].trim() || fragmentos.length < 2 || (opcion && fragmentos.length > 27) ||
+        fragmentos.slice(1).some((item) => !item.trim() || /\\begin\{enumerate\}|\\end\{enumerate\}/.test(item))) {
+      return null;
+    }
+    partes.push({ tipo: "lista", items: fragmentos.slice(1).map((item) => item.trim()), etiqueta: opcion || null });
+    inicio = patron.lastIndex;
+  }
+  if (!partes.length || /\\(?:begin|end)\{enumerate\}/.test(texto.slice(inicio))) return null;
+  if (inicio < texto.length) partes.push({ tipo: "contenido", texto: texto.slice(inicio) });
+  return partes;
 };

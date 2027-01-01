@@ -94,6 +94,7 @@ import {
   estaEnCarpetaBusqueda,
   normalizarRutaBusqueda,
 } from "./utils/busquedaPestana";
+import { obtenerRutaPadreCarpeta } from "./utils/navegacionCarpetas";
 import {
   anexarIntentoCorreccionLatex,
   ejercicioRequiereCorreccionLatex,
@@ -108,6 +109,7 @@ import {
   formatearRetroalimentacion,
   normalizarEvaluacion,
   obtenerRespuestaEsperada,
+  resultadoEvaluacionRespuesta,
 } from "./utils/evaluacionAbierta";
 import {
   calificarPracticaMCQ,
@@ -138,6 +140,7 @@ import {
 } from "./utils/progresoPractica";
 import { obtenerResumenFallosRepaso } from "./utils/historialFallosRepaso";
 import { obtenerTiempoRestanteTrasDescanso } from "./utils/temporizadorSesion";
+import { omitirFaseCalentamiento } from "./utils/fasesSesion";
 import {
   carpetaDesactivadaEnRepaso,
   convertirFechaRepasoALocal,
@@ -688,6 +691,7 @@ function App() {
   const sincronizacionEnCurso = useRef(false);
   const servidorDetectadoRef = useRef(null);
   const servidoresRechazadosRef = useRef(new Set());
+  const cargasCarpetasRef = useRef({ cursos: 0, notas: 0, practicas: 0, flashcards: 0, generar: 0 });
   const [rutaActual, setRutaActual] = useState(() => {
     // Recuperar última carpeta visitada de localStorage
     return localStorage.getItem("ultimaCarpetaCursos") || "";
@@ -2442,7 +2446,7 @@ function App() {
   // Recargar exámenes cuando se cambia a la pestaña "generar"
   useEffect(() => {
     if (selectedMenu === "generar") {
-      cargarCarpetasExamenes();
+      cargarCarpetasExamenes(rutaActualExamenes);
     }
   }, [selectedMenu]);
 
@@ -4234,9 +4238,11 @@ function App() {
 
   // Cargar carpetas de exámenes (estructura paralela)
   const cargarCarpetasExamenes = async (ruta = "") => {
+    const carga = ++cargasCarpetasRef.current.generar;
     if (USAR_DATOS_OFFLINE) {
       const examenes = await getDatos("examenes");
       const carpetasLocales = await leerDatoOffline("carpetas:locales", []);
+      if (carga !== cargasCarpetasRef.current.generar) return;
       const examenesEnCarpeta = filtrarItemsPorCarpetaOffline(examenes, ruta);
       setCarpetasExamenes(
         listarSubcarpetasOffline(examenes, ruta, carpetasLocales),
@@ -4262,6 +4268,7 @@ function App() {
         `${API_URL}/api/examenes/carpetas?ruta=${encodeURIComponent(ruta)}`,
       );
       const data = await response.json();
+      if (carga !== cargasCarpetasRef.current.generar) return;
 
       console.log("📊 Datos recibidos del backend:", data);
       console.log("   - Carpetas:", data.carpetas?.length || 0);
@@ -4286,20 +4293,23 @@ function App() {
 
       console.log("✅ Estado actualizado con los datos recibidos");
     } catch (error) {
+      if (carga !== cargasCarpetasRef.current.generar) return;
       console.error("Error cargando exámenes:", error);
       setMensaje({
         tipo: "error",
         texto: "❌ Error al cargar exámenes",
       });
     } finally {
-      setLoading(false);
+      if (carga === cargasCarpetasRef.current.generar) setLoading(false);
     }
   };
 
   // Cargar contenido de carpeta
   const cargarCarpeta = async (ruta = "") => {
+    const carga = ++cargasCarpetasRef.current.cursos;
     if (USAR_DATOS_OFFLINE) {
       const estructura = await cargarEstructuraOffline(ruta);
+      if (carga !== cargasCarpetasRef.current.cursos) return;
       setCarpetas(estructura.carpetas);
       setDocumentos(estructura.documentos);
       setRutaActual(ruta);
@@ -4312,6 +4322,7 @@ function App() {
         `${API_URL}/api/carpetas?ruta=${encodeURIComponent(ruta)}`,
       );
       const data = await response.json();
+      if (carga !== cargasCarpetasRef.current.cursos) return;
       if (!response.ok) {
         throw new Error(
           data.detail || data.error || `Error HTTP ${response.status}`,
@@ -4323,6 +4334,7 @@ function App() {
       // Guardar última carpeta visitada en localStorage
       localStorage.setItem("ultimaCarpetaCursos", ruta);
     } catch (error) {
+      if (carga !== cargasCarpetasRef.current.cursos) return;
       if (
         ES_APP_ANDROID &&
         (error instanceof TypeError || !navigator.onLine)
@@ -4331,6 +4343,7 @@ function App() {
         setModoDatosOffline(true);
         try {
           const estructura = await cargarEstructuraOffline(ruta);
+          if (carga !== cargasCarpetasRef.current.cursos) return;
           setCarpetas(estructura.carpetas);
           setDocumentos(estructura.documentos);
           setRutaActual(ruta);
@@ -4366,7 +4379,7 @@ function App() {
         texto: `❌ Error al cargar carpeta: ${error.message}`,
       });
     } finally {
-      setLoading(false);
+      if (carga === cargasCarpetasRef.current.cursos) setLoading(false);
     }
   };
 
@@ -5628,6 +5641,7 @@ function App() {
       );
     }
 
+    fases = omitirFaseCalentamiento(fases);
     setFasesSesion(fases);
     setIndiceFaseActual(0);
     setFaseActual(fases[0]?.tipo || "calentamiento");
@@ -5716,9 +5730,6 @@ function App() {
       });
     }
 
-    // Cargar carpetas para fase de calentamiento
-    await cargarCarpetasCalentamiento(carpetaSesionSeleccionada);
-
     // Guardar estado inicial
     setTimeout(() => guardarEstadoSesion(), 1000);
   };
@@ -5776,7 +5787,7 @@ function App() {
         });
       }
 
-      return fases;
+      return omitirFaseCalentamiento(fases);
     }
 
     // ===== MODOS ESPECÍFICOS - Fases simples y enfocadas =====
@@ -5962,7 +5973,7 @@ function App() {
       }
     }
 
-    return fases;
+    return omitirFaseCalentamiento(fases);
   };
 
   // Función para excluir/incluir una fase
@@ -6663,7 +6674,10 @@ function App() {
                 preguntaPadre?.imagen_url,
               tipo_padre: preguntaPadre?.tipo || null, // 🔥 Tipo de la pregunta padre para subpreguntas
               opciones: opcionesFinales,
-              respuesta_correcta: resultado.respuesta_correcta,
+              respuesta_correcta:
+                resultado.respuesta_correcta || preguntaOriginal?.respuesta_correcta,
+              respuesta_esperada:
+                resultado.respuesta_esperada || preguntaOriginal?.respuesta_esperada,
               respuesta_usuario: resultado.respuesta_usuario,
               respuesta_usuario_inicial:
                 resultado.respuesta_usuario_inicial ||
@@ -7376,6 +7390,10 @@ function App() {
 
               aciertos.push({
                 ...resultado,
+                respuesta_correcta:
+                  resultado.respuesta_correcta || preguntaOriginal?.respuesta_correcta,
+                respuesta_esperada:
+                  resultado.respuesta_esperada || preguntaOriginal?.respuesta_esperada,
                 ...(imagen !== undefined ? { imagen } : {}),
                 ...(imagenUrl !== undefined ? { imagen_url: imagenUrl } : {}),
                 examen_id: examen.id,
@@ -9791,6 +9809,8 @@ Califica ahora:`;
     if (!errorActual) return;
 
     setEvaluandoRespuesta(true);
+    setFeedbackIA(null);
+    setJsonCalificacionIA(null);
 
     try {
       const evaluacion = await evaluarRespuestaAbierta(
@@ -9817,6 +9837,7 @@ Califica ahora:`;
         feedback: feedbackTexto,
         puntaje: puntaje,
         esSuficiente: evaluacion.aprobada,
+        respuesta: respuestaTextual,
       });
 
       // Si la respuesta fue aprobada, marcar como respondido
@@ -9951,6 +9972,12 @@ Califica ahora:`;
       esCorrecta = true;
       console.log("✅ Respuesta de texto CORRECTA (aprobada por IA)");
     }
+
+    const resultadoTexto = resultadoEvaluacionRespuesta(
+      feedbackIA,
+      respuestaErrorSeleccionada,
+    );
+    if (!esCloze && resultadoTexto !== null) esCorrecta = resultadoTexto;
 
     // 🔥 USAR jsonCalificacionIA si existe (calificación externa de ChatGPT/DeepSeek)
     // Buscar en el estado general Y en los estados específicos de cada tipo de ejercicio
@@ -10220,6 +10247,11 @@ Califica ahora:`;
       let puntosObtenidos = esCorrecta
         ? resultados[preguntaIndex].puntos_maximos || 2
         : 0;
+      if (resultadoTexto !== null) {
+        puntosObtenidos =
+          (feedbackIA.puntaje / 100) *
+          (resultados[preguntaIndex].puntos_maximos || 2);
+      }
       let feedbackFinal =
         feedbackIA?.feedback ||
         (esCorrecta
@@ -10444,6 +10476,8 @@ Califica ahora:`;
 
     const aciertoActual = aciertosRepaso[indiceAciertoActual];
     setEvaluandoRespuestaAcierto(true);
+    setFeedbackIAAcierto(null);
+    setJsonCalificacionIA(null);
 
     try {
       const evaluacion = await evaluarRespuestaAbierta(
@@ -10472,6 +10506,7 @@ Califica ahora:`;
         feedback: feedbackTexto,
         puntaje: puntaje,
         esSuficiente: evaluacion.aprobada,
+        respuesta: respuestaTextualAcierto,
       });
 
       if (evaluacion.aprobada) {
@@ -10597,6 +10632,12 @@ Califica ahora:`;
     ) {
       esCorrecta = true;
     }
+
+    const resultadoTexto = resultadoEvaluacionRespuesta(
+      feedbackIAAcierto,
+      respuestaAciertoSeleccionada,
+    );
+    if (!esCloze && resultadoTexto !== null) esCorrecta = resultadoTexto;
 
     // 🔥 USAR jsonCalificacionIA si existe (calificación externa de ChatGPT/DeepSeek)
     // Buscar en el estado general Y en los estados específicos de repaso de aciertos
@@ -10821,6 +10862,13 @@ Califica ahora:`;
           aciertoActual.puntos_maximos ||
           2
         : 0;
+      if (resultadoTexto !== null) {
+        puntosObtenidosAcierto =
+          (feedbackIAAcierto.puntaje / 100) *
+          (resultados[preguntaIndex].puntos_maximos ||
+            aciertoActual.puntos_maximos ||
+            2);
+      }
       let feedbackFinalAcierto =
         feedbackIAAcierto?.feedback ||
         (esCorrecta ? "Repaso exitoso" : "Fallo en repaso de acierto");
@@ -14753,20 +14801,53 @@ Califica ahora:`;
       );
       setRutaLimiteSesion(estado.configuracion.rutaLimiteSesion || "");
 
+      const fasesGuardadas = estado.fases || [];
+      const indiceGuardado = Math.max(
+        0,
+        estado.estado.indiceFaseActual || 0,
+      );
+      const faseCalentamientoActual =
+        estado.estado.faseActual === "calentamiento";
+      const tiempoCalentamientoRestante = faseCalentamientoActual
+        ? Math.max(0, Number(estado.estado.tiempoRestante) || 0)
+        : 0;
+      const fasesRestauradas = omitirFaseCalentamiento(
+        fasesGuardadas,
+        tiempoCalentamientoRestante,
+      );
+      const indiceFaseRestaurado = Math.min(
+        fasesGuardadas
+          .slice(0, indiceGuardado)
+          .filter((fase) => fase.tipo !== "calentamiento").length,
+        Math.max(fasesRestauradas.length - 1, 0),
+      );
+      const tiempoFaseRestaurado = faseCalentamientoActual
+        ? (fasesRestauradas[indiceFaseRestaurado]?.duracion ??
+          estado.estado.tiempoRestante)
+        : estado.estado.tiempoFaseActual;
+
       // Restaurar estado de sesión
       setSesionActiva(estado.estado.sesionActiva);
       setSesionPausada(estado.estado.sesionPausada);
-      setFaseActual(estado.estado.faseActual);
-      setIndiceFaseActual(estado.estado.indiceFaseActual);
-      setTiempoRestante(estado.estado.tiempoRestante);
-      setTiempoFaseActual(estado.estado.tiempoFaseActual);
+      setFaseActual(
+        faseCalentamientoActual
+          ? (fasesRestauradas[indiceFaseRestaurado]?.tipo || "cierre")
+          : estado.estado.faseActual,
+      );
+      setIndiceFaseActual(indiceFaseRestaurado);
+      setTiempoRestante(
+        faseCalentamientoActual
+          ? tiempoFaseRestaurado
+          : estado.estado.tiempoRestante,
+      );
+      setTiempoFaseActual(tiempoFaseRestaurado);
       setTiempoTotalEfectivo(estado.estado.tiempoTotalEfectivo);
       setTiempoPausaTotal(estado.estado.tiempoPausaTotal || 0);
       setTiempoInicioSesion(estado.estado.tiempoInicioSesion);
       setTimestampInicioPausa(estado.estado.timestampInicioPausa);
 
       // Restaurar fases
-      setFasesSesion(estado.fases || []);
+      setFasesSesion(fasesRestauradas);
 
       // Restaurar estadísticas
       setEstadisticasSesion(
@@ -28368,9 +28449,11 @@ Generate an educational reading passage about this topic that would be suitable 
 
   // Funciones para carpetas de prácticas
   const cargarCarpetasPracticas = async (ruta = "") => {
+    const carga = ++cargasCarpetasRef.current.practicas;
     if (USAR_DATOS_OFFLINE) {
       const practicas = await getDatos("practicas");
       const carpetasLocales = await leerDatoOffline("carpetas:locales", []);
+      if (carga !== cargasCarpetasRef.current.practicas) return;
       setCarpetasPracticas(
         listarSubcarpetasOffline(practicas, ruta, carpetasLocales),
       );
@@ -28383,6 +28466,7 @@ Generate an educational reading passage about this topic that would be suitable 
         `${API_URL}/api/carpetas?ruta=${encodeURIComponent(ruta)}`,
       );
       const data = await response.json();
+      if (carga !== cargasCarpetasRef.current.practicas) return;
       if (data.carpetas) {
         setCarpetasPracticas(data.carpetas);
         setRutaPracticasActual(ruta);
@@ -29144,9 +29228,11 @@ Generate an educational reading passage about this topic that would be suitable 
   };
 
   const cargarCarpetasNotas = async (ruta = "") => {
+    const carga = ++cargasCarpetasRef.current.notas;
     if (USAR_DATOS_OFFLINE) {
       const notas = await getDatos("notas");
       const carpetasLocales = await leerDatoOffline("carpetas:locales", []);
+      if (carga !== cargasCarpetasRef.current.notas) return;
       setCarpetasNotas(
         listarSubcarpetasOffline(notas, ruta, carpetasLocales),
       );
@@ -29160,6 +29246,7 @@ Generate an educational reading passage about this topic that would be suitable 
         `${API_URL}/api/carpetas?ruta=${encodeURIComponent(ruta)}`,
       );
 
+      if (carga !== cargasCarpetasRef.current.notas) return;
       if (!response.ok) {
         console.error(
           "❌ Error en respuesta:",
@@ -29171,10 +29258,12 @@ Generate an educational reading passage about this topic that would be suitable 
       }
 
       const data = await response.json();
+      if (carga !== cargasCarpetasRef.current.notas) return;
       console.log("✅ Carpetas cargadas:", data.carpetas?.length || 0);
       setCarpetasNotas(data.carpetas || []);
       setRutaNotasActual(ruta);
     } catch (error) {
+      if (carga !== cargasCarpetasRef.current.notas) return;
       console.error("❌ Error cargando carpetas:", error);
       setCarpetasNotas([]);
     }
@@ -29339,9 +29428,12 @@ Generate an educational reading passage about this topic that would be suitable 
   }, [selectedMenu]);
 
   const cargarCarpetasFlashcards = async (ruta = "") => {
+    ruta = normalizarRutaBusqueda(ruta);
+    const carga = ++cargasCarpetasRef.current.flashcards;
     if (USAR_DATOS_OFFLINE) {
       const flashcards = await cargarTodasFlashcards();
       const carpetasLocales = await leerDatoOffline("carpetas:locales", []);
+      if (carga !== cargasCarpetasRef.current.flashcards) return;
       const carpetas = listarSubcarpetasOffline(
         flashcards,
         ruta,
@@ -29379,6 +29471,7 @@ Generate an educational reading passage about this topic that would be suitable 
 
       // 🔥 Cargar flashcards y actualizar estado global
       const flashcards = await cargarTodasFlashcards();
+      if (carga !== cargasCarpetasRef.current.flashcards) return;
       console.log("📚 Flashcards cargadas para conteo:", flashcards.length);
       setFlashcardsActuales(flashcards); // 🔥 ACTUALIZAR ESTADO
 
@@ -29408,6 +29501,7 @@ Generate an educational reading passage about this topic that would be suitable 
       setFlashcardsCarpetas(carpetasConConteo);
       setRutaFlashcardsActual(ruta);
     } catch (error) {
+      if (carga !== cargasCarpetasRef.current.flashcards) return;
       console.error("Error cargando carpetas de flashcards:", error);
       setFlashcardsCarpetas([]);
     }
@@ -29469,9 +29563,7 @@ Generate an educational reading passage about this topic that would be suitable 
 
   const volverAtrasFlashcards = () => {
     if (rutaFlashcardsActual) {
-      const partesRuta = rutaFlashcardsActual.split("/");
-      partesRuta.pop();
-      const rutaPadre = partesRuta.join("/");
+      const rutaPadre = obtenerRutaPadreCarpeta(rutaFlashcardsActual);
       cargarCarpetasFlashcards(rutaPadre);
       setCarpetaFlashcardActual(null);
     }
@@ -29790,6 +29882,56 @@ Generate an educational reading passage about this topic that would be suitable 
       setResultadoExamen(item.resultado || null);
       setModalExamenAbierto(true);
     }
+  };
+
+  const irACarpetaEnSeccion = (seccion, ruta) => {
+    const rutaNormalizada = normalizarRutaBusqueda(ruta);
+    const rutaWindows = rutaNormalizada.replace(/\//g, "\\");
+
+    if (seccion === "cursos") {
+      setRutaActual(rutaWindows);
+      cargarCarpeta(rutaWindows);
+    } else if (seccion === "notas") {
+      setRutaNotasActual(rutaWindows);
+    } else if (seccion === "practicas") {
+      setRutaPracticasActual(rutaWindows);
+    } else if (seccion === "flashcards") {
+      setRutaFlashcardsActual(rutaNormalizada);
+      setCarpetaFlashcardActual(null);
+    } else if (seccion === "generar") {
+      setRutaActualExamenes(rutaNormalizada);
+    }
+    setSelectedMenu(seccion);
+  };
+
+  const renderAccesosCarpeta = (ruta, seccionActual) => {
+    if (!ruta) return null;
+    const secciones = [
+      { id: "cursos", clase: "cursos", nombre: "📚 Mis Cursos" },
+      { id: "notas", clase: "notas", nombre: "📝 Notas" },
+      { id: "flashcards", clase: "flashcards", nombre: "🎴 Flashcards" },
+      { id: "generar", clase: "examenes", nombre: "📋 Exámenes" },
+      { id: "practicas", clase: "practicas", nombre: "🎯 Prácticas" },
+    ];
+    return (
+      <div className="accesos-rapidos-fase" style={{ marginBottom: "1rem" }}>
+        <div className="accesos-rapidos-titulo">
+          <span>🔗 Ver esta carpeta en:</span>
+        </div>
+        <div className="accesos-rapidos-botones">
+          {secciones.filter((seccion) => seccion.id !== seccionActual).map((seccion) => (
+            <button
+              key={seccion.id}
+              className={`btn-acceso-rapido btn-${seccion.clase}`}
+              onClick={() => irACarpetaEnSeccion(seccion.id, ruta)}
+              title={`Ver esta carpeta en ${seccion.nombre.slice(3)}`}
+            >
+              {seccion.nombre}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
   };
 
   const renderBusquedaPestana = (seccion, ruta) => (
@@ -31377,7 +31519,6 @@ Generate an educational reading passage about this topic that would be suitable 
             onClick={() => {
               setSelectedMenu("flashcards");
               setMenuMovilAbierto(false);
-              cargarCarpetasFlashcards();
             }}
           >
             <span className="icon">🃏</span>
@@ -44495,9 +44636,11 @@ Devuelve SOLO este JSON:
                                       placeholder="Escribe tu respuesta aquí... El modelo te dará retroalimentación para perfeccionarla."
                                       rows="5"
                                       value={respuestaTextual}
-                                      onChange={(e) =>
-                                        setRespuestaTextual(e.target.value)
-                                      }
+                                      onChange={(e) => {
+                                        setRespuestaTextual(e.target.value);
+                                        setFeedbackIA(null);
+                                        setJsonCalificacionIA(null);
+                                      }}
                                       disabled={evaluandoRespuesta}
                                     />
 
@@ -45744,6 +45887,14 @@ Devuelve SOLO este JSON:
                                 }
                               } else if (feedbackIA?.esSuficiente) {
                                 esRespuestaCorrecta = true;
+                              }
+
+                              const resultadoTexto = resultadoEvaluacionRespuesta(
+                                feedbackIA,
+                                respuestaErrorSeleccionada,
+                              );
+                              if (!esCloze && resultadoTexto !== null) {
+                                esRespuestaCorrecta = resultadoTexto;
                               }
 
                               // 🔥 USAR jsonCalificacionIA si existe - buscar en general Y en específicos
@@ -57236,11 +57387,13 @@ Devuelve SOLO este JSON:
                                       placeholder="Escribe tu respuesta..."
                                       rows="4"
                                       value={respuestaTextualAcierto}
-                                      onChange={(e) =>
+                                      onChange={(e) => {
                                         setRespuestaTextualAcierto(
                                           e.target.value,
-                                        )
-                                      }
+                                        );
+                                        setFeedbackIAAcierto(null);
+                                        setJsonCalificacionIA(null);
+                                      }}
                                       disabled={evaluandoRespuestaAcierto}
                                     />
                                     <div
@@ -57261,7 +57414,7 @@ Devuelve SOLO este JSON:
                                       >
                                         {evaluandoRespuestaAcierto
                                           ? "⏳ Evaluando..."
-                                          : "🤖 Evaluar con Ollama"}
+                                          : "🤖 Evaluar con IA"}
                                       </button>
 
                                       {/* 🔥 BOTÓN: Marcar como respondido (sin IA) */}
@@ -57723,6 +57876,14 @@ Devuelve SOLO este JSON:
                                 }
                               } else if (feedbackIAAcierto?.esSuficiente) {
                                 esRespuestaCorrecta = true;
+                              }
+
+                              const resultadoTexto = resultadoEvaluacionRespuesta(
+                                feedbackIAAcierto,
+                                respuestaAciertoSeleccionada,
+                              );
+                              if (!esCloze && resultadoTexto !== null) {
+                                esRespuestaCorrecta = resultadoTexto;
                               }
 
                               // 🔥 USAR jsonCalificacionIA si existe - buscar en general Y en específicos
@@ -61693,10 +61854,7 @@ Devuelve SOLO este JSON:
                                     setRutaActualExamenes(
                                       rutaNotasActual || "",
                                     );
-                                    setSelectedMenu("examenes");
-                                    cargarCarpetasExamenes(
-                                      rutaNotasActual || "",
-                                    );
+                                    setSelectedMenu("generar");
                                   }}
                                   title="Ver exámenes de esta carpeta"
                                 >
@@ -61705,8 +61863,7 @@ Devuelve SOLO este JSON:
                                 <button
                                   className="btn-acceso-rapido btn-practicas"
                                   onClick={() => {
-                                    setRutaActual(rutaNotasActual || "");
-                                    setSelectedMenu("practicas");
+                                    irACarpetaEnSeccion("practicas", rutaNotasActual || "");
                                   }}
                                   title="Generar práctica en esta carpeta"
                                 >
@@ -63677,8 +63834,7 @@ Devuelve SOLO este JSON:
                                       carpetaFlashcardActual?.ruta ||
                                       "";
                                     setRutaActualExamenes(carpeta);
-                                    setSelectedMenu("examenes");
-                                    cargarCarpetasExamenes(carpeta);
+                                    setSelectedMenu("generar");
                                   }}
                                   title="Ver exámenes de esta carpeta"
                                 >
@@ -63691,8 +63847,7 @@ Devuelve SOLO este JSON:
                                       rutaNotasActual ||
                                       carpetaFlashcardActual?.ruta ||
                                       "";
-                                    setRutaActual(carpeta);
-                                    setSelectedMenu("practicas");
+                                    irACarpetaEnSeccion("practicas", carpeta);
                                   }}
                                   title="Generar práctica en esta carpeta"
                                 >
@@ -63788,33 +63943,6 @@ Devuelve SOLO este JSON:
                             flexWrap: "wrap",
                           }}
                         >
-                          <button
-                            className="btn-volver-calentamiento"
-                            onClick={() => {
-                              if (
-                                confirm(
-                                  "¿Quieres volver al calentamiento para seleccionar otra carpeta? Se reiniciará la sesión.",
-                                )
-                              ) {
-                                setFaseActual("calentamiento");
-                                setIndiceFaseActual(0);
-                                setDocumentoActual(null);
-                                setDocumentosSesion([]);
-                                setErroresSesion([]);
-                                setFlashcardsSesion([]);
-                                setContenidoHTML("");
-                                setTabContenidoActivo(0);
-                                setMensaje({
-                                  tipo: "info",
-                                  texto:
-                                    "🔥 Volviendo a calentamiento para seleccionar nueva carpeta",
-                                });
-                              }
-                            }}
-                            title="Volver a selección de carpeta"
-                          >
-                            🔄 Cambiar Carpeta
-                          </button>
                           <button
                             className="btn-continuar-fase"
                             onClick={async () => {
@@ -70132,8 +70260,7 @@ Devuelve SOLO este JSON:
               {rutaActual && (
                 <button
                   onClick={() => {
-                    const partes = rutaActual.split("\\").filter((p) => p);
-                    const rutaPadre = partes.slice(0, -1).join("\\");
+                    const rutaPadre = obtenerRutaPadreCarpeta(rutaActual, "\\");
                     cargarCarpeta(rutaPadre);
                   }}
                   className="btn-atras"
@@ -70149,8 +70276,8 @@ Devuelve SOLO este JSON:
                 🏠 Inicio
               </button>
               {rutaActual &&
-                rutaActual
-                  .split("\\")
+                normalizarRutaBusqueda(rutaActual)
+                  .split("/")
                   .filter((p) => p)
                   .map((parte, idx, arr) => {
                     const rutaParcial = arr.slice(0, idx + 1).join("\\");
@@ -70168,64 +70295,7 @@ Devuelve SOLO este JSON:
                   })}
             </div>
 
-            {/* Botones de navegación cruzada */}
-            {rutaActual && (
-              <div
-                className="accesos-rapidos-fase"
-                style={{ marginBottom: "1rem" }}
-              >
-                <div className="accesos-rapidos-titulo">
-                  <span>🔗 Ver esta carpeta en:</span>
-                </div>
-                <div className="accesos-rapidos-botones">
-                  <button
-                    className="btn-acceso-rapido btn-notas"
-                    onClick={() => {
-                      setRutaNotasActual(rutaActual);
-                      setSelectedMenu("notas");
-                      cargarCarpetasNotas(rutaActual);
-                    }}
-                    title="Ver notas de esta carpeta"
-                  >
-                    📝 Notas
-                  </button>
-                  <button
-                    className="btn-acceso-rapido btn-flashcards"
-                    onClick={() => {
-                      setRutaFlashcardsActual(rutaActual);
-                      setCarpetaFlashcardActual(null);
-                      setSelectedMenu("flashcards");
-                      cargarCarpetasFlashcards(rutaActual);
-                    }}
-                    title="Ver flashcards de esta carpeta"
-                  >
-                    🎴 Flashcards
-                  </button>
-                  <button
-                    className="btn-acceso-rapido btn-examenes"
-                    onClick={() => {
-                      setRutaActualExamenes(rutaActual);
-                      setSelectedMenu("examenes");
-                      cargarCarpetasExamenes(rutaActual);
-                    }}
-                    title="Ver exámenes de esta carpeta"
-                  >
-                    📋 Exámenes
-                  </button>
-                  <button
-                    className="btn-acceso-rapido btn-practicas"
-                    onClick={() => {
-                      setRutaPracticasActual(rutaActual);
-                      setSelectedMenu("practicas");
-                      cargarCarpetasPracticas(rutaActual);
-                    }}
-                    title="Ver prácticas de esta carpeta"
-                  >
-                    🎯 Prácticas
-                  </button>
-                </div>
-              </div>
-            )}
+            {renderAccesosCarpeta(rutaActual, "cursos")}
 
             {/* 🎯 Botón especial: Haz tus propias preguntas */}
             <div
@@ -70725,7 +70795,18 @@ Devuelve SOLO este JSON:
                     </span>
                   );
                 })}
+              {rutaActualExamenes && (
+                <button
+                  className="btn-volver"
+                  style={{ marginLeft: "1rem" }}
+                  onClick={() => cargarCarpetasExamenes(obtenerRutaPadreCarpeta(rutaActualExamenes))}
+                >
+                  ← Volver
+                </button>
+              )}
             </div>
+
+            {renderAccesosCarpeta(rutaActualExamenes, "generar")}
 
             {loading ? (
               <div className="loading">Cargando exámenes...</div>
@@ -73528,8 +73609,8 @@ Devuelve SOLO este JSON:
                 🏠 Inicio
               </button>
               {rutaNotasActual &&
-                rutaNotasActual
-                  .split("\\")
+                normalizarRutaBusqueda(rutaNotasActual)
+                  .split("/")
                   .filter(Boolean)
                   .map((parte, idx, arr) => {
                     const rutaParcial = arr.slice(0, idx + 1).join("\\");
@@ -73551,9 +73632,7 @@ Devuelve SOLO este JSON:
               {rutaNotasActual && (
                 <button
                   onClick={() => {
-                    const partes = rutaNotasActual.split("\\").filter(Boolean);
-                    partes.pop();
-                    const rutaPadre = partes.join("\\");
+                    const rutaPadre = obtenerRutaPadreCarpeta(rutaNotasActual, "\\");
                     setRutaNotasActual(rutaPadre);
                     cargarCarpetasNotas(rutaPadre);
                   }}
@@ -73565,67 +73644,7 @@ Devuelve SOLO este JSON:
               )}
             </div>
 
-            {/* Accesos rápidos a Mis Cursos y Flashcards */}
-            {rutaNotasActual && (
-              <div
-                className="accesos-rapidos-fase"
-                style={{ marginBottom: "1rem" }}
-              >
-                <div className="accesos-rapidos-titulo">
-                  <span>🔗 Ver esta carpeta en:</span>
-                </div>
-                <div className="accesos-rapidos-botones">
-                  <button
-                    className="btn-acceso-rapido btn-cursos"
-                    onClick={() => {
-                      localStorage.setItem(
-                        "ultimaCarpetaCursos",
-                        rutaNotasActual,
-                      );
-                      setRutaActual(rutaNotasActual);
-                      setSelectedMenu("cursos");
-                      cargarCarpeta(rutaNotasActual);
-                    }}
-                    title="Ver esta carpeta en Mis Cursos"
-                  >
-                    📚 Mis Cursos
-                  </button>
-                  <button
-                    className="btn-acceso-rapido btn-flashcards"
-                    onClick={() => {
-                      setRutaFlashcardsActual(rutaNotasActual);
-                      setCarpetaFlashcardActual({ ruta: rutaNotasActual });
-                      setSelectedMenu("flashcards");
-                      cargarCarpetasFlashcards(rutaNotasActual);
-                    }}
-                    title="Ver flashcards de esta carpeta"
-                  >
-                    🎴 Flashcards
-                  </button>
-                  <button
-                    className="btn-acceso-rapido btn-examenes"
-                    onClick={() => {
-                      setRutaActualExamenes(rutaNotasActual);
-                      setSelectedMenu("examenes");
-                      cargarCarpetasExamenes(rutaNotasActual);
-                    }}
-                    title="Ver exámenes de esta carpeta"
-                  >
-                    📋 Exámenes
-                  </button>
-                  <button
-                    className="btn-acceso-rapido btn-practicas"
-                    onClick={() => {
-                      setRutaActual(rutaNotasActual);
-                      setSelectedMenu("practicas");
-                    }}
-                    title="Generar práctica en esta carpeta"
-                  >
-                    🎯 Prácticas
-                  </button>
-                </div>
-              </div>
-            )}
+            {renderAccesosCarpeta(rutaNotasActual, "notas")}
 
             {/* Carpetas */}
             {carpetasNotas.length > 0 && (
@@ -73870,8 +73889,8 @@ Devuelve SOLO este JSON:
                 🏠 Inicio
               </button>
               {rutaPracticasActual &&
-                rutaPracticasActual
-                  .split("\\")
+                normalizarRutaBusqueda(rutaPracticasActual)
+                  .split("/")
                   .filter(Boolean)
                   .map((parte, idx, arr) => {
                     const rutaParcial = arr.slice(0, idx + 1).join("\\");
@@ -73893,11 +73912,7 @@ Devuelve SOLO este JSON:
               {rutaPracticasActual && (
                 <button
                   onClick={() => {
-                    const partes = rutaPracticasActual
-                      .split("\\")
-                      .filter(Boolean);
-                    partes.pop();
-                    const rutaPadre = partes.join("\\");
+                    const rutaPadre = obtenerRutaPadreCarpeta(rutaPracticasActual, "\\");
                     setRutaPracticasActual(rutaPadre);
                     cargarCarpetasPracticas(rutaPadre);
                   }}
@@ -73909,64 +73924,7 @@ Devuelve SOLO este JSON:
               )}
             </div>
 
-            {/* Botones de navegación cruzada */}
-            {rutaPracticasActual && (
-              <div
-                className="accesos-rapidos-fase"
-                style={{ marginBottom: "1rem" }}
-              >
-                <div className="accesos-rapidos-titulo">
-                  <span>🔗 Ver esta carpeta en:</span>
-                </div>
-                <div className="accesos-rapidos-botones">
-                  <button
-                    className="btn-acceso-rapido btn-cursos"
-                    onClick={() => {
-                      setRutaActual(rutaPracticasActual);
-                      setSelectedMenu("cursos");
-                      cargarCarpeta(rutaPracticasActual);
-                    }}
-                    title="Ver documentos de esta carpeta"
-                  >
-                    📚 Mis Cursos
-                  </button>
-                  <button
-                    className="btn-acceso-rapido btn-notas"
-                    onClick={() => {
-                      setRutaNotasActual(rutaPracticasActual);
-                      setSelectedMenu("notas");
-                      cargarCarpetasNotas(rutaPracticasActual);
-                    }}
-                    title="Ver notas de esta carpeta"
-                  >
-                    📝 Notas
-                  </button>
-                  <button
-                    className="btn-acceso-rapido btn-flashcards"
-                    onClick={() => {
-                      setRutaFlashcardsActual(rutaPracticasActual);
-                      setCarpetaFlashcardActual(null);
-                      setSelectedMenu("flashcards");
-                      cargarCarpetasFlashcards(rutaPracticasActual);
-                    }}
-                    title="Ver flashcards de esta carpeta"
-                  >
-                    🎴 Flashcards
-                  </button>
-                  <button
-                    className="btn-acceso-rapido btn-examenes"
-                    onClick={() => {
-                      setRutaActualExamenes(rutaPracticasActual);
-                      setSelectedMenu("examenes");
-                      cargarCarpetasExamenes(rutaPracticasActual);
-                    }}
-                    title="Ver exámenes de esta carpeta"
-                  >
-                    📋 Exámenes
-                  </button>
-                </div>
-              </div>
-            )}
+            {renderAccesosCarpeta(rutaPracticasActual, "practicas")}
 
             {/* Mostrar carpetas disponibles */}
             {carpetasPracticas.length > 0 && (
@@ -74954,7 +74912,7 @@ Devuelve SOLO este JSON:
                 {rutaFlashcardsActual && (
                   <>
                     <span className="breadcrumb-separator">/</span>
-                    {rutaFlashcardsActual.split("/").map((parte, idx, arr) => {
+                    {normalizarRutaBusqueda(rutaFlashcardsActual).split("/").map((parte, idx, arr) => {
                       const rutaParcial = arr.slice(0, idx + 1).join("/");
                       const esUltimo = idx === arr.length - 1;
                       return (
@@ -74998,66 +74956,7 @@ Devuelve SOLO este JSON:
               </div>
             )}
 
-            {/* Accesos rápidos a Mis Cursos y Notas */}
-            {rutaFlashcardsActual && (
-              <div
-                className="accesos-rapidos-fase"
-                style={{ marginBottom: "1rem" }}
-              >
-                <div className="accesos-rapidos-titulo">
-                  <span>🔗 Ver esta carpeta en:</span>
-                </div>
-                <div className="accesos-rapidos-botones">
-                  <button
-                    className="btn-acceso-rapido btn-cursos"
-                    onClick={() => {
-                      localStorage.setItem(
-                        "ultimaCarpetaCursos",
-                        rutaFlashcardsActual,
-                      );
-                      setRutaActual(rutaFlashcardsActual);
-                      setSelectedMenu("cursos");
-                      cargarCarpeta(rutaFlashcardsActual);
-                    }}
-                    title="Ver esta carpeta en Mis Cursos"
-                  >
-                    📚 Mis Cursos
-                  </button>
-                  <button
-                    className="btn-acceso-rapido btn-notas"
-                    onClick={() => {
-                      setRutaNotasActual(rutaFlashcardsActual);
-                      setSelectedMenu("notas");
-                      cargarCarpetasNotas(rutaFlashcardsActual);
-                    }}
-                    title="Ver notas de esta carpeta"
-                  >
-                    📝 Notas
-                  </button>
-                  <button
-                    className="btn-acceso-rapido btn-examenes"
-                    onClick={() => {
-                      setRutaActualExamenes(rutaFlashcardsActual);
-                      setSelectedMenu("examenes");
-                      cargarCarpetasExamenes(rutaFlashcardsActual);
-                    }}
-                    title="Ver exámenes de esta carpeta"
-                  >
-                    📋 Exámenes
-                  </button>
-                  <button
-                    className="btn-acceso-rapido btn-practicas"
-                    onClick={() => {
-                      setRutaActual(rutaFlashcardsActual);
-                      setSelectedMenu("practicas");
-                    }}
-                    title="Generar práctica en esta carpeta"
-                  >
-                    🎯 Prácticas
-                  </button>
-                </div>
-              </div>
-            )}
+            {renderAccesosCarpeta(carpetaFlashcardActual?.ruta || rutaFlashcardsActual, "flashcards")}
 
             {/* Filtro dropdown por tipo (mostrar si hay carpeta abierta O si estás en una ruta con flashcards) */}
             {(carpetaFlashcardActual ||
@@ -122087,9 +121986,8 @@ Ejemplo:
                       setRutaPracticasActual(carpeta);
                       cargarCarpetasPracticas(carpeta);
                     } else {
-                      setSelectedMenu("examenes");
+                      setSelectedMenu("generar");
                       setRutaActualExamenes(carpeta);
-                      cargarCarpetasExamenes(carpeta);
                     }
                   } else if (tipo === "notas") {
                     // Ir a Notas con la carpeta de la nota
