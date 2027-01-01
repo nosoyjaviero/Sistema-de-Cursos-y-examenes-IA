@@ -10,7 +10,7 @@ Para incluir cambios de interfaz en el proyecto Android y generar un APK actuali
 
 ## Orden durante el repaso
 
-En las sesiones de errores, aciertos, flashcards y notas puedes ordenar los siguientes elementos por el orden original de carga o por los más fallados. El elemento actual y su respuesta se conservan. Se muestran los fallos registrados; las notas y tarjetas cuentan las revisiones guardadas como «Lo olvidé», cuyo historial está limitado a las últimas 200.
+En las sesiones de errores, aciertos, flashcards y notas puedes ordenar los siguientes elementos por el orden original de carga, por la fecha del próximo repaso (más antiguo o más reciente primero) o por los más fallados. Los elementos sin fecha de repaso válida quedan al final. El elemento actual y su respuesta se conservan. Se muestran los fallos registrados; las notas y tarjetas cuentan las revisiones guardadas como «Lo olvidé», cuyo historial está limitado a las últimas 200.
 
 ## Calificación de preguntas de opción múltiple
 

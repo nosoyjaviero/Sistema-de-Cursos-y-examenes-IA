@@ -7,6 +7,8 @@ export default function OrdenSesionRepaso({ tipo, item, orden, onChange }) {
         Orden de los siguientes:
         <select value={orden} onChange={(event) => onChange(event.target.value)}>
           <option value="original">Orden original de carga</option>
+          <option value="revision_asc">Próximo repaso: más antiguo primero</option>
+          <option value="revision_desc">Próximo repaso: más reciente primero</option>
           <option value="fallos">Más fallados primero</option>
         </select>
       </label>

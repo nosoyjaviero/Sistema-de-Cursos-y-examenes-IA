@@ -1,4 +1,8 @@
 import { obtenerResumenFallosRepaso } from "./historialFallosRepaso.js";
+import {
+  convertirFechaRepasoALocal,
+  obtenerFechaRevisionErrorRepaso,
+} from "./carpetasRepaso.js";
 
 export const claveItemSesionRepaso = (item, tipo) =>
   JSON.stringify(
@@ -35,13 +39,29 @@ export const contarFallosSesionRepaso = (item, tipo) => {
 export const ordenarSesionRepaso = (items, tipo, orden, clavesOriginales) => {
   const posiciones = new Map(clavesOriginales.map((clave, indice) => [clave, indice]));
   return [...items].sort((a, b) => {
+    let diferenciaFechas = 0;
+    if (orden === "revision_asc" || orden === "revision_desc") {
+      const obtenerFecha = (item) =>
+        convertirFechaRepasoALocal(
+          tipo === "errores"
+            ? obtenerFechaRevisionErrorRepaso(item)
+            : item.proximaRevision || item.proxima_revision,
+        )?.getTime() ?? null;
+      const fechaA = obtenerFecha(a);
+      const fechaB = obtenerFecha(b);
+      if (fechaA === null && fechaB !== null) return 1;
+      if (fechaA !== null && fechaB === null) return -1;
+      if (fechaA !== null && fechaB !== null) {
+        diferenciaFechas = orden === "revision_asc" ? fechaA - fechaB : fechaB - fechaA;
+      }
+    }
     const diferenciaFallos =
       orden === "fallos"
         ? contarFallosSesionRepaso(b, tipo) - contarFallosSesionRepaso(a, tipo)
         : 0;
     const posicionA = posiciones.get(claveItemSesionRepaso(a, tipo)) ?? posiciones.size;
     const posicionB = posiciones.get(claveItemSesionRepaso(b, tipo)) ?? posiciones.size;
-    return diferenciaFallos || posicionA - posicionB;
+    return diferenciaFechas || diferenciaFallos || posicionA - posicionB;
   });
 };
 
