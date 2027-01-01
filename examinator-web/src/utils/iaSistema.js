@@ -2,6 +2,19 @@ import { registerPlugin } from "@capacitor/core";
 
 export const IASistema = registerPlugin("SystemAi");
 
+/** Conserva los mensajes recientes que caben junto a una respuesta larga (~4096 tokens de contexto). */
+export function recortarHistorial(turnos, maximo = 7000) {
+  const recientes = turnos.slice(-6);
+  let total = 0;
+  let desde = recientes.length - 1;
+  for (; desde >= 0; desde -= 1) {
+    total += recientes[desde].content.length;
+    if (total > maximo) break;
+  }
+  // El último mensaje se envía siempre; si es demasiado largo se rechaza después.
+  return recientes.slice(Math.min(desde + 1, recientes.length - 1));
+}
+
 export function prepararMensajesSistema(mensajes) {
   if (!Array.isArray(mensajes) || !mensajes.length) {
     throw new Error("No hay mensajes para la IA del sistema.");

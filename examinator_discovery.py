@@ -39,7 +39,13 @@ class ExaminatorDiscovery:
             instance,
             addresses=[address],
             port=SERVICE_PORT,
-            properties={"serverId": server_id.encode("ascii"), "protocol": b"1", "scheme": scheme.encode("ascii")},
+            properties={
+                "serverId": server_id.encode("ascii"),
+                "protocol": b"1",
+                "scheme": scheme.encode("ascii"),
+                # Nombre del equipo para distinguir varias PC en el teléfono.
+                "equipo": socket.gethostname()[:63].encode("utf-8"),
+            },
             server=server,
         )
         zeroconf = Zeroconf(

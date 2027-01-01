@@ -1,0 +1,321 @@
+/* Ajustes para teléfono y tablet. Se importa después del resto de hojas. */
+
+/* El aviso de descarga de modelos no debe tapar modales ni el final del contenido. */
+.app-container:has(.modal-overlay) .primera-instalacion {
+  display: none;
+}
+
+.app-container:has(.primera-instalacion) .main-content {
+  padding-bottom: 12rem;
+}
+
+.app-container:has(.primera-instalacion.minimizado) .main-content {
+  padding-bottom: 4rem;
+}
+
+@media (max-width: 1280px) {
+  /* Sin esto, «width: 100%» + padding deja el contenido cortado por la derecha. */
+  .app-container,
+  .app-container *,
+  .app-container *::before,
+  .app-container *::after {
+    box-sizing: border-box;
+  }
+
+  .main-content {
+    min-width: 0;
+    overflow-x: hidden;
+  }
+
+  .content-section {
+    width: 100%;
+    min-width: 0;
+    margin-left: 0;
+    margin-right: 0;
+  }
+
+  .app-container img,
+  .app-container video,
+  .app-container pre,
+  .app-container textarea,
+  .app-container select,
+  .app-container input {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 600px) {
+  .content-section {
+    padding: 0.75rem !important;
+  }
+
+  .content-section h1 {
+    font-size: 1.5rem;
+  }
+
+  .content-section h2 {
+    font-size: 1.25rem;
+  }
+
+  .content-section h3 {
+    font-size: 1.1rem;
+  }
+
+  .app-container .subtitle,
+  .app-container .section-subtitle,
+  .app-container .busqueda-pestana-ayuda {
+    font-size: 0.85rem;
+    line-height: 1.45;
+  }
+
+  /* Filas con estilos en línea (avisos con botones): que bajen en lugar de aplastarse. */
+  .content-section > div[style*="flex"],
+  .content-section .section-header,
+  .content-section .carpeta-card {
+    flex-wrap: wrap;
+  }
+
+  .content-section > div[style*="flex"] > div:first-child {
+    flex: 1 1 14rem;
+  }
+
+  .welcome-section {
+    padding: 0.75rem !important;
+  }
+
+  .seccion-comenzar .btn-comenzar {
+    width: 100%;
+    gap: 0.75rem;
+    padding: 1rem;
+  }
+
+  .seccion-comenzar .comenzar-icon {
+    font-size: 2.25rem;
+  }
+
+  .seccion-comenzar .comenzar-content {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .seccion-comenzar .comenzar-content * {
+    font-size: 0.9rem;
+  }
+
+  .seccion-comenzar .comenzar-content h2,
+  .seccion-comenzar .comenzar-content h3 {
+    font-size: 1.15rem;
+  }
+
+  .seccion-comenzar .comenzar-arrow {
+    display: none;
+  }
+
+  /* Modal de configuración de sesión */
+  .app-container .modal-sesion {
+    width: 96%;
+    max-height: 92vh;
+  }
+
+  .app-container .modal-sesion .sesion-header {
+    padding: 1rem;
+  }
+
+  .app-container .modal-sesion .sesion-icon {
+    font-size: 2.25rem;
+    margin-bottom: 0.25rem;
+  }
+
+  .app-container .modal-sesion .sesion-header h2 {
+    font-size: 1.25rem;
+  }
+
+  .app-container .modal-sesion .sesion-body {
+    padding: 0.75rem;
+  }
+
+  .app-container .restaurar-sesion-banner {
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.75rem;
+  }
+
+  .app-container .restaurar-sesion-banner .banner-icon {
+    font-size: 1.75rem;
+  }
+
+  .app-container .banner-acciones {
+    flex-wrap: wrap;
+  }
+
+  /* Sesión de estudio: menos márgenes anidados para dejar sitio al contenido */
+  .app-container .sesion-contenido,
+  .app-container .sesion-contenido .fase-errores,
+  .app-container .sesion-contenido .fase-flashcards,
+  .app-container .sesion-contenido .fase-notas,
+  .app-container .sesion-contenido .fase-cierre,
+  .app-container .sesion-contenido .fase-generar-practicas,
+  .app-container .sesion-contenido .tab-notas-contenido,
+  .app-container .sesion-contenido .editor-notas-integrado,
+  .app-container .sesion-contenido .tab-contenido-practica,
+  .app-container .sesion-contenido .practicas-selector-carpeta {
+    padding: 0.5rem;
+    min-width: 0;
+  }
+
+  .app-container .sesion-contenido .error-wizard-card,
+  .app-container .sesion-contenido .nota-repaso-card,
+  .app-container .sesion-contenido .flashcard-face,
+  .app-container .sesion-contenido .accesos-rapidos-fase,
+  .app-container .sesion-contenido .notas-header,
+  .app-container .sesion-contenido .cierre-header-celebracion,
+  .app-container .sesion-contenido .tiempo-efectivo-block,
+  .app-container .sesion-contenido .stat-card-resumen {
+    padding: 0.75rem;
+    margin-bottom: 0.75rem;
+    overflow-wrap: anywhere;
+  }
+
+  .app-container .sesion-contenido .errores-header h2,
+  .app-container .sesion-contenido .flashcards-header h2,
+  .app-container .sesion-contenido .notas-header h2 {
+    font-size: 1.25rem;
+    line-height: 1.3;
+  }
+
+  .app-container .sesion-contenido .flashcards-header,
+  .app-container .sesion-contenido .errores-header {
+    margin-bottom: 0.75rem;
+  }
+
+  .app-container .sesion-contenido .progreso-actual {
+    font-size: 1.4rem;
+  }
+
+  .app-container .sesion-contenido .progreso-separador,
+  .app-container .sesion-contenido .progreso-total {
+    font-size: 1rem;
+  }
+
+  .app-container .sesion-contenido .nota-repaso-header,
+  .app-container .sesion-contenido .practicas-tabs-header {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .app-container .sesion-contenido .carpetas-grid-practicas {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .app-container .celebration-icon {
+    font-size: 2.5rem;
+  }
+
+  .app-container .sesion-contenido .celebration-title {
+    font-size: 1.4rem;
+  }
+
+  .app-container .sesion-contenido .resumen-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+
+  .app-container .sesion-contenido .stat-numero-grande {
+    font-size: 1.75rem;
+  }
+
+  /* Editor de notas: lista arriba y editor debajo, a todo el ancho */
+  .app-container .notas-layout-integrado {
+    flex-direction: column;
+  }
+
+  .app-container .notas-sidebar-integrado {
+    width: 100%;
+    min-width: 0;
+    max-height: 13rem;
+  }
+
+  .app-container .editor-principal-integrado {
+    width: 100%;
+  }
+
+  .app-container .editor-notas-integrado .editor-toolbar {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+    padding: 0.4rem;
+  }
+
+  .app-container .editor-notas-integrado .editor-header-integrado {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+
+  .app-container .explorador-archivos-chat {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .app-container .explorador-header {
+    gap: 0.75rem;
+    padding: 0.9rem;
+  }
+
+  .app-container .explorador-header h3 {
+    min-width: 0;
+    font-size: 1rem;
+  }
+
+  .app-container .explorador-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    padding: 0.75rem;
+    overflow: visible;
+  }
+
+  .app-container .explorador-tab {
+    min-height: 44px;
+    min-width: 0;
+    padding: 0.65rem 0.85rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .app-container .explorador-breadcrumb {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.75rem;
+  }
+
+  .app-container .explorador-breadcrumb .btn-breadcrumb {
+    min-height: 44px;
+  }
+
+  .app-container .explorador-breadcrumb .breadcrumb-path {
+    flex: 1 1 100%;
+    overflow-wrap: anywhere;
+  }
+
+  .app-container .explorador-carpetas,
+  .app-container .explorador-archivos {
+    padding: 0.75rem;
+  }
+
+  .app-container .explorador-carpetas .carpetas-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app-container .explorador-archivos .archivo-item {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.75rem;
+  }
+
+  .app-container .explorador-archivos .archivo-acciones {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+}

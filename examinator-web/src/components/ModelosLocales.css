@@ -1,0 +1,53 @@
+.modelo-controles,
+.modelo-acciones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.modelo-controles label {
+  display: flex;
+  flex: 1 1 14rem;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.modelo-lista {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr));
+  gap: 0.75rem;
+}
+
+.modelo-tarjeta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.75rem;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.modelo-tarjeta progress {
+  width: 100%;
+  height: 0.6rem;
+}
+
+#config-modelos .modelo-acciones button {
+  width: auto;
+  flex: 1 1 9rem;
+  padding-inline: 0.75rem;
+  overflow-wrap: normal;
+}
+
+.modelo-etiqueta {
+  margin-left: 0.5rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 1rem;
+  background: rgba(34, 197, 94, 0.2);
+  font-size: 0.75rem;
+}
+
+.modelo-error {
+  color: #f87171;
+}

@@ -30,11 +30,54 @@ Durante la transición de cuentas, la IA de la PC está bloqueada, tanto para el
 
 ## Modelos y búsqueda local en Android
 
-En **Configuración > Modelos en el teléfono**, confirma la descarga del modelo de chat básico, el modelo más grande o el modelo de búsqueda. Se recomienda usar Wi-Fi; la aplicación no comprueba ni bloquea el uso de datos móviles. Los tamaños son aproximados y la descarga y ejecución requieren memoria y espacio adicionales. Los modelos se almacenan en la caché de la aplicación, que Android puede borrar si necesita espacio; es posible eliminar también los archivos de descargas incompletas desde Configuración.
+En **Configuración > Modelos en el teléfono**, confirma la descarga del modelo que desees. Se recomienda usar Wi-Fi; la aplicación no comprueba ni bloquea el uso de datos móviles. Los tamaños son aproximados y la descarga y ejecución requieren memoria y espacio adicionales. Los modelos ONNX se almacenan en la caché de la aplicación, que Android puede borrar si necesita espacio.
 
 En la variante **moderno**, Configuración también consulta la disponibilidad de Gemini Nano mediante ML Kit y AICore. Si el dispositivo lo permite, puedes autorizar su descarga y seleccionarlo como motor para el chat y la evaluación estimada de respuestas textuales breves. Android gestiona el modelo y el acelerador disponible: la versión de Android o la presencia de una NPU no garantizan compatibilidad ni que se use la NPU. La variante **legacy** no incluye este motor. Los modelos externos ONNX actuales, incluido el de búsqueda, funcionan mediante WebAssembly en la CPU con un solo hilo; todavía no se admite su ejecución en la NPU.
 
-Selecciona el modelo local como motor del chat y de la calificación. El chat procesa los últimos seis mensajes y admite hasta 6000 caracteres por mensaje o contexto; no realiza búsqueda web. Los chats locales se guardan por cuenta en el teléfono, pero todavía no se sincronizan ni admiten carpetas. Los textos se procesan en el teléfono, pero la descarga de los modelos utiliza Hugging Face. Los modelos pequeños pueden equivocarse, y algunos dispositivos pueden no tener suficiente memoria o tardar mucho.
+La variante **moderno** de 64 bits ofrece además cuatro opciones nativas mediante LiteRT-LM para chat y evaluación:
+
+| Opción | Modelo | Procesador |
+| --- | --- | --- |
+| NPU | Depende del chip (0,6–3,5 GB) | NPU; si falla, el modelo potente o el de GPU |
+| Potente | [Gemma 4 E4B](https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm) (unos 3,5 GB) | GPU; si falla, CPU |
+| GPU | [Gemma 4 E2B](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm) (unos 2,5 GB) | GPU; si falla, CPU |
+| Ligero | [Qwen3 0.6B](https://huggingface.co/litert-community/Qwen3-0.6B) (unos 614 MB) | GPU; si falla, CPU |
+
+La app recomienda **Potente** con unos 12 GB de RAM, **GPU** con 6–8 GB y **Ligero** por debajo. El catálogo está en `android/app/src/moderno/assets/modelos.json`.
+
+La opción NPU está disponible en Exynos 2500/2600, Snapdragon SM8650/8750/8850, Dimensity MT69xx y Google Tensor. Cada chip necesita un modelo compilado específicamente. La app solo puede descargar los publicados sin registro; en los demás se puede usar **Importar .litertlm** con un archivo descargado manualmente. Los modelos para Exynos son conversiones de terceros, no oficiales. Solo se ha verificado la NPU en Exynos 2600 (Galaxy S26); si falla en otro chip, la app pasa a la GPU. En Snapdragon 8 Gen 2 (SM8550, Galaxy Tab S9) no se ofrece modelo de NPU: el probado (LFM3 2B) carga pero falla al generar con LiteRT-LM 0.19.1, así que se usa la GPU. Los teléfonos sin NPU compatible (por ejemplo, Galaxy A54) también usan las opciones de GPU.
+
+En la primera apertura, la app descarga sola el modelo recomendado y el de NPU si la red no es de uso medido; con datos móviles pregunta antes. Los modelos ya instalados se pueden usar mientras se descarga otro.
+
+Las descargas siguen al salir de la app, con una notificación de progreso, y se ponen en cola si hay varias. Dentro de la app, el panel de descargas muestra una barra por modelo y se puede minimizar. Si Android termina el proceso, la descarga se reanuda al volver a pedirla. En **Modelos en el teléfono**, los modelos se agrupan (instalados, disponibles y no compatibles) y se pueden ordenar por recomendación, tamaño o nombre. En Exynos 2600 no hace falta importar un `.litertlm`: **Descargar** trae el modelo de NPU.
+
+Las descargas usan revisiones fijas, se reanudan si se corta la conexión, se verifican con SHA-256 y se guardan en el almacenamiento privado, fuera del respaldo automático. Los modelos importados solo se comprueban por formato. **Probar** indica qué procesador respondió y cuánto tardó. El contexto en GPU/CPU es de 4096 tokens (2048 con menos de 5 GB de RAM) y cada respuesta llega hasta 1536. La generación de exámenes y prácticas sigue dependiendo de la PC.
+
+### Instalar desde la PC con los modelos incluidos
+
+Con la depuración USB activada, este script compila e instala la app y copia los modelos por USB (sirve aunque el equipo no tenga internet):
+
+```powershell
+.\instalar-en-dispositivo.ps1                      # todos los dispositivos conectados
+.\instalar-en-dispositivo.ps1 -Serie <serie>       # solo uno
+.\instalar-en-dispositivo.ps1 -SinCompilar         # usa el APK ya generado
+.\instalar-en-dispositivo.ps1 -SinModelos          # solo la app
+.\instalar-en-dispositivo.ps1 -ModeloNpu <archivo> # importa un modelo NPU propio
+```
+
+Los modelos se guardan en `%LOCALAPPDATA%\examinator-modelos` y no se vuelven a descargar. Requiere el APK debug.
+
+### Compilar la librería de NPU para Exynos
+
+Google no publica precompilada `libLiteRtDispatch_Samsung.so`. En Windows, Gradle ejecuta `android\npu\compilar-npu-samsung.ps1` si falta el archivo (requiere Docker en ejecución). También se puede lanzar a mano:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File android\npu\compilar-npu-samsung.ps1
+```
+
+Sin ese archivo la opción NPU aparece como no disponible en Exynos. La revisión de LiteRT del script debe coincidir con la de la versión de LiteRT-LM en `android/app/build.gradle`.
+
+Selecciona el modelo local como motor del chat y de la calificación. El chat envía los últimos seis mensajes (hasta unos 7000 caracteres) y no realiza búsqueda web. Los chats locales se guardan por cuenta en el teléfono, pero todavía no se sincronizan ni admiten carpetas. Los textos se procesan en el teléfono, pero la descarga de los modelos utiliza Hugging Face. Un modelo más grande reduce los errores, pero no los elimina; algunos dispositivos pueden no tener suficiente memoria o tardar mucho.
 
 Para buscar por significado en Android, descarga el modelo de búsqueda: se activa automáticamente en cada pestaña y en **Buscar**. Las coincidencias textuales aparecen primero; los resultados semánticos se añaden después y pueden tardar. La búsqueda semántica analiza hasta los primeros 1200 caracteres de cada elemento y mantiene los vectores solo en memoria, separados por cuenta y actualizados al cambiar el contenido. Los archivos binarios se buscan por nombre. Esta opción no modifica la búsqueda global de la PC.
 
@@ -105,9 +148,11 @@ El modo local no requiere conexión. Para sincronizar, conecta ambos dispositivo
 5. La primera vez, autoriza la solicitud del teléfono en la vista de PC. Si Windows solicita permiso de red, permite el acceso solo en redes privadas.
 6. Después del emparejamiento, la app sincroniza al encontrar la PC, al abrirse y cada minuto mientras esté disponible. **Sincronizar ahora** y la dirección manual siguen disponibles en Configuración.
 
+Una barra muestra el avance de la sincronización o el motivo del error, y se puede minimizar. Si hay varias PC con Examinator en la red, la app pide elegir una y no cambia a otra sin preguntar. El APK solo confía en el certificado de la PC en la que se generó (y en los públicos del sistema): para sincronizar con otra PC hay que generar el APK en ella o usar un certificado válido públicamente. Cada PC tiene su propio historial de sincronización; la primera vez con una PC nueva se combinan los datos y las diferencias aparecen como conflictos.
+
 Si el lanzador indica que el puerto 8000 está ocupado, cierra manualmente la ventana del servidor anterior y vuelve a iniciarlo. No se detienen otros procesos automáticamente. Para crear una cuenta en la PC, elige tu propio usuario (3–40 caracteres, sin espacios) y contraseña (al menos 8 caracteres), pulsa **Crear cuenta** y luego inicia sesión con esos mismos datos. No hay credenciales predeterminadas.
 
-La autoridad privada y la clave del servidor están en `%LOCALAPPDATA%\Examinator\tls`: **nunca las copies al teléfono, las compartas ni las subas al repositorio**. Conserva una copia segura de la autoridad pública y privada: perder la autoridad exige instalar otra en todos los dispositivos. Si la clave privada se filtra, elimina esa autoridad de los dispositivos y crea otra antes de volver a confiar en la conexión. Instalar una autoridad raíz amplía la confianza del dispositivo; hazlo solo si reconoces su origen. Examinator para Android acepta autoridades instaladas por el usuario para sus conexiones HTTPS, no únicamente la de Examinator. No se desactiva la validación del certificado ni del nombre del servidor.
+La autoridad privada y la clave del servidor están en `%LOCALAPPDATA%\Examinator\tls`: **nunca las copies al teléfono, las compartas ni las subas al repositorio**. Conserva una copia segura de la autoridad pública y privada: perder la autoridad exige instalar otra en todos los dispositivos. Si la clave privada se filtra, elimina esa autoridad de los dispositivos y crea otra antes de volver a confiar en la conexión. Instalar una autoridad raíz amplía la confianza del dispositivo; hazlo solo si reconoces su origen. El APK para Android confía en la autoridad incluida al generarlo y en las del sistema, no en las que instale el usuario. No se desactiva la validación del certificado ni del nombre del servidor.
 
 La sincronización incluye las cuatro categorías (exámenes, prácticas, flashcards y notas), carpetas vacías y documentos compatibles. Los cambios hechos en un solo dispositivo se aplican al otro; si ambos modificaron o eliminaron la misma carpeta o elemento, se conservan los datos locales y la app permite elegir la versión del teléfono o de la PC. La PC debe permanecer encendida y Examinator abierto; fuera de la red, los cambios se quedan en el teléfono hasta reconectar.
 

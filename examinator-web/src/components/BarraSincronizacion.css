@@ -1,0 +1,68 @@
+.barra-sync {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0 0 0.75rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #334155;
+  border-left: 4px solid #3b82f6;
+  border-radius: 0.6rem;
+  background: #111827;
+  color: #f8fafc;
+  font-size: 0.85rem;
+}
+
+.barra-sync.ok { border-left-color: #22c55e; }
+.barra-sync.aviso { border-left-color: #f59e0b; }
+.barra-sync.error { border-left-color: #ef4444; background: #2a1215; }
+
+.barra-sync-fila {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.barra-sync-texto {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.barra-sync progress {
+  width: 100%;
+  height: 0.5rem;
+}
+
+.barra-sync-acciones,
+.selector-servidor {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.selector-servidor > strong,
+.selector-servidor > span {
+  flex-basis: 100%;
+}
+
+.barra-sync button,
+.selector-servidor button {
+  width: auto !important;
+  flex: 0 0 auto;
+  min-height: 2.25rem;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.8rem;
+}
+
+.barra-sync .barra-sync-minimizar {
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+button.barra-sync-mini {
+  align-self: flex-end;
+  margin-left: auto;
+  cursor: pointer;
+}

@@ -6,7 +6,14 @@ Capacitor.PluginHeaders = [{
   name: "SystemAi",
   methods: [{ name: "generate", rtype: "promise" }, { name: "cancel", rtype: "promise" }],
 }];
-const { generarConIASistema, prepararMensajesSistema } = await import("./iaSistema.js");
+const { generarConIASistema, prepararMensajesSistema, recortarHistorial } = await import("./iaSistema.js");
+
+test("recorta el historial antiguo por tamaño y siempre conserva el último mensaje", () => {
+  const turnos = [10, 10, 10].map((largo) => ({ role: "user", content: "a".repeat(largo) }));
+  assert.deepEqual(recortarHistorial(turnos, 25), turnos.slice(1));
+  assert.deepEqual(recortarHistorial(turnos, 5), turnos.slice(2));
+  assert.equal(recortarHistorial(turnos, 100).length, 3);
+});
 
 test("adapta instrucciones y conserva los turnos para el modelo del sistema", () => {
   assert.deepEqual(prepararMensajesSistema([

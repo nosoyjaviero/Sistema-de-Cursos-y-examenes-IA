@@ -25,10 +25,11 @@ allprojects {
 }
 
 subprojects {
-    configurations.all {
+    configurations.all { configuration ->
         resolutionStrategy.eachDependency { details ->
             if (details.requested.group == 'org.jetbrains.kotlin' && details.requested.name.startsWith('kotlin-stdlib')) {
-                details.useVersion '1.8.22'
+                details.useVersion project.name == 'app' && configuration.name.toLowerCase().contains('moderno')
+                    ? '2.4.0' : '1.8.22'
             }
         }
     }

@@ -267,9 +267,11 @@ public class LanDiscoveryPlugin extends Plugin {
                     }
                     if (attributes != null) {
                         for (Map.Entry<String, byte[]> attribute : attributes.entrySet()) {
-                            if ("scheme".equalsIgnoreCase(attribute.getKey()) && attribute.getValue() != null) {
-                                event.put("scheme", new String(attribute.getValue(), StandardCharsets.UTF_8));
-                                break;
+                            if (attribute.getValue() == null) continue;
+                            for (String key : new String[] { "scheme", "equipo" }) {
+                                if (key.equalsIgnoreCase(attribute.getKey())) {
+                                    event.put(key, new String(attribute.getValue(), StandardCharsets.UTF_8));
+                                }
                             }
                         }
                     }

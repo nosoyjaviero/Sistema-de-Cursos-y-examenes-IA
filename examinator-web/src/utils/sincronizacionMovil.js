@@ -2,6 +2,8 @@ import { guardarDatoOffline, leerDatoOffline } from "./offlineStore.js";
 
 const CATEGORIAS = ["examenes", "practicas", "flashcards", "notas"];
 const CLAVE_BASELINE = "sincronizacion:baseline";
+// PC a la que pertenece la copia común de CLAVE_BASELINE (la última sincronizada).
+const CLAVE_ORIGEN_BASELINE = "sincronizacion:baseline:origen";
 const CLAVE_CONFLICTOS = "sincronizacion:conflictos";
 const CLAVE_DECISIONES = "sincronizacion:decisiones";
 
@@ -305,14 +307,29 @@ async function solicitarSnapshot(
   return response.json();
 }
 
+/**
+ * Cada PC tiene su propia línea base: con la de otra, lo que falte se tomaría por borrado.
+ * La copia anterior a separar por PC solo la hereda una PC ya emparejada (heredarBaseline).
+ */
+async function leerBaseline(serverId, heredarBaseline) {
+  if (!serverId) return leerDatoOffline(CLAVE_BASELINE, null);
+  const propia = await leerDatoOffline(`${CLAVE_BASELINE}:${serverId}`, null);
+  if (propia || !heredarBaseline) return propia;
+  if (await leerDatoOffline(CLAVE_ORIGEN_BASELINE, null)) return null;
+  return leerDatoOffline(CLAVE_BASELINE, null);
+}
+
 export async function sincronizarDatosMoviles(
   apiBaseUrl,
   token = "",
   accountToken = "",
+  { serverId = "", heredarBaseline = false, onProgreso } = {},
 ) {
+  const avanzar = (porcentaje, fase) => onProgreso?.({ porcentaje, fase });
   const baseUrl = String(apiBaseUrl || "").replace(/\/+$/, "");
   const authorizationToken = accountToken || token;
-  const baseline = await leerDatoOffline(CLAVE_BASELINE, null);
+  avanzar(10, "Leyendo los datos del teléfono y de la PC");
+  const baseline = await leerBaseline(serverId, heredarBaseline);
   const decisions = await leerDatoOffline(CLAVE_DECISIONES, {});
   const [remote, ...localData] = await Promise.all([
     solicitarSnapshot(baseUrl, baseline, token, accountToken),
@@ -322,6 +339,7 @@ export async function sincronizarDatosMoviles(
     leerDatoOffline("archivos:locales", []),
     leerDatoOffline("carpetas:locales", []),
   ]);
+  avanzar(40, "Comparando cambios");
   const localCategories = Object.fromEntries(
     CATEGORIAS.map((category, index) => [
       category,
@@ -722,6 +740,7 @@ export async function sincronizarDatosMoviles(
     changes.files.length ||
     changes.folders.length
   ) {
+    avanzar(55, "Enviando cambios a la PC");
     const applyResponse = await fetch(`${baseUrl}/api/mobile-sync/apply`, {
       method: "POST",
       headers: {
@@ -743,6 +762,7 @@ export async function sincronizarDatosMoviles(
     raceConflicts = applyResult.conflicts || [];
   }
 
+  avanzar(70, "Descargando y confirmando");
   const latestResponse = await fetch(`${baseUrl}/api/mobile-sync/snapshot`, {
     method: "POST",
     headers: {
@@ -892,6 +912,7 @@ export async function sincronizarDatosMoviles(
     }
   }
 
+  avanzar(90, "Guardando en el teléfono");
   await Promise.all([
     ...CATEGORIAS.map((category) =>
       guardarDatoOffline(`datos:${category}`, Object.values(nextCategories[category])),
@@ -905,6 +926,12 @@ export async function sincronizarDatosMoviles(
       })),
     ),
     guardarDatoOffline(CLAVE_BASELINE, baselineNext),
+    ...(serverId
+      ? [
+          guardarDatoOffline(`${CLAVE_BASELINE}:${serverId}`, baselineNext),
+          guardarDatoOffline(CLAVE_ORIGEN_BASELINE, serverId),
+        ]
+      : []),
     guardarDatoOffline(CLAVE_CONFLICTOS, conflicts),
     guardarDatoOffline(CLAVE_DECISIONES, pendingDecisions),
   ]);

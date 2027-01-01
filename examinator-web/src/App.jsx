@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { Capacitor } from "@capacitor/core";
 import { LocalNotifications } from "@capacitor/local-notifications";
 import { DescubrimientoServidor } from "./utils/descubrimientoServidor";
@@ -87,12 +87,19 @@ import CodeBlock, {
   CodeComplete,
 } from "./components/CodeBlock";
 import "./components/CodeBlock.css";
+import "./movil.css";
 import ArtCanvas from "./components/ArtCanvas";
 import ArtToolbar from "./components/ArtToolbar";
 import { normalizarExamenes } from "./utils/normalizarExamenes";
 import { prepararPreguntasPractica } from "./utils/prepararPractica";
 import { conexionIAPC } from "./utils/conexionIAPC";
 import { detenerModelo, ejecutarModelo, modeloDescargado } from "./utils/modelosLocales";
+import { crearSolicitudPractica } from "./utils/generacionPractica";
+import { recortarHistorial } from "./utils/iaSistema";
+import PrimeraInstalacion from "./components/PrimeraInstalacion";
+import BarraSincronizacion, { SelectorServidor } from "./components/BarraSincronizacion";
+import { agregarServidor, elegirServidor, explicarErrorSincronizacion } from "./utils/servidoresPC";
+import { mostrarTarea, terminarTarea } from "./utils/segundoPlano";
 import { calificarExamenLocal, todasPreguntasConCalificacionLocal } from "./utils/evaluacionLocal";
 import { solicitarChatLocal } from "./utils/chatsLocales";
 import { buscarSemanticoLocal } from "./utils/busquedaSemanticaLocal";
@@ -698,12 +705,28 @@ function App() {
   const [claveJavierPC, setClaveJavierPC] = useState("");
   const [estadoCopiaJavier, setEstadoCopiaJavier] = useState("");
   const [copiandoJavier, setCopiandoJavier] = useState(false);
-  const [servidorDetectado, setServidorDetectado] = useState(null);
+  const [servidoresPC, setServidoresPC] = useState([]);
+  const [servidorElegido, setServidorElegido] = useState(
+    () => localStorage.getItem("examinator_servidor_elegido") || "",
+  );
+  // Margen para que aparezcan otras PC antes de conectar sola con la única encontrada.
+  const [esperaServidores, setEsperaServidores] = useState(false);
+  const servidorDetectado = useMemo(
+    () => elegirServidor(servidoresPC, servidorElegido, esperaServidores),
+    [servidoresPC, servidorElegido, esperaServidores],
+  );
+  const [faseSincronizacion, setFaseSincronizacion] = useState({ tipo: "buscando" });
   const [servidorIAPC, setServidorIAPC] = useState(null);
   const [estadoIAPC, setEstadoIAPC] = useState("");
   const [modeloChatLocal, setModeloChatLocal] = useState(
     () => localStorage.getItem("examinator_modelo_chat_android") || "pc",
   );
+  // Sin elección previa, una instalación nueva usa el modelo recomendado en cuanto está listo.
+  const usarModeloInicial = useCallback((modelo) => {
+    if (localStorage.getItem("examinator_modelo_chat_android")) return;
+    localStorage.setItem("examinator_modelo_chat_android", modelo);
+    setModeloChatLocal(modelo);
+  }, []);
   const [solicitudesEmparejamiento, setSolicitudesEmparejamiento] = useState([]);
   const [solicitudEmparejamientoActiva, setSolicitudEmparejamientoActiva] =
     useState("");
@@ -711,7 +734,6 @@ function App() {
     localStorage.getItem("examinator_ultima_sincronizacion") || "",
   );
   const sincronizacionEnCurso = useRef(false);
-  const servidorDetectadoRef = useRef(null);
   const servidoresRechazadosRef = useRef(new Set());
   const cargasCarpetasRef = useRef({ cursos: 0, notas: 0, practicas: 0, flashcards: 0, generar: 0 });
   const [rutaActual, setRutaActual] = useState(() => {
@@ -755,12 +777,14 @@ function App() {
         setEstadoSincronizacion(
           "Conecta ambos dispositivos a la misma red para buscar la PC.",
         );
+        setFaseSincronizacion({ tipo: "aviso" });
         return;
       }
       if (!cuentaSincronizacion || !cuentaToken || !localStorage.getItem("examinator_cuenta_id")) {
         setEstadoSincronizacion(
           "Elige una cuenta existente o crea una nueva antes de sincronizar.",
         );
+        setFaseSincronizacion({ tipo: "aviso" });
         if (manual) {
           sincronizacionPendienteRef.current = true;
           setModoCuentaSincronizacion("elegir");
@@ -777,6 +801,7 @@ function App() {
       sincronizacionEnCurso.current = true;
       const baseUrl = destino?.baseUrl || API_URL_GLOBAL;
       setEstadoSincronizacion(`Conectando con Examinator en ${baseUrl}…`);
+      setFaseSincronizacion({ tipo: "activo", porcentaje: 2 });
       try {
         exigirHttpsMovil(baseUrl);
         if (!serverId) {
@@ -791,10 +816,24 @@ function App() {
         }
         if (manual) servidoresRechazadosRef.current.delete(serverId);
 
+        const emparejada = Boolean(await leerDatoOffline(`sincronizacion:token:${serverId}`, ""));
+        const pedirAprobacion = (texto) => {
+          setEstadoSincronizacion(texto);
+          setFaseSincronizacion({ tipo: "aviso" });
+        };
+        const opcionesSincronizacion = {
+          serverId,
+          heredarBaseline: emparejada,
+          onProgreso: ({ porcentaje, fase }) => {
+            setEstadoSincronizacion(`${fase}… (${baseUrl})`);
+            setFaseSincronizacion({ tipo: "activo", porcentaje });
+            void mostrarTarea("sincronizacion", `Sincronizando: ${fase}`, porcentaje);
+          },
+        };
         let token = await obtenerTokenEmparejado(baseUrl, serverId, {
           signal: signal || undefined,
           onPending: () =>
-            setEstadoSincronizacion(
+            pedirAprobacion(
               `Se encontró la PC en ${baseUrl}. Aprueba la solicitud de Examinator en esa computadora.`,
             ),
         });
@@ -807,6 +846,7 @@ function App() {
             baseUrl,
             token,
             cuentaToken,
+            opcionesSincronizacion,
           );
         } catch (error) {
           if (error.status !== 401) throw error;
@@ -822,7 +862,7 @@ function App() {
           const nuevoToken = await obtenerTokenEmparejado(baseUrl, serverId, {
             signal: signal || undefined,
             onPending: () =>
-              setEstadoSincronizacion(
+              pedirAprobacion(
                 `PC detectada en ${baseUrl}. Aprueba la nueva solicitud de Examinator en esa computadora.`,
               ),
           });
@@ -833,6 +873,7 @@ function App() {
             baseUrl,
             nuevoToken,
             cuentaToken,
+            opcionesSincronizacion,
           );
         }
         if (signal?.aborted) return;
@@ -848,6 +889,11 @@ function App() {
         const fecha = new Date().toISOString();
         localStorage.setItem("examinator_ultima_sincronizacion", fecha);
         setUltimaSincronizacion(fecha);
+        if (destino?.serverId) {
+          localStorage.setItem("examinator_servidor_elegido", destino.serverId);
+          setServidorElegido(destino.serverId);
+        }
+        setFaseSincronizacion({ tipo: resultado.conflicts.length ? "aviso" : "ok", porcentaje: 100 });
         setEstadoSincronizacion(
           resultado.conflicts.length
             ? `Sincronización parcial: ${resultado.conflicts.length} conflicto(s) requieren tu decisión.`
@@ -862,10 +908,14 @@ function App() {
           });
         }
       } catch (error) {
-        if (error.name === "AbortError") return;
+        if (error.name === "AbortError") {
+          setFaseSincronizacion({ tipo: "aviso" });
+          return;
+        }
         setServidorIAPC((actual) => actual?.baseUrl === baseUrl ? null : actual);
         setEstadoIAPC("");
         if (error.code === "PAIRING_REJECTED") {
+          setFaseSincronizacion({ tipo: "aviso" });
           if (serverId) servidoresRechazadosRef.current.add(serverId);
           setEstadoSincronizacion(
             "La PC rechazó el emparejamiento. Puedes intentarlo de nuevo con “Sincronizar ahora”.",
@@ -879,18 +929,21 @@ function App() {
           activarModoOfflineAndroid();
           setModoDatosOffline(true);
         }
+        const motivo = explicarErrorSincronizacion(error);
         setEstadoSincronizacion(
-          `No se pudo sincronizar con ${destino?.baseUrl || API_URL_GLOBAL}: ${error.message}`,
+          `No se pudo sincronizar con ${destino?.baseUrl || API_URL_GLOBAL}: ${motivo}`,
         );
+        setFaseSincronizacion({ tipo: "error" });
         if (manual) {
           setMensaje({
             tipo: "error",
-            texto: `No se pudo sincronizar con la PC: ${error.message}`,
+            texto: `No se pudo sincronizar con la PC: ${motivo}`,
           });
         }
         console.error("Error sincronizando datos móviles:", error);
       } finally {
         sincronizacionEnCurso.current = false;
+        void terminarTarea("sincronizacion");
       }
     },
     [servidorDetectado, cuentaToken, cuentaSincronizacion],
@@ -1040,44 +1093,25 @@ function App() {
               host,
               port: Number(info.port),
               baseUrl,
+              equipo: String(info.equipo || ""),
             };
-            const actual = servidorDetectadoRef.current;
-            if (actual?.serverId === servidor.serverId) return;
-            if (actual && actual.serverId !== servidor.serverId) {
-              setEstadoSincronizacion(
-                "Se encontraron varias PC con Examinator; se mantiene la primera conexión detectada.",
-              );
-              return;
-            }
-            servidorDetectadoRef.current = servidor;
-            setServidorDetectado(servidor);
-            setApiBaseUrlDraft(baseUrl);
-            setEstadoSincronizacion(
-              `Examinator encontrado en ${baseUrl}. Preparando sincronización…`,
-            );
+            setServidoresPC((lista) => agregarServidor(lista, servidor));
           }),
         );
         listeners.push(
           await DescubrimientoServidor.addListener("serverLost", (info) => {
-            if (servidorDetectadoRef.current?.name !== info?.name) return;
-            const baseUrlPerdida = servidorDetectadoRef.current.baseUrl;
-            servidorDetectadoRef.current = null;
-            setServidorDetectado(null);
-            setServidorIAPC((actual) =>
-              actual?.baseUrl === baseUrlPerdida ? null : actual,
-            );
-            setEstadoSincronizacion(
-              "La PC ya no está en la red. Puedes seguir usando los datos de este teléfono.",
-            );
+            setServidoresPC((lista) => lista.filter((servidor) => servidor.name !== info?.name));
           }),
         );
         listeners.push(
           await DescubrimientoServidor.addListener(
             "discoveryError",
-            ({ message }) =>
+            ({ message }) => {
               setEstadoSincronizacion(
                 message || "No se pudo buscar Examinator en la red local.",
-              ),
+              );
+              setFaseSincronizacion({ tipo: "error" });
+            },
           ),
         );
         await DescubrimientoServidor.startDiscovery();
@@ -1086,6 +1120,7 @@ function App() {
           setEstadoSincronizacion(
             `No se pudo buscar la PC automáticamente: ${error.message}`,
           );
+          setFaseSincronizacion({ tipo: "error" });
           console.error("Error iniciando descubrimiento local:", error);
         }
       }
@@ -1098,18 +1133,78 @@ function App() {
     };
   }, []);
 
+  const hayServidores = servidoresPC.length > 0;
+  useEffect(() => {
+    if (!ES_APP_ANDROID) return undefined;
+    const espera = window.setTimeout(() => {
+      if (hayServidores) {
+        setEsperaServidores(true);
+        return;
+      }
+      setEstadoSincronizacion(
+        "No se encontró ninguna PC. Enciéndela, inicia Examinator y usa la misma red Wi-Fi.",
+      );
+      setFaseSincronizacion({ tipo: "aviso" });
+    }, hayServidores ? 3000 : 12000);
+    return () => window.clearTimeout(espera);
+  }, [hayServidores]);
+
+  const buscarServidores = async () => {
+    setServidoresPC([]);
+    setEsperaServidores(false);
+    setEstadoSincronizacion("Buscando Examinator en la red local…");
+    setFaseSincronizacion({ tipo: "buscando" });
+    try {
+      await DescubrimientoServidor.stopDiscovery();
+      await DescubrimientoServidor.startDiscovery();
+    } catch (error) {
+      setEstadoSincronizacion(`No se pudo buscar la PC: ${error.message}`);
+      setFaseSincronizacion({ tipo: "error" });
+    }
+  };
+
+  const elegirPC = (servidor) => {
+    localStorage.setItem("examinator_servidor_elegido", servidor.serverId);
+    servidoresRechazadosRef.current.delete(servidor.serverId);
+    if (servidor.serverId !== servidorDetectado?.serverId) setServidorIAPC(null);
+    setServidorElegido(servidor.serverId);
+  };
+
+  const selectorServidor = {
+    servidores: servidoresPC,
+    actual: servidorDetectado,
+    elegir: elegirPC,
+    buscar: () => void buscarServidores(),
+  };
+  const faltaElegirPC = !servidorDetectado && hayServidores && esperaServidores;
+  const barraSincronizacion = {
+    estado: faltaElegirPC ? { tipo: "aviso" } : faseSincronizacion,
+    texto: faltaElegirPC
+      ? servidorElegido && servidoresPC.length === 1
+        ? "Tu PC habitual no aparece. Confirma si quieres sincronizar con otra."
+        : "Elige con qué PC sincronizar."
+      : estadoSincronizacion,
+    reintentar: servidorDetectado || SERVIDOR_PC_CONFIGURADO
+      ? () => void ejecutarSincronizacionMovil(true, servidorDetectado)
+      : () => void buscarServidores(),
+    selector: selectorServidor,
+  };
+
   useEffect(() => {
     if (!ES_APP_ANDROID || !servidorDetectado) return undefined;
+    setApiBaseUrlDraft(servidorDetectado.baseUrl);
     const controller = new AbortController();
     const sincronizarAutomaticamente = () =>
       ejecutarSincronizacionMovil(false, servidorDetectado, controller.signal);
-    void sincronizarAutomaticamente();
+    // Da tiempo a que termine de cancelarse la sincronización con la PC anterior.
+    const inicio = window.setTimeout(sincronizarAutomaticamente, 300);
     const intervalo = window.setInterval(
       sincronizarAutomaticamente,
       60_000,
     );
     return () => {
       controller.abort();
+      window.clearTimeout(inicio);
       window.clearInterval(intervalo);
     };
   }, [ejecutarSincronizacionMovil, servidorDetectado]);
@@ -8084,11 +8179,12 @@ function App() {
   ) => {
     if (archivosActuales.length === 0) {
       setContenidoMaterialChatGPT("");
-      return;
+      return { contenido: "", errores: [] };
     }
 
     setCargandoMaterialChatGPT(true);
     let contenidoTotal = "";
+    const errores = [];
 
     try {
       for (const ruta of archivosActuales) {
@@ -8099,33 +8195,48 @@ function App() {
             const nota = notasActuales.find(
               (n) => String(n.id) === String(idNota),
             );
-            if (nota) {
-              // 🧹 Limpiar etiquetas HTML del contenido de la nota
-              const contenidoLimpio = limpiarEtiquetasHTML(
-                nota.contenido || "",
-              );
-              contenidoTotal += `\n\n=== ${nota.titulo || "Nota"} ===\n${contenidoLimpio}\n`;
+            if (!nota) {
+              throw new Error(`No se encontró la nota seleccionada (${idNota}).`);
             }
+            const contenidoLimpio = limpiarEtiquetasHTML(
+              nota.contenido || "",
+            ).trim();
+            if (!contenidoLimpio) {
+              throw new Error(`La nota "${nota.titulo || "Nota"}" está vacía.`);
+            }
+            contenidoTotal += `\n\n=== ${nota.titulo || "Nota"} ===\n${contenidoLimpio}\n`;
           } else {
             // Es un archivo - cargar desde API
             const respDoc = await fetch(
               `${API_URL}/api/documentos/contenido?ruta=${encodeURIComponent(ruta)}`,
             );
-            if (respDoc.ok) {
-              const dataDoc = await respDoc.json();
-              const nombreArchivo =
-                ruta.split("\\").pop() || ruta.split("/").pop() || "Documento";
-              contenidoTotal += `\n\n=== ${nombreArchivo} ===\n${dataDoc.contenido || ""}\n`;
+            const dataDoc = await respDoc.json();
+            if (!respDoc.ok) {
+              throw new Error(
+                dataDoc.detail || `No se pudo leer ${ruta}.`,
+              );
             }
+            if (typeof dataDoc.contenido !== "string" || !dataDoc.contenido.trim()) {
+              throw new Error(`El archivo ${ruta} no contiene texto legible.`);
+            }
+            const nombreArchivo =
+              ruta.split("\\").pop() || ruta.split("/").pop() || "Documento";
+            contenidoTotal += `\n\n=== ${nombreArchivo} ===\n${dataDoc.contenido || ""}\n`;
           }
-        } catch (err) {
-          // Error silencioso para no mostrar en consola
+        } catch (error) {
+          errores.push(error.message || `No se pudo leer ${ruta}.`);
         }
       }
 
-      setContenidoMaterialChatGPT(contenidoTotal.trim());
+      const contenido = contenidoTotal.trim();
+      setContenidoMaterialChatGPT(contenido);
+      return { contenido, errores };
     } catch (error) {
       setContenidoMaterialChatGPT("");
+      return {
+        contenido: "",
+        errores: [error.message || "No se pudo cargar el material."],
+      };
     } finally {
       setCargandoMaterialChatGPT(false);
     }
@@ -16696,13 +16807,13 @@ Califica ahora:`;
           throw new Error("El contexto es demasiado largo para el chat local (máximo 6000 caracteres).");
         }
         const mensajes = [
-          { role: "system", content: `Responde en español de forma clara.${contextoFinal ? `\nContexto:\n${contextoFinal}` : ""}` },
-          ...historialCompleto.slice(-6).map((entrada) => ({
+          { role: "system", content: `Responde en español de forma clara y completa. Si no estás seguro de un dato, dilo en lugar de inventarlo.${contextoFinal ? `\nContexto:\n${contextoFinal}` : ""}` },
+          ...recortarHistorial(historialCompleto.map((entrada) => ({
             role: entrada.tipo === "usuario" ? "user" : "assistant",
             content: entrada.texto,
-          })),
+          }))),
         ];
-        if (mensajes.some((entrada) => entrada.content.length > 6000)) {
+        if (mensajes.some((entrada) => entrada.content.length > 7000)) {
           throw new Error("Un mensaje es demasiado largo para el chat local (máximo 6000 caracteres).");
         }
         data = { respuesta: await ejecutarModelo(modeloChatLocal, "generar", { mensajes }, {
@@ -31463,6 +31574,7 @@ Generate an educational reading passage about this topic that would be suitable 
 
   return (
     <div className="app-container">
+      {ES_APP_ANDROID && <PrimeraInstalacion alEstarListo={usarModeloInicial} />}
       {!ES_APP_ANDROID &&
         solicitudesEmparejamiento.map((solicitud) => (
           <div
@@ -31956,16 +32068,10 @@ Generate an educational reading passage about this topic that would be suitable 
           </div>
         )}
         {ES_APP_ANDROID && selectedMenu !== "configuracion" && (
-          <div className="sync-status-banner" role="status" aria-live="polite">
-            <span>🔄 {estadoSincronizacion}</span>
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => setSelectedMenu("configuracion")}
-            >
-              Ver conexión
-            </button>
-          </div>
+          <BarraSincronizacion
+            {...barraSincronizacion}
+            verConexion={() => setSelectedMenu("configuracion")}
+          />
         )}
 
         {selectedMenu === "inicio" && (
@@ -65175,7 +65281,27 @@ Devuelve SOLO este JSON:
                                 className="btn-generar-practica-principal"
                                 onClick={async () => {
                                   setGenerandoPractica(true);
+                                  setMensaje({
+                                    tipo: "info",
+                                    texto: "⏳ Cargando el material y generando la práctica...",
+                                  });
                                   try {
+                                    const { contenido, errores } =
+                                      await cargarContenidoParaChatGPT(
+                                        notasGuardadas,
+                                        archivosSeleccionados,
+                                      );
+                                    if (errores.length > 0) {
+                                      throw new Error(
+                                        `No se pudo leer todo el material seleccionado: ${errores.join(" ")}`,
+                                      );
+                                    }
+                                    const solicitud = crearSolicitudPractica({
+                                      tipo: tipoPractica,
+                                      dificultad: dificultadPractica,
+                                      numeroPreguntas: numPreguntasPractica,
+                                      material: contenido,
+                                    });
                                     const docsParaPractica =
                                       archivosSeleccionados.map((ruta) => ({
                                         ruta: ruta,
@@ -65189,50 +65315,36 @@ Devuelve SOLO este JSON:
                                     setCarpetaPractica(
                                       rutaActual || "seleccion_manual",
                                     );
-                                    const preguntasGeneradas = [];
-                                    for (
-                                      let i = 0;
-                                      i < numPreguntasPractica;
-                                      i++
-                                    ) {
-                                      if (tipoPractica === "mcq") {
-                                        preguntasGeneradas.push({
-                                          id: i + 1,
-                                          tipo: "mcq",
-                                          pregunta: `Pregunta ${i + 1} basada en el material seleccionado`,
-                                          opciones: [
-                                            "Opción A",
-                                            "Opción B",
-                                            "Opción C",
-                                            "Opción D",
-                                          ],
-                                          respuesta_correcta: "Opción A",
-                                          explicacion:
-                                            "Explicación de la respuesta correcta",
-                                        });
-                                      } else if (
-                                        tipoPractica === "true_false"
-                                      ) {
-                                        preguntasGeneradas.push({
-                                          id: i + 1,
-                                          tipo: "true_false",
-                                          pregunta: `Afirmación ${i + 1} para evaluar`,
-                                          respuesta_correcta:
-                                            Math.random() > 0.5
-                                              ? "Verdadero"
-                                              : "Falso",
-                                          explicacion: "Explicación",
-                                        });
-                                      } else {
-                                        preguntasGeneradas.push({
-                                          id: i + 1,
-                                          tipo: tipoPractica,
-                                          pregunta: `Pregunta ${i + 1} de tipo ${tipoPractica}`,
-                                          respuesta_esperada:
-                                            "Respuesta esperada...",
-                                          explicacion: "Explicación",
-                                        });
-                                      }
+                                    const response = await fetch(
+                                      `${API_URL}/api/generar_con_prompt_chatgpt`,
+                                      {
+                                        method: "POST",
+                                        headers: {
+                                          "Content-Type": "application/json",
+                                        },
+                                        body: JSON.stringify(solicitud),
+                                      },
+                                    );
+                                    const data = await response.json();
+                                    if (!response.ok) {
+                                      throw new Error(
+                                        data.detail ||
+                                          `Error HTTP ${response.status}`,
+                                      );
+                                    }
+                                    const preguntasGeneradas =
+                                      prepararPreguntasPractica(
+                                        data.preguntas,
+                                      ).filter(
+                                        (pregunta) =>
+                                          typeof pregunta.pregunta ===
+                                            "string" &&
+                                          pregunta.pregunta.trim(),
+                                      );
+                                    if (preguntasGeneradas.length === 0) {
+                                      throw new Error(
+                                        "La IA no devolvió preguntas válidas. Intenta de nuevo o selecciona menos material.",
+                                      );
                                     }
                                     setPracticaGenerada({
                                       id: `practica_${Date.now()}`,
@@ -65246,8 +65358,12 @@ Devuelve SOLO este JSON:
                                     setMostrandoFeedback(false);
                                     setResultadoPractica(null);
                                     setMensaje({
-                                      tipo: "success",
-                                      texto: `✅ Práctica generada: ${preguntasGeneradas.length} preguntas`,
+                                      tipo:
+                                        preguntasGeneradas.length ===
+                                        numPreguntasPractica
+                                          ? "success"
+                                          : "warning",
+                                      texto: `Práctica generada: ${preguntasGeneradas.length} de ${numPreguntasPractica} preguntas solicitadas.`,
                                     });
                                     setTabPracticasActivo(2);
                                   } catch (error) {
@@ -65257,7 +65373,7 @@ Devuelve SOLO este JSON:
                                     );
                                     setMensaje({
                                       tipo: "error",
-                                      texto: "Error al generar práctica",
+                                      texto: `No se pudo generar la práctica: ${error.message}`,
                                     });
                                   } finally {
                                     setGenerandoPractica(false);
@@ -76805,20 +76921,31 @@ Devuelve SOLO este JSON:
                 </div>
 
                 {/* Navegación de carpetas */}
-                {tipoExploradorChat !== "recientes" && rutaExploradorChat && (
+                {tipoExploradorChat !== "recientes" && (
                   <div className="explorador-breadcrumb">
                     <button
                       className="btn-breadcrumb"
-                      onClick={() => {
-                        const rutaPadre = rutaExploradorChat
-                          .split("/")
-                          .slice(0, -1)
-                          .join("/");
-                        explorarCarpetaChat(tipoExploradorChat, rutaPadre);
-                      }}
+                      onClick={() =>
+                        explorarCarpetaChat(tipoExploradorChat, "")
+                      }
+                      disabled={!rutaExploradorChat}
                     >
-                      ⬅️ Volver
+                      🏠 Raíz
                     </button>
+                    {rutaExploradorChat && (
+                      <button
+                        className="btn-breadcrumb"
+                        onClick={() => {
+                          const rutaPadre = rutaExploradorChat
+                            .split("/")
+                            .slice(0, -1)
+                            .join("/");
+                          explorarCarpetaChat(tipoExploradorChat, rutaPadre);
+                        }}
+                      >
+                        ⬅️ Volver
+                      </button>
+                    )}
                     <span className="breadcrumb-path">
                       📁 {rutaExploradorChat || "Raíz"}
                     </span>
@@ -78006,9 +78133,16 @@ Devuelve SOLO este JSON:
                     </>
                   )}
                 </div>
-                <p role="status" aria-live="polite">
-                  {estadoSincronizacion}
-                </p>
+                {ES_APP_ANDROID ? (
+                  <>
+                    <BarraSincronizacion {...barraSincronizacion} />
+                    <SelectorServidor {...selectorServidor} />
+                  </>
+                ) : (
+                  <p role="status" aria-live="polite">
+                    {estadoSincronizacion}
+                  </p>
+                )}
                 {(servidorDetectado || SERVIDOR_PC_CONFIGURADO) && (
                   <p className="subtitle">
                     IP de la PC:{" "}

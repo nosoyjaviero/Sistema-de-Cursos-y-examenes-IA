@@ -11623,20 +11623,6 @@
   margin-top: 1rem;
 }
 
-.sync-status-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1rem;
-  padding: 0.75rem 1rem;
-  border: 1px solid #2a2a3e;
-  border-radius: 0.75rem;
-  background: #161b2a;
-  color: #e2e8f0;
-  font-size: 0.9rem;
-}
-
 @media (max-width: 500px) {
   .api-connection-actions {
     flex-direction: column;
@@ -11645,11 +11631,6 @@
   .api-connection-actions button {
     width: 100%;
     min-height: 44px;
-  }
-
-  .sync-status-banner {
-    align-items: stretch;
-    flex-direction: column;
   }
 }
 
