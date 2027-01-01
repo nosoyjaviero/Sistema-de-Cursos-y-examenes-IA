@@ -1,4 +1,21 @@
 @echo off
+setlocal DisableDelayedExpansion
+if "%~1"=="--examinator-copia-interna" goto :iniciar_copia
+set "EXAMINATOR_RAIZ=%~dp0"
+for /f "delims=" %%F in ('powershell -NoProfile -Command "$p = [IO.Path]::GetTempFileName(); Move-Item -LiteralPath $p -Destination ($p + '.bat'); $p + '.bat'"') do set "EXAMINATOR_COPIA=%%F"
+if not defined EXAMINATOR_COPIA (
+    echo ERROR: No se pudo crear una copia temporal del iniciador.
+    exit /b 1
+)
+copy /y "%~f0" "%EXAMINATOR_COPIA%" >nul
+if errorlevel 1 (
+    echo ERROR: No se pudo copiar el iniciador.
+    del "%EXAMINATOR_COPIA%" 2>nul
+    exit /b 1
+)
+call "%EXAMINATOR_COPIA%" --examinator-copia-interna & del "%EXAMINATOR_COPIA%" & exit /b
+
+:iniciar_copia
 setlocal enabledelayedexpansion
 chcp 65001 > nul
 color 0A
@@ -10,7 +27,7 @@ echo ===========================================================================
 echo.
 
 REM Verificar que estamos en el directorio correcto
-cd /d "%~dp0"
+cd /d "%EXAMINATOR_RAIZ%"
 
 echo [1/7]  Verificando directorio...
 echo Ubicacion: %CD%
@@ -22,44 +39,8 @@ REM ============================================================================
 
 echo [2/7]  Verificando actualizaciones en GitHub...
 
-REM Verificar si git esta instalado
-where git >nul 2>&1
-if %errorlevel% neq 0 (
-    echo    ADVERTENCIA: Git no esta instalado. Saltando actualizacion.
-    goto :skip_update
-)
-
-REM Verificar conexion a GitHub
-ping -n 1 github.com >nul 2>&1
-if %errorlevel% neq 0 (
-    echo    ADVERTENCIA: Sin conexion a internet. Saltando actualizacion.
-    goto :skip_update
-)
-
-REM Obtener cambios remotos
-git fetch origin Flashcards >nul 2>&1
-if %errorlevel% neq 0 (
-    echo    ADVERTENCIA: Error al conectar con GitHub. Saltando actualizacion.
-    goto :skip_update
-)
-
-REM Verificar si hay cambios
-for /f %%i in ('git rev-list HEAD...origin/Flashcards --count 2^>nul') do set COMMITS_BEHIND=%%i
-
-if "%COMMITS_BEHIND%"=="" set COMMITS_BEHIND=0
-if "%COMMITS_BEHIND%"=="0" (
-    echo    [OK] Ya tienes la ultima version.
-) else (
-    echo     Hay %COMMITS_BEHIND% actualizaciones disponibles. Descargando...
-    git pull origin Flashcards
-    if !errorlevel! equ 0 (
-        echo    [OK] Actualizacion completada!
-    ) else (
-        echo    ADVERTENCIA: Error al actualizar. Puede haber conflictos locales.
-    )
-)
-
-:skip_update
+powershell -NoProfile -ExecutionPolicy Bypass -File "%EXAMINATOR_RAIZ%actualizar_iniciador.ps1"
+if errorlevel 1 echo    ADVERTENCIA: No se completo la comprobacion o actualizacion.
 echo.
 
 REM ============================================================================

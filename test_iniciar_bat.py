@@ -1,4 +1,5 @@
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,29 @@ from pathlib import Path
 
 @unittest.skipUnless(os.name == "nt", "El lanzador es específico de Windows.")
 class IniciarBatHttpsTests(unittest.TestCase):
+    def test_launcher_continues_if_original_is_replaced(self):
+        source = Path(__file__).resolve().with_name("iniciar.bat").read_text(encoding="utf-8")
+        bootstrap = source.split("\n:iniciar_copia\n", 1)[0]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            launcher = root / "iniciar.bat"
+            replacement = root / "replacement.bat"
+            replacement.write_text("@echo off\necho replacement\n", encoding="utf-8")
+            launcher.write_text(
+                bootstrap
+                + '\n:iniciar_copia\ncd /d "%EXAMINATOR_RAIZ%"\n'
+                + 'copy /y replacement.bat iniciar.bat >nul\n'
+                + 'echo LAUNCHER_CONTINUED\n',
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                [os.environ["COMSPEC"], "/d", "/c", str(launcher)],
+                cwd=root, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("LAUNCHER_CONTINUED", result.stdout)
+            self.assertEqual(launcher.read_text(encoding="utf-8"), replacement.read_text(encoding="utf-8"))
+
     def run_https_section(self, exit_code):
         source = Path(__file__).resolve().with_name("iniciar.bat").read_text(encoding="utf-8")
         section = source.split("REM PREPARAR HTTPS PARA LA DIRECCION ACTUAL DE LA RED", 1)[1]
@@ -45,6 +69,129 @@ class IniciarBatHttpsTests(unittest.TestCase):
 
     def test_configuration_failure_warns_about_sync(self):
         self.assertIn("La sincronizacion puede no funcionar", self.run_https_section(1))
+
+
+@unittest.skipUnless(
+    os.name == "nt" and shutil.which("git") and shutil.which("powershell"),
+    "La actualizacion requiere Windows, Git y PowerShell.",
+)
+class IniciarBatUpdateTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.remote = self.root / "remote.git"
+        self.seed = self.root / "seed"
+        self.local = self.root / "local"
+        self.git(self.root, "init", "--bare", str(self.remote))
+        self.git(self.root, "init", "-b", "Flashcards", str(self.seed))
+        self.git(self.seed, "config", "user.name", "Test")
+        self.git(self.seed, "config", "user.email", "test@example.invalid")
+        (self.seed / "tracked.txt").write_text("original\n", encoding="utf-8")
+        (self.seed / ".gitignore").write_text("ignored.txt\n", encoding="utf-8")
+        self.git(self.seed, "add", ".")
+        self.git(self.seed, "commit", "-m", "initial")
+        self.git(self.seed, "remote", "add", "origin", str(self.remote))
+        self.git(self.seed, "push", "-u", "origin", "Flashcards")
+        self.git(self.root, "clone", "-b", "Flashcards", str(self.remote), str(self.local))
+        self.git(self.local, "config", "user.name", "Test")
+        self.git(self.local, "config", "user.email", "test@example.invalid")
+        self.old_commit = self.git(self.local, "rev-parse", "HEAD")
+        (self.seed / "remote.txt").write_text("remote\n", encoding="utf-8")
+        self.git(self.seed, "add", "remote.txt")
+        self.git(self.seed, "commit", "-m", "update")
+        self.git(self.seed, "push")
+        self.new_commit = self.git(self.seed, "rev-parse", "HEAD")
+
+    def git(self, cwd, *args):
+        result = subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=30
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout.strip()
+
+    def update(self, answer):
+        script = Path(__file__).resolve().with_name("actualizar_iniciador.ps1")
+        return subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+            cwd=self.local, input=answer + "\n", capture_output=True, text=True, timeout=30,
+        )
+
+    def test_update_isolates_and_recovers_tracked_staged_and_untracked_changes(self):
+        (self.local / "tracked.txt").write_text("staged\n", encoding="utf-8")
+        self.git(self.local, "add", "tracked.txt")
+        (self.local / "tracked.txt").write_text("unstaged\n", encoding="utf-8")
+        (self.local / "new.txt").write_text("new\n", encoding="utf-8")
+        (self.local / "ignored.txt").write_text("ignored\n", encoding="utf-8")
+
+        result = self.update("A")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), self.new_commit)
+        self.assertEqual((self.local / "tracked.txt").read_text(), "original\n")
+        self.assertFalse((self.local / "new.txt").exists())
+        self.assertTrue((self.local / "ignored.txt").exists())
+        self.assertIn("Examinator antes de actualizar", self.git(self.local, "stash", "list"))
+        self.git(self.local, "stash", "apply", "--index", "stash@{0}")
+        self.assertEqual((self.local / "tracked.txt").read_text(), "unstaged\n")
+        self.assertEqual((self.local / "new.txt").read_text(), "new\n")
+        self.assertIn("tracked.txt", self.git(self.local, "diff", "--cached", "--name-only"))
+
+    def test_detached_commit_can_be_kept_then_updated(self):
+        self.git(self.local, "checkout", "--detach", self.old_commit)
+        (self.local / "new.txt").write_text("local\n", encoding="utf-8")
+        result = self.update("C")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), self.old_commit)
+        self.assertTrue((self.local / "new.txt").exists())
+        self.assertEqual(self.git(self.local, "stash", "list"), "")
+
+        result = self.update("A")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), self.new_commit)
+        self.assertEqual(self.git(self.local, "branch", "--show-current"), "")
+
+    def test_divergent_history_does_not_stash_or_update(self):
+        (self.local / "local-commit.txt").write_text("local\n", encoding="utf-8")
+        self.git(self.local, "add", "local-commit.txt")
+        self.git(self.local, "commit", "-m", "local")
+        local_commit = self.git(self.local, "rev-parse", "HEAD")
+        (self.local / "new.txt").write_text("uncommitted\n", encoding="utf-8")
+        result = self.update("A")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), local_commit)
+        self.assertTrue((self.local / "new.txt").exists())
+        self.assertEqual(self.git(self.local, "stash", "list"), "")
+
+    def test_other_branch_is_not_updated(self):
+        self.git(self.local, "checkout", "-b", "another-branch")
+        result = self.update("A")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), self.old_commit)
+
+    def test_fetch_failure_keeps_local_changes(self):
+        self.git(self.local, "remote", "set-url", "origin", str(self.root / "missing.git"))
+        (self.local / "new.txt").write_text("local\n", encoding="utf-8")
+        result = self.update("A")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), self.old_commit)
+        self.assertTrue((self.local / "new.txt").exists())
+        self.assertEqual(self.git(self.local, "stash", "list"), "")
+
+    def test_ignored_file_is_not_overwritten_and_stash_is_retained(self):
+        (self.seed / "ignored.txt").write_text("remote\n", encoding="utf-8")
+        self.git(self.seed, "add", "-f", "ignored.txt")
+        self.git(self.seed, "commit", "-m", "add ignored file")
+        self.git(self.seed, "push")
+        (self.local / "ignored.txt").write_text("local\n", encoding="utf-8")
+        (self.local / "new.txt").write_text("untracked\n", encoding="utf-8")
+
+        result = self.update("A")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), self.old_commit)
+        self.assertEqual((self.local / "ignored.txt").read_text(), "local\n")
+        self.assertIn("Examinator antes de actualizar", self.git(self.local, "stash", "list"))
+        self.git(self.local, "stash", "apply", "stash@{0}")
+        self.assertEqual((self.local / "new.txt").read_text(), "untracked\n")
 
 
 if __name__ == "__main__":

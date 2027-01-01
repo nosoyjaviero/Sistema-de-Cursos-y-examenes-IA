@@ -21,6 +21,39 @@ autoridad; revisa cualquier advertencia de HTTPS antes de conectar el teléfono.
 Si aún no confías en esa autoridad en el dispositivo, sigue la guía de conexión
 HTTPS de la aplicación.
 
+### Actualizaciones y commits anteriores
+
+Cuando `iniciar.bat` encuentre commits nuevos en `origin/Flashcards`, pregunta si
+quieres actualizar (`A`) o conservar el commit actual durante ese inicio (`C`).
+Para ejecutar un commit antiguo, selecciónalo previamente con Git y elige `C`
+al iniciar. Se vuelve a preguntar en el siguiente inicio; si eliges actualizar
+estando en un commit separado de una rama, seguirás en ese estado.
+
+Un commit anterior a esta función contiene el iniciador antiguo, que podría
+actualizarse sin preguntar. En ese caso, después de seleccionar el commit y
+antes de iniciar, recupera el iniciador nuevo desde una referencia que lo
+contenga, por ejemplo:
+
+```bat
+git restore --source=origin/Flashcards -- iniciar.bat actualizar_iniciador.ps1
+```
+
+Este comando reemplaza los cambios locales de esos dos archivos; guárdalos
+primero si los necesitas. El resto del código permanece en el commit seleccionado.
+Al actualizar, la ejecución actual termina de arrancar con la copia del iniciador
+que comenzó; el iniciador actualizado se utilizará en el siguiente arranque.
+Esta protección corresponde a `iniciar.bat`; `iniciar_simple.bat` mantiene su
+comportamiento anterior y puede actualizar sin preguntar.
+
+Antes de actualizar, los cambios locales rastreados y los archivos nuevos no
+ignorados se guardan en un **Git stash**, sin volver a aplicarlos automáticamente.
+Los archivos ignorados no se incluyen ni se eliminan. Consulta los respaldos con
+`git stash list` y, cuando corresponda, recupera uno con
+`git stash apply "stash@{0}"` (sustituye `0` por el número deseado; puede haber
+conflictos). El stash es local y no está cifrado.
+La actualización solo avanza el historial sin crear merges; si hay divergencias,
+conflictos o una rama distinta de `Flashcards`, se cancela sin actualizar.
+
 ---
 
 ## 2. Respaldo y restauración por usuario (modo normal)
