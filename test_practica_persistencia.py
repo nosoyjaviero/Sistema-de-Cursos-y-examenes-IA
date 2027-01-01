@@ -43,6 +43,52 @@ class PersistenciaPracticasTests(unittest.TestCase):
         self.assertEqual(resultado["practica"]["carpeta_ruta"], "CursoA")
         return resultado["archivo"]
 
+    @patch.object(api_server, "_account_store")
+    @patch.object(api_server, "_account_workspace")
+    def test_shared_image_survives_question_deletion_and_is_removed_with_practice(
+        self, workspace, store
+    ):
+        store.return_value.username_from_token.return_value = "test"
+        workspace.return_value.root.return_value = api_server.EXTRACCIONES_PATH
+        self.cliente.headers["Authorization"] = "Bearer test"
+        carpeta = api_server.EXTRACCIONES_PATH / "CursoA"
+        carpeta.mkdir()
+        imagen = carpeta / "general.png"
+        imagen.write_bytes(b"imagen")
+        referencia = {"url": "extracciones/CursoA/general.png"}
+        response = self.cliente.post(
+            "/datos/practicas/guardar_individual",
+            json={
+                "carpeta_ruta": "CursoA",
+                "practica": {
+                    "id": "practica-general",
+                    "preguntas": [
+                        {"pregunta": "Primera", "metadata": {"imagen_general": referencia}},
+                        {"pregunta": "Segunda", "metadata": {"imagen_general": referencia}},
+                    ],
+                },
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        archivo = response.json()["archivo"]
+        response = self.cliente.post(
+            "/datos/practicas/eliminar-pregunta",
+            json={"practica_id": "practica-general", "pregunta_index": 0,
+                  "archivo": archivo, "carpeta_ruta": "CursoA"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertTrue(imagen.is_file())
+        self.assertEqual(
+            response.json()["practica_actualizada"]["preguntas"][0]["metadata"]["imagen_general"],
+            referencia,
+        )
+        response = self.cliente.post(
+            "/datos/practicas/eliminar",
+            json={"archivo": archivo, "carpeta_ruta": "CursoA", "id": "practica-general"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertFalse(imagen.exists())
+
     def test_mobile_snapshot_includes_individual_and_container_records(self):
         carpeta = api_server.EXTRACCIONES_PATH / "CursoA"
         carpeta.mkdir()

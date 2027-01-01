@@ -8290,6 +8290,7 @@ async def eliminar_practica(request: Request):
                     metadata.get("imagenes"),
                     metadata.get("images"),
                     metadata.get("imagen_archivo"),
+                    metadata.get("imagen_general"),
                     metadata.get("imagen"),
                     metadata.get("imagen_url"),
                     metadata.get("image_file"),

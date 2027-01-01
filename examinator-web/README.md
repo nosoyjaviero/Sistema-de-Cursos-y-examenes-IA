@@ -45,13 +45,15 @@ La variante **moderno** de 64 bits ofrece además cuatro opciones nativas median
 
 La app recomienda **Potente** con unos 12 GB de RAM, **GPU** con 6–8 GB y **Ligero** por debajo. El catálogo está en `android/app/src/moderno/assets/modelos.json`.
 
-La opción NPU está disponible en Exynos 2500/2600, Snapdragon SM8650/8750/8850, Dimensity MT69xx y Google Tensor. Cada chip necesita un modelo compilado específicamente. La app solo puede descargar los publicados sin registro; en los demás se puede usar **Importar .litertlm** con un archivo descargado manualmente. Los modelos para Exynos son conversiones de terceros, no oficiales. Solo se ha verificado la NPU en Exynos 2600 (Galaxy S26); si falla en otro chip, la app pasa a la GPU. En Snapdragon 8 Gen 2 (SM8550, Galaxy Tab S9) no se ofrece modelo de NPU: el probado (LFM3 2B) carga pero falla al generar con LiteRT-LM 0.19.1, así que se usa la GPU. Los teléfonos sin NPU compatible (por ejemplo, Galaxy A54) también usan las opciones de GPU.
+La opción NPU está disponible en Exynos 2500/2600, Snapdragon SM8650/8750/8850, Dimensity MT69xx y Google Tensor. Cada chip necesita un modelo compilado específicamente; la aplicación descarga los disponibles sin pedir una importación manual. Si no hay descarga compatible, usa un modelo de GPU o la IA del sistema. Los modelos para Exynos son conversiones de terceros, no oficiales. Solo se ha verificado la NPU en Exynos 2600 (Galaxy S26); si falla en otro chip, la app pasa a la GPU. En Snapdragon 8 Gen 2 (SM8550, Galaxy Tab S9) no se ofrece modelo de NPU: el probado (LFM3 2B) carga pero falla al generar con LiteRT-LM 0.19.1, así que se usa la GPU. Los teléfonos sin NPU compatible (por ejemplo, Galaxy A54) también usan las opciones de GPU.
 
 En la primera apertura, la app descarga sola el modelo recomendado y el de NPU si la red no es de uso medido; con datos móviles pregunta antes. Los modelos ya instalados se pueden usar mientras se descarga otro.
 
 Las descargas siguen al salir de la app, con una notificación de progreso, y se ponen en cola si hay varias. Dentro de la app, el panel de descargas muestra una barra por modelo y se puede minimizar. Si Android termina el proceso, la descarga se reanuda al volver a pedirla. En **Modelos en el teléfono**, los modelos se agrupan (instalados, disponibles y no compatibles) y se pueden ordenar por recomendación, tamaño o nombre. En Exynos 2600 no hace falta importar un `.litertlm`: **Descargar** trae el modelo de NPU.
 
-Las descargas usan revisiones fijas, se reanudan si se corta la conexión, se verifican con SHA-256 y se guardan en el almacenamiento privado, fuera del respaldo automático. Los modelos importados solo se comprueban por formato. **Probar** indica qué procesador respondió y cuánto tardó. El contexto en GPU/CPU es de 4096 tokens (2048 con menos de 5 GB de RAM) y cada respuesta llega hasta 1536. La generación de exámenes y prácticas sigue dependiendo de la PC.
+Las descargas usan revisiones fijas, se reanudan si se corta la conexión, se verifican con SHA-256 y se guardan en el almacenamiento privado, fuera del respaldo automático. **Probar** indica qué procesador respondió y cuánto tardó. El contexto en GPU/CPU es de 4096 tokens (2048 con menos de 5 GB de RAM) y cada respuesta llega hasta 1536.
+
+En la fase de generación de prácticas de una sesión Android, selecciona un modelo descargado en **Configuración** para generar en el teléfono. Esta pantalla admite generación local de opción múltiple y verdadero/falso, con material de hasta 6000 caracteres; genera una pregunta a la vez. Los documentos deben tener texto legible guardado en el teléfono. Revisa las preguntas y claves: los modelos pueden equivocarse o devolver un formato inválido. Al elegir la IA de la PC, se necesita una PC autorizada y conectada. La generación de exámenes y los demás flujos de prácticas siguen dependiendo de la PC.
 
 ### Instalar desde la PC con los modelos incluidos
 
@@ -110,6 +112,8 @@ El editor de ejercicios incluye un editor de funciones que inserta PGFPlots en e
 Las gráficas TikZ compatibles incluidas en el enunciado también se muestran en las sesiones de repaso de errores y aciertos, incluso si la pregunta no está marcada como ejercicio LaTeX.
 
 En **Prácticas > Crear Práctica**, marca **Incluir una gráfica de funciones a partir de una imagen** y selecciona los tipos de pregunta. Copia las instrucciones, adjunta la imagen al chat que elijas y pega el JSON devuelto. La vista previa muestra los bloques PGFPlots de los enunciados antes de cargar la práctica. Al crearla desde la raíz, se guarda en **Sin carpeta**; si estás dentro de una carpeta, se guarda en ella. En el JSON deben duplicarse las barras invertidas de LaTeX; si hay barras mal escapadas, corrige el JSON antes de importarlo. Compara la gráfica aproximada con la imagen: la IA puede interpretar mal puntos o curvas. Este flujo también está limitado a una función explícita por gráfica, con puntos y asíntotas manuales; no admite regiones sombreadas ni todo TikZ.
+
+En **Crear Práctica**, puedes seleccionar una imagen general para todas las preguntas, además de las imágenes individuales por tipo. La imagen se guarda con la práctica y aparece en sus resultados y en los repasos de aciertos y errores. Si la IA necesita analizarla para crear las preguntas, adjúntala también al chat.
 
 ## Preparar el APK
 

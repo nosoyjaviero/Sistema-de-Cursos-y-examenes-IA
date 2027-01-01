@@ -144,24 +144,6 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
     };
   };
 
-  const importar = async () => {
-    setOcupado("npu");
-    setEstado("Selecciona un archivo .litertlm compilado para tu chip...");
-    try {
-      if (await ejecutarModelo("npu", "importar")) {
-        setNativo(await estadoIANativa());
-        setDisponibles((actual) => ({ ...actual, npu: true }));
-        setEstado("Modelo importado. Usa «Probar» para comprobar que funciona en la NPU.");
-      } else {
-        setEstado("Importación cancelada.");
-      }
-    } catch (error) {
-      setEstado(error.name === "AbortError" ? "Importación cancelada." : error.message);
-    } finally {
-      setOcupado("");
-    }
-  };
-
   const probar = async (clave) => {
     setOcupado(clave);
     setEstado("Probando el modelo. La primera carga puede tardar más de un minuto...");
@@ -300,19 +282,8 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
             </button>
           )}
         </div>
-        {clave === "npu" && nativo.npu?.supported && (
-          <details>
-            <summary>Opciones avanzadas</summary>
-            <p className="subtitle">
-              {nativo.npu.descargable
-                ? "No necesitas importar nada: «Descargar» trae el archivo de tu chip."
-                : "No hay descarga directa para tu chip: importa un archivo compilado para él."}
-            </p>
-            <button type="button" className="btn-secondary" disabled={Boolean(ocupado) || enCurso}
-              onClick={importar}>
-              Importar .litertlm
-            </button>
-          </details>
+        {clave === "npu" && nativo.npu?.supported && !nativo.npu.descargable && (
+          <p className="subtitle">No hay descarga directa para la NPU de este chip. Usa un modelo de GPU o la IA del sistema.</p>
         )}
       </div>
     );

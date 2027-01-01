@@ -20,6 +20,7 @@ export const obtenerImagenesPregunta = (pregunta) => {
       ? pregunta.metadata.imagenes
       : []),
     ...(Array.isArray(pregunta?.imagenes) ? pregunta.imagenes : []),
+    pregunta?.metadata?.imagen_general,
     pregunta?.metadata?.imagen,
     pregunta?.metadata?.imagen_url,
     pregunta?.metadata?.imagen_archivo,
@@ -38,6 +39,15 @@ export const obtenerImagenesPregunta = (pregunta) => {
   }
   return imagenes;
 };
+
+export const anexarImagenGeneralPreguntas = (preguntas, imagen) =>
+  preguntas.map((pregunta) => ({
+    ...pregunta,
+    metadata: {
+      ...(pregunta.metadata || {}),
+      imagen_general: imagen,
+    },
+  }));
 
 export const anexarImagenesPregunta = (pregunta, nuevasImagenes = []) => {
   const existentes = obtenerImagenesPregunta(pregunta);

@@ -2646,13 +2646,29 @@
 }
 
 /* Explorador de Archivos del Chat */
+.explorador-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 10010;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2rem;
+  background: rgba(3, 7, 18, 0.82);
+  backdrop-filter: blur(8px);
+  animation: fadeIn 0.2s ease-out;
+}
+
 .explorador-archivos-chat {
   background: linear-gradient(135deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.02) 100%);
   backdrop-filter: blur(20px);
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 16px;
-  margin-bottom: 1.5rem;
-  overflow: hidden;
+  width: min(1100px, 100%);
+  height: min(88vh, 820px);
+  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.3);
   animation: slideDown 0.3s ease-out;
 }

@@ -94,7 +94,7 @@ import { normalizarExamenes } from "./utils/normalizarExamenes";
 import { prepararPreguntasPractica } from "./utils/prepararPractica";
 import { conexionIAPC } from "./utils/conexionIAPC";
 import { detenerModelo, ejecutarModelo, modeloDescargado } from "./utils/modelosLocales";
-import { crearSolicitudPractica } from "./utils/generacionPractica";
+import { contenidoDocumentoPractica, crearSolicitudPractica, generarPracticaLocal } from "./utils/generacionPractica";
 import { recortarHistorial } from "./utils/iaSistema";
 import PrimeraInstalacion from "./components/PrimeraInstalacion";
 import BarraSincronizacion, { SelectorServidor } from "./components/BarraSincronizacion";
@@ -138,6 +138,7 @@ import {
   contarFallosPorHuecoCloze,
 } from "./utils/evaluacionCloze";
 import {
+  anexarImagenGeneralPreguntas,
   anexarImagenesPregunta,
   eliminarImagenesPracticaNoReferenciadas,
   moverImagenesPracticaOffline,
@@ -8206,15 +8207,20 @@ function App() {
             }
             contenidoTotal += `\n\n=== ${nota.titulo || "Nota"} ===\n${contenidoLimpio}\n`;
           } else {
-            // Es un archivo - cargar desde API
-            const respDoc = await fetch(
-              `${API_URL}/api/documentos/contenido?ruta=${encodeURIComponent(ruta)}`,
-            );
-            const dataDoc = await respDoc.json();
-            if (!respDoc.ok) {
-              throw new Error(
-                dataDoc.detail || `No se pudo leer ${ruta}.`,
+            let dataDoc;
+            if (USAR_DATOS_OFFLINE) {
+              const archivos = await leerDatoOffline("archivos:locales", []);
+              dataDoc = { contenido: contenidoDocumentoPractica(archivos, ruta) };
+            } else {
+              const respDoc = await fetch(
+                `${API_URL}/api/documentos/contenido?ruta=${encodeURIComponent(ruta)}`,
               );
+              dataDoc = await respDoc.json();
+              if (!respDoc.ok) {
+                throw new Error(
+                  dataDoc.detail || `No se pudo leer ${ruta}.`,
+                );
+              }
             }
             if (typeof dataDoc.contenido !== "string" || !dataDoc.contenido.trim()) {
               throw new Error(`El archivo ${ruta} no contiene texto legible.`);
@@ -12079,7 +12085,9 @@ Califica ahora:`;
                   borderRadius: "10px",
                 }}
               />
-              {permitirEliminar && (
+              {permitirEliminar &&
+                obtenerFuenteImagenPregunta(imagen) !==
+                  obtenerFuenteImagenPregunta(pregunta.metadata?.imagen_general) && (
                 <button
                   type="button"
                   onClick={() =>
@@ -12157,17 +12165,26 @@ Califica ahora:`;
     }
   };
 
-  const guardarImagenesInmediatas = async (
-    archivos,
-    preguntaIndex,
-    pregunta,
-  ) => {
-    const carpeta =
-      examenActivo?.carpeta_ruta ||
-      examenActivo?.carpeta ||
-      carpetaExamen?.ruta ||
-      carpetaPractica ||
-      "Sin carpeta";
+  const limpiarImagenesRecienGuardadas = async (imagenes) => {
+    if (USAR_DATOS_OFFLINE) return;
+    for (const imagen of imagenes) {
+      if (!imagen.url.includes("extracciones/")) continue;
+      try {
+        const response = await fetch(`${API_URL}/api/eliminar-imagen-practica`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ruta: imagen.url }),
+        });
+        if (!response.ok) {
+          console.error(`No se pudo limpiar la imagen parcialmente guardada (${response.status}).`);
+        }
+      } catch (error) {
+        console.error("No se pudo limpiar la imagen parcialmente guardada:", error);
+      }
+    }
+  };
+
+  const guardarArchivosImagenPractica = async (archivos, carpeta, idArchivo) => {
     const guardadas = [];
     try {
       for (const archivo of archivos) {
@@ -12193,10 +12210,10 @@ Califica ahora:`;
         ].includes(extension)
           ? extension
           : "png";
-        const idArchivo = String(examenActivo?.id || "practica")
+        const idSeguro = String(idArchivo || "practica")
           .replace(/[^a-zA-Z0-9_-]/g, "_")
           .slice(0, 40);
-        const nombreArchivo = `imagen_practica_${idArchivo}_${preguntaIndex}_${Date.now()}_${guardadas.length}.${extensionSegura}`;
+        const nombreArchivo = `imagen_practica_${idSeguro}_${Date.now()}_${guardadas.length}.${extensionSegura}`;
         const response = await fetch(
           `${API_URL}/api/guardar-imagen-practica`,
           {
@@ -12220,15 +12237,36 @@ Califica ahora:`;
         }
         guardadas.push({ url: datos.ruta });
       }
+      return guardadas;
+    } catch (error) {
+      await limpiarImagenesRecienGuardadas(guardadas);
+      throw error;
+    }
+  };
 
+  const guardarImagenesInmediatas = async (
+    archivos,
+    preguntaIndex,
+    pregunta,
+  ) => {
+    const carpeta =
+      examenActivo?.carpeta_ruta ||
+      examenActivo?.carpeta ||
+      carpetaExamen?.ruta ||
+      carpetaPractica ||
+      "Sin carpeta";
+    const guardadas = await guardarArchivosImagenPractica(
+      archivos,
+      carpeta,
+      `${examenActivo?.id || "practica"}_${preguntaIndex}`,
+    );
+    try {
       const preguntasActualizadas = [...preguntasExamen];
       const preguntaBase = preguntasActualizadas[preguntaIndex] || pregunta;
       preguntasActualizadas[preguntaIndex] = anexarImagenesPregunta(
         preguntaBase,
         guardadas,
       );
-      setPreguntasExamen(preguntasActualizadas);
-
       if (examenActivo?.preguntas) {
         const practicaActualizada = {
           ...examenActivo,
@@ -12237,26 +12275,10 @@ Califica ahora:`;
         await guardarPracticaEnCarpeta(practicaActualizada, {});
         setExamenActivo(practicaActualizada);
       }
+      setPreguntasExamen(preguntasActualizadas);
       return guardadas;
     } catch (error) {
-      if (!USAR_DATOS_OFFLINE) {
-        for (const imagen of guardadas) {
-          if (!imagen.url.includes("extracciones/")) continue;
-          const response = await fetch(
-            `${API_URL}/api/eliminar-imagen-practica`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ ruta: imagen.url }),
-            },
-          );
-          if (!response.ok) {
-            console.error(
-              `No se pudo limpiar la imagen parcialmente guardada (${response.status}).`,
-            );
-          }
-        }
-      }
+      await limpiarImagenesRecienGuardadas(guardadas);
       throw error;
     }
   };
@@ -13973,7 +13995,16 @@ Califica ahora:`;
 
   const responderPreguntaPractica = (respuesta) => {
     const preguntaActual = practicaGenerada.preguntas[preguntaActualPractica];
-    const esCorrecta = respuesta === preguntaActual.respuesta_correcta;
+    const evaluacion = preguntaActual.tipo === "mcq"
+      ? calificarRespuestaMCQ(preguntaActual, respuesta)
+      : preguntaActual.tipo === "true_false"
+        ? evaluarVerdaderoFalso(preguntaActual, respuesta)
+        : null;
+    if (!evaluacion) {
+      setMensaje({ tipo: "error", texto: "La pregunta no tiene una respuesta válida para calificar." });
+      return;
+    }
+    const esCorrecta = evaluacion.correcta;
 
     setRespuestasPractica([
       ...respuestasPractica,
@@ -17014,6 +17045,7 @@ Califica ahora:`;
   const handleArchivoContexto = async (e) => {
     const archivo = e.target.files[0];
     if (!archivo) return;
+    e.target.value = "";
 
     const extension = archivo.name.split(".").pop().toLowerCase();
 
@@ -17021,9 +17053,23 @@ Califica ahora:`;
       // Leer archivo TXT directamente
       const reader = new FileReader();
       reader.onload = (event) => {
-        setContenidoContexto(event.target.result);
+        const contenido = event.target.result;
+        setContenidoContexto(contenido);
         setNombreArchivoContexto(archivo.name);
         setArchivoContexto(archivo);
+        setArchivosContextoChat((prev) => {
+          const ruta = `dispositivo:${archivo.name}`;
+          if (prev.some((item) => item.ruta_completa === ruta)) return prev;
+          return [...prev, {
+            nombre: archivo.name,
+            ruta_completa: ruta,
+            tipo: "Archivo local",
+            extension: ".txt",
+            tamaño: archivo.size,
+            contenido,
+            vista_previa: contenido.substring(0, 200) + (contenido.length > 200 ? "..." : ""),
+          }];
+        });
         setMensaje({
           tipo: "success",
           texto: `✅ Archivo ${archivo.name} cargado (${(archivo.size / 1024).toFixed(1)} KB)`,
@@ -17046,6 +17092,19 @@ Califica ahora:`;
           setContenidoContexto(data.texto);
           setNombreArchivoContexto(archivo.name);
           setArchivoContexto(archivo);
+          setArchivosContextoChat((prev) => {
+            const ruta = `dispositivo:${archivo.name}`;
+            if (prev.some((item) => item.ruta_completa === ruta)) return prev;
+            return [...prev, {
+              nombre: archivo.name,
+              ruta_completa: ruta,
+              tipo: "Archivo local",
+              extension: ".pdf",
+              tamaño: archivo.size,
+              contenido: data.texto,
+              vista_previa: data.texto.substring(0, 200) + (data.texto.length > 200 ? "..." : ""),
+            }];
+          });
           setMensaje({
             tipo: "success",
             texto: `✅ PDF ${archivo.name} procesado (${data.caracteres} caracteres)`,
@@ -20893,6 +20952,9 @@ JSON:`;
   const [modalPracticaLatexAbierto, setModalPracticaLatexAbierto] =
     useState(false);
   const [preguntasPropiasJSON, setPreguntasPropiasJSON] = useState("");
+  const [imagenGeneralPropia, setImagenGeneralPropia] = useState(null);
+  const [cargandoPreguntasPropias, setCargandoPreguntasPropias] = useState(false);
+  const cargaPreguntasPropiasEnCurso = useRef(false);
   const [graficasDesdeImagen, setGraficasDesdeImagen] = useState(false);
   const [preguntasPropiasConfig, setPreguntasPropiasConfig] = useState({
     mcq: 0,
@@ -21293,6 +21355,7 @@ JSON:`;
       idioma_lang: "ingles",
     });
     setPreguntasPropiasJSON("");
+    setImagenGeneralPropia(null);
     setGraficasDesdeImagen(false);
     setMostrarInstruccionesChatGPT(false);
     setCarpetaPractica(carpeta || "");
@@ -24216,6 +24279,9 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
   };
 
   const cargarPreguntasPropias = async () => {
+    if (cargaPreguntasPropiasEnCurso.current) return;
+    cargaPreguntasPropiasEnCurso.current = true;
+    setCargandoPreguntasPropias(true);
     try {
       // Limpiar el JSON (quitar posibles bloques de código)
       let jsonLimpio = preguntasPropiasJSON.trim();
@@ -25100,6 +25166,18 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
       );
       console.log("✅ Imágenes procesadas");
 
+      if (imagenGeneralPropia) {
+        const [imagenGeneral] = await guardarArchivosImagenPractica(
+          [imagenGeneralPropia],
+          carpetaNombre,
+          `${practicaId}_general`,
+        );
+        nuevaPractica.preguntas = anexarImagenGeneralPreguntas(
+          nuevaPractica.preguntas,
+          imagenGeneral,
+        );
+      }
+
       try {
         nuevaPractica = await guardarPracticaIndividualNueva(nuevaPractica, carpetaNombre);
         const practicas = await getDatos("practicas");
@@ -25121,11 +25199,12 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
       // Cerrar modales de configuración
       setModalPreguntasPropiasAbierto(false);
       setPreguntasPropiasJSON("");
+      setImagenGeneralPropia(null);
       setGraficasDesdeImagen(false);
       setMostrarInstruccionesChatGPT(false);
 
       // � Aleatorizar párrafos en reading_matching antes de abrir
-      const preguntasAleatorias = preguntasNormalizadas.map((p) =>
+      const preguntasAleatorias = nuevaPractica.preguntas.map((p) =>
         aleatorizarParrafosMatching(p),
       );
       setPreguntasExamen(preguntasAleatorias);
@@ -25143,6 +25222,9 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
         tipo: "error",
         texto: `❌ Error: ${error.message}`,
       });
+    } finally {
+      cargaPreguntasPropiasEnCurso.current = false;
+      setCargandoPreguntasPropias(false);
     }
   };
 
@@ -65041,7 +65123,9 @@ Devuelve SOLO este JSON:
                               fontWeight: !modoChatGPTActivo ? "600" : "400",
                             }}
                           >
-                            🤖 Generar con Ollama
+                            {ES_APP_ANDROID && modeloChatLocal !== "pc"
+                              ? "🤖 Generar con IA del teléfono"
+                              : "🤖 Generar con Ollama (PC)"}
                           </button>
                           <button
                             onClick={() => {
@@ -65070,6 +65154,9 @@ Devuelve SOLO este JSON:
                         {/* MODO OLLAMA - Generación automática */}
                         {!modoChatGPTActivo && (
                           <>
+                            {ES_APP_ANDROID && modeloChatLocal !== "pc" && (
+                              <p>La IA del teléfono genera opción múltiple y verdadero/falso en esta pantalla. Revisa las preguntas y respuestas generadas.</p>
+                            )}
                             <div className="config-practica-grid">
                               {/* Tipo de preguntas */}
                               <div className="config-seccion">
@@ -65315,22 +65402,48 @@ Devuelve SOLO este JSON:
                                     setCarpetaPractica(
                                       rutaActual || "seleccion_manual",
                                     );
-                                    const response = await fetch(
-                                      `${API_URL}/api/generar_con_prompt_chatgpt`,
-                                      {
-                                        method: "POST",
-                                        headers: {
-                                          "Content-Type": "application/json",
-                                        },
-                                        body: JSON.stringify(solicitud),
-                                      },
-                                    );
-                                    const data = await response.json();
-                                    if (!response.ok) {
-                                      throw new Error(
-                                        data.detail ||
-                                          `Error HTTP ${response.status}`,
-                                      );
+                                    let data;
+                                    if (ES_APP_ANDROID && modeloChatLocal !== "pc") {
+                                      if (!await modeloDescargado(modeloChatLocal)) {
+                                        throw new Error("El modelo elegido no está disponible. Descárgalo y selecciónalo en Configuración.");
+                                      }
+                                      const preguntas = await generarPracticaLocal({
+                                        tipo: tipoPractica,
+                                        dificultad: dificultadPractica,
+                                        numeroPreguntas: numPreguntasPractica,
+                                        material: contenido,
+                                      }, (mensajes) => ejecutarModelo(modeloChatLocal, "generar", { mensajes }),
+                                      (actual, total) => setMensaje({
+                                        tipo: "info",
+                                        texto: `⏳ Generando pregunta ${actual} de ${total} en el teléfono...`,
+                                      }));
+                                      data = { preguntas };
+                                    } else {
+                                      const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+                                      let response;
+                                      try {
+                                        response = await fetch(
+                                          `${conexion.url}/api/generar_con_prompt_chatgpt`,
+                                          {
+                                            method: "POST",
+                                            headers: {
+                                              "Content-Type": "application/json",
+                                              ...conexion.headers,
+                                            },
+                                            body: JSON.stringify(solicitud),
+                                          },
+                                        );
+                                      } catch (error) {
+                                        if (!(error instanceof TypeError)) throw error;
+                                        throw new Error("No se pudo conectar con la PC. Comprueba la conexión y la PC autorizada, o selecciona un modelo del teléfono en Configuración.", { cause: error });
+                                      }
+                                      data = await response.json();
+                                      if (!response.ok) {
+                                        throw new Error(
+                                          data.detail ||
+                                            `Error HTTP ${response.status}`,
+                                        );
+                                      }
                                     }
                                     const preguntasGeneradas =
                                       prepararPreguntasPractica(
@@ -69941,10 +70054,10 @@ Devuelve SOLO este JSON:
                                       key={idx}
                                       className={`opcion-btn ${
                                         mostrandoFeedback
-                                          ? opcion ===
-                                            practicaGenerada.preguntas[
-                                              preguntaActualPractica
-                                            ].respuesta_correcta
+                                          ? calificarRespuestaMCQ(
+                                              practicaGenerada.preguntas[preguntaActualPractica],
+                                              opcion,
+                                            )?.correcta
                                             ? "correcta"
                                             : respuestasPractica[
                                                   preguntaActualPractica
@@ -69972,10 +70085,10 @@ Devuelve SOLO este JSON:
                                   <button
                                     className={`opcion-btn vf ${
                                       mostrandoFeedback
-                                        ? "Verdadero" ===
-                                          practicaGenerada.preguntas[
-                                            preguntaActualPractica
-                                          ].respuesta_correcta
+                                        ? evaluarVerdaderoFalso(
+                                            practicaGenerada.preguntas[preguntaActualPractica],
+                                            "Verdadero",
+                                          )?.correcta
                                           ? "correcta"
                                           : respuestasPractica[
                                                 preguntaActualPractica
@@ -69995,10 +70108,10 @@ Devuelve SOLO este JSON:
                                   <button
                                     className={`opcion-btn vf ${
                                       mostrandoFeedback
-                                        ? "Falso" ===
-                                          practicaGenerada.preguntas[
-                                            preguntaActualPractica
-                                          ].respuesta_correcta
+                                        ? evaluarVerdaderoFalso(
+                                            practicaGenerada.preguntas[preguntaActualPractica],
+                                            "Falso",
+                                          )?.correcta
                                           ? "correcta"
                                           : respuestasPractica[
                                                 preguntaActualPractica
@@ -76851,15 +76964,40 @@ Devuelve SOLO este JSON:
 
             {/* Panel del Explorador de Archivos */}
             {mostrarExploradorChat && (
-              <div className="explorador-archivos-chat">
+              <div
+                className="explorador-modal-overlay"
+                onClick={() => setMostrarExploradorChat(false)}
+                role="dialog"
+                aria-modal="true"
+                aria-label="Adjuntar archivos al contexto"
+              >
+              <div
+                className="explorador-archivos-chat"
+                onClick={(event) => event.stopPropagation()}
+              >
                 <div className="explorador-header">
                   <h3>📎 Adjuntar Archivos al Contexto</h3>
-                  <button
-                    className="btn-close-explorador"
-                    onClick={() => setMostrarExploradorChat(false)}
-                  >
-                    ✕
-                  </button>
+                  <div className="explorador-header-actions">
+                    <label
+                      className="btn-cargar-dispositivo"
+                      title="Cargar PDF o TXT desde este dispositivo"
+                    >
+                      📤 Desde dispositivo
+                      <input
+                        type="file"
+                        accept=".pdf,.txt"
+                        onChange={handleArchivoContexto}
+                        style={{ display: "none" }}
+                      />
+                    </label>
+                    <button
+                      className="btn-close-explorador"
+                      aria-label="Cerrar explorador de archivos"
+                      onClick={() => setMostrarExploradorChat(false)}
+                    >
+                      ✕
+                    </button>
+                  </div>
                 </div>
 
                 {/* Tabs para cambiar entre tipos de archivos */}
@@ -77084,6 +77222,7 @@ Devuelve SOLO este JSON:
                     </div>
                   )}
                 </div>
+              </div>
               </div>
             )}
 
@@ -100957,7 +101096,10 @@ Devuelve SOLO este JSON:
         {modalPreguntasPropiasAbierto && (
           <div
             className="modal-overlay"
-            onClick={() => setModalPreguntasPropiasAbierto(false)}
+            onClick={() => {
+              setModalPreguntasPropiasAbierto(false);
+              setImagenGeneralPropia(null);
+            }}
           >
             <div
               className="modal-content modal-config-practica"
@@ -100967,7 +101109,10 @@ Devuelve SOLO este JSON:
               <div className="modal-header">
                 <h2>🎯 Haz tus propias preguntas</h2>
                 <button
-                  onClick={() => setModalPreguntasPropiasAbierto(false)}
+                  onClick={() => {
+                    setModalPreguntasPropiasAbierto(false);
+                    setImagenGeneralPropia(null);
+                  }}
                   className="btn-close"
                 >
                   ✕
@@ -106277,6 +106422,27 @@ Devuelve SOLO este JSON:
                             Activa cada opción solo para los tipos donde la
                             necesites.
                           </p>
+                          <label style={{ display: "block", color: "#cbd5e1", marginBottom: "1rem" }}>
+                            Imagen general para todas las preguntas
+                            <input
+                              type="file"
+                              accept="image/*"
+                              style={{ display: "block", marginTop: "0.5rem", maxWidth: "100%" }}
+                              onChange={(event) => {
+                                const archivo = event.target.files?.[0];
+                                if (archivo) setImagenGeneralPropia(archivo);
+                                event.target.value = "";
+                              }}
+                            />
+                          </label>
+                          {imagenGeneralPropia && (
+                            <div style={{ color: "#94a3b8", fontSize: "0.85rem", marginBottom: "1rem" }}>
+                              <span>{imagenGeneralPropia.name} — aparecerá también en los repasos. </span>
+                              <button type="button" onClick={() => setImagenGeneralPropia(null)}>
+                                Quitar selección
+                              </button>
+                            </div>
+                          )}
                           <div style={{ display: "grid", gap: "0.75rem" }}>
                             {obtenerTiposPracticaImagenConfigurables(
                               preguntasPropiasConfig,
@@ -106595,7 +106761,7 @@ Devuelve SOLO este JSON:
 
                     <button
                       onClick={cargarPreguntasPropias}
-                      disabled={!preguntasPropiasJSON.trim()}
+                      disabled={!preguntasPropiasJSON.trim() || cargandoPreguntasPropias}
                       className="btn-primary"
                       style={{
                         width: "100%",
@@ -106603,7 +106769,9 @@ Devuelve SOLO este JSON:
                         fontSize: "1.1rem",
                       }}
                     >
-                      🚀 Cargar Preguntas y Comenzar
+                      {cargandoPreguntasPropias
+                        ? "Guardando práctica..."
+                        : "🚀 Cargar Preguntas y Comenzar"}
                     </button>
                   </>
                 )}

@@ -1,12 +1,53 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  anexarImagenGeneralPreguntas,
   anexarImagenesPregunta,
   eliminarImagenesPracticaNoReferenciadas,
   moverImagenesPracticaOffline,
   obtenerImagenesPregunta,
   quitarReferenciaImagenPractica,
 } from "./imagenesPractica.js";
+
+test("shares a general image across all questions and preserves individual images in reviews", () => {
+  const general = { url: "extracciones/curso/general.png" };
+  const preguntas = anexarImagenGeneralPreguntas(
+    [
+      { tipo: "mcq", metadata: { imagen: { url: "extracciones/curso/individual.png" } } },
+      { tipo: "cloze" },
+    ],
+    general,
+  );
+  const resultadoGuardado = JSON.parse(JSON.stringify({ preguntas }));
+
+  for (const [indice, original] of resultadoGuardado.preguntas.entries()) {
+    for (const tipoRepaso of ["aciertos", "errores"]) {
+      const resultado = { tipo: original.tipo, tipoRepaso, metadata: {} };
+      const repaso = anexarImagenesPregunta(
+        { metadata: { ...original.metadata, ...resultado.metadata } },
+        [...obtenerImagenesPregunta(resultado), ...obtenerImagenesPregunta(original)],
+      );
+      const fuentes = obtenerImagenesPregunta(repaso).map((imagen) => imagen.url);
+      assert.equal(fuentes.filter((url) => url === general.url).length, 1);
+      assert.equal(fuentes.includes("extracciones/curso/individual.png"), indice === 0);
+    }
+  }
+});
+
+test("removes shared image references without removing individual images", () => {
+  const general = { url: "extracciones/curso/general.png" };
+  const practica = {
+    preguntas: anexarImagenGeneralPreguntas(
+      [{ metadata: { imagen: { url: "extracciones/curso/individual.png" } } }, {}],
+      general,
+    ),
+  };
+  const actualizada = quitarReferenciaImagenPractica(practica, general.url);
+  assert.deepEqual(obtenerImagenesPregunta(actualizada.preguntas[0]), [
+    { url: "extracciones/curso/individual.png" },
+  ]);
+  assert.deepEqual(obtenerImagenesPregunta(actualizada.preguntas[1]), []);
+});
 
 test("removes an image from the question and saved review snapshots", () => {
   const ruta = "extracciones/curso/Preguntas/imagen.png";
