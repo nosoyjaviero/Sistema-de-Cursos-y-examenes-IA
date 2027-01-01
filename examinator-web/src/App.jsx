@@ -45,12 +45,19 @@ import CalificacionCloze from "./components/CalificacionCloze";
 import ClozeRespuestaResultado from "./components/ClozeRespuestaResultado";
 import CalificacionVerdaderoFalso from "./components/CalificacionVerdaderoFalso";
 import HistorialFallosRepaso from "./components/HistorialFallosRepaso";
+import OrdenSesionRepaso from "./components/OrdenSesionRepaso";
+import {
+  claveItemSesionRepaso,
+  ordenarSesionRepaso,
+  ordenarSiguientesSesionRepaso,
+} from "./utils/ordenSesionRepaso";
 import BusquedaPestana from "./components/BusquedaPestana";
 import ModelosLocales from "./components/ModelosLocales";
 import CertificadoSincronizacion from "./components/CertificadoSincronizacion";
 import PreguntaLatexStudio from "./components/PreguntaLatexStudio";
 import VistaGraficasPractica from "./components/VistaGraficasPractica";
 import { detectarLatexCorrompido, instruccionesGraficaImagen } from "./utils/graficasPractica";
+import EnunciadoRepaso from "./components/EnunciadoRepaso";
 import CorreccionLatexRepaso from "./components/CorreccionLatexRepaso";
 import ChemEditor from "./components/ChemEditor";
 import ChemToolbar from "./components/ChemToolbar";
@@ -121,7 +128,7 @@ import {
 import {
   diagnosticarClaveCloze,
   evaluarCloze,
-  evaluarUltimaRespuestaCloze,
+  contarFallosPorHuecoCloze,
 } from "./utils/evaluacionCloze";
 import {
   anexarImagenesPregunta,
@@ -177,6 +184,11 @@ import {
   guardarDatoOffline,
   leerDatoOffline,
 } from "./utils/offlineStore";
+import {
+  contenidoArchivoChatOffline,
+  explorarArchivosChatOffline,
+  leerArchivosChatOffline,
+} from "./utils/archivosChatOffline";
 import {
   crearResumenNotificacionRepaso,
   notaPendienteParaRepaso,
@@ -381,9 +393,15 @@ async function getDatos(tipo) {
 
     const cacheBust =
       tipo === "practicas" ? `?actualizado=${Date.now()}` : "";
+    const accountToken = localStorage.getItem("examinator_cuenta_token") || "";
+    const authHeaders = accountToken
+      ? { Authorization: `Bearer ${accountToken}` }
+      : {};
     const response = await fetchConTimeoutAndroid(
       `${API_URL_GLOBAL}/datos/${tipo}${cacheBust}`,
-      tipo === "practicas" ? { cache: "no-store" } : undefined,
+      tipo === "practicas"
+        ? { cache: "no-store", headers: authHeaders }
+        : { headers: authHeaders },
     );
     if (!response.ok) {
       console.error(`Error al obtener ${tipo}: ${response.status}`);
@@ -441,9 +459,13 @@ async function setDatos(tipo, data) {
       return true;
     }
 
+    const accountToken = localStorage.getItem("examinator_cuenta_token") || "";
+    const authHeaders = accountToken
+      ? { "Content-Type": "application/json", Authorization: `Bearer ${accountToken}` }
+      : { "Content-Type": "application/json" };
     const response = await fetch(`${API_URL_GLOBAL}/datos/${tipo}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders,
       body: JSON.stringify(data),
     });
     if (!response.ok) {
@@ -1415,6 +1437,9 @@ function App() {
   ] = useState("");
   const [ordenFlashcardsRepasoSesion, setOrdenFlashcardsRepasoSesion] =
     useState("desc");
+  const [ordenesDuranteSesion, setOrdenesDuranteSesion] = useState({});
+  const ordenOriginalDuranteSesion = useRef({});
+  const guardarOrdenPendienteRef = useRef(false);
 
   const [sesionActiva, setSesionActiva] = useState(false);
   const [sesionPersistente, setSesionPersistente] = useState(null); // datos de sesión guardada
@@ -1810,7 +1835,6 @@ function App() {
   const [modalNuevaFlashcard, setModalNuevaFlashcard] = useState(false);
   const [flashcardEditando, setFlashcardEditando] = useState(null);
   const [flashcardVistaCompleta, setFlashcardVistaCompleta] = useState(null);
-  const [imagenZoom, setImagenZoom] = useState(null); // 🔍 Imagen para zoom
   const [modalAsistenteLatex, setModalAsistenteLatex] = useState(false); // 🧠 Modal asistente LaTeX
   const [promptLatex, setPromptLatex] = useState(""); // 📝 Prompt en lenguaje natural
   const [latexGenerado, setLatexGenerado] = useState(""); // ✨ LaTeX generado
@@ -2265,8 +2289,9 @@ function App() {
   const [archivosContextoChat, setArchivosContextoChat] = useState([]);
   const [rutaExploradorChat, setRutaExploradorChat] = useState("");
   const [carpetasExploradorChat, setCarpetasExploradorChat] = useState([]);
-  const [tipoExploradorChat, setTipoExploradorChat] = useState("notas"); // 'notas', 'examenes', 'practicas', 'cursos'
+  const [tipoExploradorChat, setTipoExploradorChat] = useState("recientes");
   const [cargandoArchivos, setCargandoArchivos] = useState(false);
+  const cargaArchivosChatRef = useRef(0);
 
   // Estados para guardar chat/consulta como TXT
   const [modalGuardarTxt, setModalGuardarTxt] = useState(false);
@@ -2727,7 +2752,8 @@ function App() {
   // Verificar estado de Ollama cuando se abre el chat
   useEffect(() => {
     if (selectedMenu === "chat") {
-      verificarEstadoOllama();
+      if (!ES_APP_ANDROID) verificarEstadoOllama();
+      setTipoExploradorChat("recientes");
       cargarArchivosRecientes();
     }
   }, [selectedMenu]);
@@ -5994,6 +6020,8 @@ function App() {
     carpetaSesionSeleccionada = "",
   ) => {
     try {
+      ordenOriginalDuranteSesion.current = {};
+      setOrdenesDuranteSesion({});
       let notasDisponibles = 0;
       let flashcardsDisponibles = 0;
       let notasPendientes = 0;
@@ -6084,6 +6112,9 @@ function App() {
         orden: orden,
       });
 
+      ordenOriginalDuranteSesion.current.errores = errores.map((item) =>
+        claveItemSesionRepaso(item, "errores"),
+      );
       setErroresActuales(errores);
       setIndiceErrorActual(0);
 
@@ -6128,6 +6159,9 @@ function App() {
         orden: ordenAciertos
       });
 
+      ordenOriginalDuranteSesion.current.repaso = aciertos.map((item) =>
+        claveItemSesionRepaso(item, "repaso"),
+      );
       setAciertosRepaso(aciertos);
       setIndiceAciertoActual(0);
 
@@ -6162,6 +6196,9 @@ function App() {
             enCarpeta: notasFiltradas.length,
           });
 
+          ordenOriginalDuranteSesion.current.notas = notasFiltradas.map((item) =>
+            claveItemSesionRepaso(item, "notas"),
+          );
           setNotasRepasoSesion(notasFiltradas);
           setIndiceNotaRepasoActual(0);
         } catch (error) {
@@ -6268,6 +6305,9 @@ function App() {
           // 🔥 SOLO mostrar flashcards que realmente necesitan repaso
           // NO hacer fallback a todas las flashcards
           flashcardsPendientes = flashcardsFiltradas.length;
+          ordenOriginalDuranteSesion.current.flashcards = flashcardsFiltradas.map((item) =>
+            claveItemSesionRepaso(item, "flashcards"),
+          );
           setFlashcardsSesion(flashcardsFiltradas);
           setIndiceFlashcardActual(0);
         } catch (error) {
@@ -6299,6 +6339,30 @@ function App() {
       });
       return null;
     }
+  };
+
+  const cambiarOrdenDuranteSesion = (tipo, orden, items, indice, actualizar) => {
+    const claves = ordenOriginalDuranteSesion.current[tipo] ||
+      items.map((item) => claveItemSesionRepaso(item, tipo));
+    ordenOriginalDuranteSesion.current[tipo] = claves;
+    const ordenados = ordenarSiguientesSesionRepaso(items, indice, tipo, orden, claves);
+    if (tipo === "flashcards") {
+      setFlashcardsVolteadas((anteriores) => {
+        const posiciones = new Map(
+          items.map((item, posicion) => [claveItemSesionRepaso(item, tipo), posicion]),
+        );
+        return ordenados.reduce((resultado, item, posicion) => {
+          const posicionAnterior = posiciones.get(claveItemSesionRepaso(item, tipo));
+          if (Object.hasOwn(anteriores, posicionAnterior)) {
+            resultado[posicion] = anteriores[posicionAnterior];
+          }
+          return resultado;
+        }, {});
+      });
+    }
+    actualizar(ordenados);
+    guardarOrdenPendienteRef.current = true;
+    setOrdenesDuranteSesion((anteriores) => ({ ...anteriores, [tipo]: orden }));
   };
 
   // 🔥 SISTEMA DE ERRORES CON REPETICIÓN ESPACIADA
@@ -13250,8 +13314,20 @@ Califica ahora:`;
           !limitarSesionAUnaCarpeta ||
           itemPerteneceACarpetaSesion(flashcard, rutaLimiteSesion),
       );
-      const flashcardsParaRepasar =
-        filtrarItemsParaRepasar(flashcardsActivas);
+      let flashcardsParaRepasar = filtrarItemsParaRepasar(flashcardsActivas);
+      if (ordenesDuranteSesion.flashcards) {
+        const clavesEnSesion = new Set(
+          flashcardsSesion.map((item) => claveItemSesionRepaso(item, "flashcards")),
+        );
+        flashcardsParaRepasar = ordenarSesionRepaso(
+          flashcardsParaRepasar.filter((item) =>
+            clavesEnSesion.has(claveItemSesionRepaso(item, "flashcards")),
+          ),
+          "flashcards",
+          ordenesDuranteSesion.flashcards,
+          ordenOriginalDuranteSesion.current.flashcards || [],
+        );
+      }
 
       console.log("🎯 Filtrado de flashcards para repasar:", {
         totalRecargadas: flashcardsReacargadas.length,
@@ -14699,6 +14775,8 @@ Califica ahora:`;
         prioridadSesion,
         limitarSesionAUnaCarpeta,
         rutaLimiteSesion,
+        ordenesDuranteSesion,
+        ordenOriginalDuranteSesion: ordenOriginalDuranteSesion.current,
       },
 
       // Estado de la sesión
@@ -14727,6 +14805,14 @@ Califica ahora:`;
         errores: {
           lista: erroresActuales,
           indiceActual: indiceErrorActual,
+        },
+        repaso: {
+          lista: aciertosRepaso,
+          indiceActual: indiceAciertoActual,
+        },
+        notas: {
+          lista: notasRepasoSesion,
+          indiceActual: indiceNotaRepasoActual,
         },
         flashcards: {
           lista: flashcardsSesion,
@@ -14800,6 +14886,9 @@ Califica ahora:`;
         estado.configuracion.limitarSesionAUnaCarpeta || false,
       );
       setRutaLimiteSesion(estado.configuracion.rutaLimiteSesion || "");
+      setOrdenesDuranteSesion(estado.configuracion.ordenesDuranteSesion || {});
+      ordenOriginalDuranteSesion.current =
+        estado.configuracion.ordenOriginalDuranteSesion || {};
 
       const fasesGuardadas = estado.fases || [];
       const indiceGuardado = Math.max(
@@ -14866,6 +14955,16 @@ Califica ahora:`;
         if (estado.datos.errores) {
           setErroresActuales(estado.datos.errores.lista || []);
           setIndiceErrorActual(estado.datos.errores.indiceActual || 0);
+        }
+
+        if (estado.datos.repaso) {
+          setAciertosRepaso(estado.datos.repaso.lista || []);
+          setIndiceAciertoActual(estado.datos.repaso.indiceActual || 0);
+        }
+
+        if (estado.datos.notas) {
+          setNotasRepasoSesion(estado.datos.notas.lista || []);
+          setIndiceNotaRepasoActual(estado.datos.notas.indiceActual || 0);
         }
 
         if (estado.datos.flashcards) {
@@ -14978,6 +15077,13 @@ Califica ahora:`;
       console.log("🗑️ Sesión guardada anterior eliminada");
     });
   };
+
+  useEffect(() => {
+    if (guardarOrdenPendienteRef.current) {
+      guardarOrdenPendienteRef.current = false;
+      void guardarEstadoSesion();
+    }
+  }, [ordenesDuranteSesion]);
 
   // Auto-guardado cada 2 minutos cuando hay sesión activa
   useEffect(() => {
@@ -17376,45 +17482,68 @@ Califica ahora:`;
 
   // Cargar archivos recientes
   const cargarArchivosRecientes = async () => {
+    const carga = ++cargaArchivosChatRef.current;
     setCargandoArchivos(true);
     try {
+      if (ES_APP_ANDROID) {
+        const datos = await leerArchivosChatOffline(leerDatoOffline);
+        if (carga !== cargaArchivosChatRef.current) return;
+        setArchivosRecientes(explorarArchivosChatOffline(datos, "recientes").archivos);
+        return;
+      }
       const response = await fetch(
         `${API_URL}/api/archivos/recientes?limite=30`,
       );
       const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+      if (carga !== cargaArchivosChatRef.current) return;
       setArchivosRecientes(data.archivos || []);
     } catch (error) {
+      if (carga !== cargaArchivosChatRef.current) return;
       console.error("Error al cargar archivos recientes:", error);
       setMensaje({
         tipo: "error",
-        texto: "❌ Error al cargar archivos recientes",
+        texto: `❌ Error al cargar archivos recientes: ${error.message}`,
       });
     } finally {
-      setCargandoArchivos(false);
+      if (carga === cargaArchivosChatRef.current) setCargandoArchivos(false);
     }
   };
 
   // Explorar carpeta de archivos
   const explorarCarpetaChat = async (tipo, ruta = "") => {
+    const carga = ++cargaArchivosChatRef.current;
     setCargandoArchivos(true);
     try {
+      if (ES_APP_ANDROID) {
+        const datos = await leerArchivosChatOffline(leerDatoOffline);
+        const resultado = explorarArchivosChatOffline(datos, tipo, ruta);
+        if (carga !== cargaArchivosChatRef.current) return;
+        setCarpetasExploradorChat(resultado.carpetas);
+        setRutaExploradorChat(ruta);
+        setArchivosRecientes(resultado.archivos);
+        return;
+      }
       const response = await fetch(
         `${API_URL}/api/archivos/explorar?tipo=${tipo}&ruta=${encodeURIComponent(ruta)}`,
       );
       const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+      if (carga !== cargaArchivosChatRef.current) return;
       setCarpetasExploradorChat(data.carpetas || []);
       setRutaExploradorChat(data.ruta_actual || "");
 
       // Actualizar lista de archivos recientes con los de la carpeta actual
       setArchivosRecientes(data.archivos || []);
     } catch (error) {
+      if (carga !== cargaArchivosChatRef.current) return;
       console.error("Error al explorar carpeta:", error);
       setMensaje({
         tipo: "error",
-        texto: "❌ Error al explorar carpeta",
+        texto: `❌ Error al explorar carpeta: ${error.message}`,
       });
     } finally {
-      setCargandoArchivos(false);
+      if (carga === cargaArchivosChatRef.current) setCargandoArchivos(false);
     }
   };
 
@@ -17422,13 +17551,18 @@ Califica ahora:`;
   const adjuntarArchivoContexto = async (archivo) => {
     try {
       console.log("📎 Adjuntando archivo:", archivo);
-      const response = await fetch(`${API_URL}/api/archivos/leer-contenido`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ruta: archivo.ruta_completa }),
-      });
-
-      const data = await response.json();
+      let data;
+      if (ES_APP_ANDROID) {
+        data = { contenido: contenidoArchivoChatOffline(archivo) };
+      } else {
+        const response = await fetch(`${API_URL}/api/archivos/leer-contenido`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ruta: archivo.ruta_completa }),
+        });
+        data = await response.json();
+        if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+      }
       console.log("📥 Respuesta del servidor:", data);
 
       if (!data.contenido) {
@@ -17500,13 +17634,18 @@ Califica ahora:`;
   const cargarPreguntasVisor = async (archivo) => {
     try {
       console.log("📋 Cargando preguntas de:", archivo);
-      const response = await fetch(`${API_URL}/api/archivos/leer-contenido`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ruta: archivo.ruta_completa }),
-      });
-
-      const data = await response.json();
+      let data;
+      if (ES_APP_ANDROID) {
+        data = { contenido: contenidoArchivoChatOffline(archivo) };
+      } else {
+        const response = await fetch(`${API_URL}/api/archivos/leer-contenido`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ruta: archivo.ruta_completa }),
+        });
+        data = await response.json();
+        if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+      }
       if (!data.contenido) {
         throw new Error("No se pudo leer el archivo");
       }
@@ -32743,6 +32882,15 @@ Generate an educational reading passage about this topic that would be suitable 
                           </div>
                         </div>
 
+                        <OrdenSesionRepaso
+                          tipo="errores"
+                          item={erroresActuales[indiceErrorActual]}
+                          orden={ordenesDuranteSesion.errores || "original"}
+                          onChange={(orden) => cambiarOrdenDuranteSesion(
+                            "errores", orden, erroresActuales, indiceErrorActual, setErroresActuales,
+                          )}
+                        />
+
                         {/* Barra de progreso visual */}
                         <div className="errores-progress-bar">
                           <div
@@ -32935,17 +33083,9 @@ Generate an educational reading passage about this topic that would be suitable 
                               contador={`Pregunta ${indiceErrorActual + 1} de ${erroresActuales.length}`}
                               variante="error"
                             />
-                            <h3 className="question-text">
-                              {ejercicioRequiereCorreccionLatex(
-                                erroresActuales[indiceErrorActual],
-                              )
-                                ? renderMixedContent(
-                                    erroresActuales[indiceErrorActual]
-                                      ?.pregunta,
-                                  )
-                                : erroresActuales[indiceErrorActual]
-                                    ?.pregunta}
-                            </h3>
+                            <EnunciadoRepaso
+                              item={erroresActuales[indiceErrorActual]}
+                            />
                             {renderGaleriaImagenPregunta(
                               erroresActuales[indiceErrorActual],
                               { maxAltura: 360 },
@@ -36075,6 +36215,8 @@ Generate an educational reading passage about this topic that would be suitable 
                               );
                               const diagnosticoClozeError =
                                 diagnosticarClaveCloze(errorActual);
+                              const fallosPorHueco =
+                                contarFallosPorHuecoCloze(errorActual);
 
                               return (
                                 <div className="error-cloze-container">
@@ -36180,45 +36322,55 @@ Generate an educational reading passage about this topic that would be suitable 
                                             </span>
                                           ) : (
                                             // Input para responder
-                                            <input
-                                              type="text"
-                                              className="cloze-input"
-                                              placeholder={`(${i + 1})`}
-                                              value={
-                                                respuestasClozeError[i] || ""
-                                              }
-                                              onChange={(e) => {
-                                                const nuevasRespuestas = [
-                                                  ...respuestasClozeError,
-                                                ];
-                                                nuevasRespuestas[i] =
-                                                  e.target.value;
-                                                // Asegurar que el array tenga el tamaño correcto
-                                                while (
-                                                  nuevasRespuestas.length <
-                                                  numHuecos
-                                                ) {
-                                                  nuevasRespuestas.push("");
+                                            <>
+                                              <input
+                                                type="text"
+                                                className={`cloze-input ${fallosPorHueco[i] ? "fallado" : ""}`}
+                                                placeholder={`(${i + 1})`}
+                                                value={
+                                                  respuestasClozeError[i] || ""
                                                 }
-                                                setRespuestasClozeError(
-                                                  nuevasRespuestas,
-                                                );
-                                              }}
-                                              style={{
-                                                width: "120px",
-                                                padding: "6px 12px",
-                                                margin: "0 4px",
-                                                borderRadius: "6px",
-                                                border:
-                                                  "2px solid rgba(102, 126, 234, 0.5)",
-                                                background:
-                                                  "rgba(102, 126, 234, 0.1)",
-                                                color:
-                                                  "var(--text-primary, #e0e0e0)",
-                                                fontSize: "0.95rem",
-                                                textAlign: "center",
-                                              }}
-                                            />
+                                                onChange={(e) => {
+                                                  const nuevasRespuestas = [
+                                                    ...respuestasClozeError,
+                                                  ];
+                                                  nuevasRespuestas[i] =
+                                                    e.target.value;
+                                                  // Asegurar que el array tenga el tamaño correcto
+                                                  while (
+                                                    nuevasRespuestas.length <
+                                                    numHuecos
+                                                  ) {
+                                                    nuevasRespuestas.push("");
+                                                  }
+                                                  setRespuestasClozeError(
+                                                    nuevasRespuestas,
+                                                  );
+                                                }}
+                                                style={{
+                                                  width: "120px",
+                                                  padding: "6px 12px",
+                                                  margin: "0 4px",
+                                                  borderRadius: "6px",
+                                                  border:
+                                                    "2px solid rgba(102, 126, 234, 0.5)",
+                                                  background:
+                                                    "rgba(102, 126, 234, 0.1)",
+                                                  color:
+                                                    "var(--text-primary, #e0e0e0)",
+                                                  fontSize: "0.95rem",
+                                                  textAlign: "center",
+                                                }}
+                                              />
+                                              {fallosPorHueco[i] > 0 && (
+                                                <span
+                                                  className="cloze-fallos-hueco"
+                                                  title={`Has fallado este hueco ${fallosPorHueco[i]} ${fallosPorHueco[i] === 1 ? "vez" : "veces"}`}
+                                                >
+                                                  {fallosPorHueco[i]}x
+                                                </span>
+                                              )}
+                                            </>
                                           ))}
                                       </React.Fragment>
                                     ))}
@@ -46530,6 +46682,15 @@ Devuelve SOLO este JSON:
                           </div>
                         </div>
 
+                        <OrdenSesionRepaso
+                          tipo="repaso"
+                          item={aciertosRepaso[indiceAciertoActual]}
+                          orden={ordenesDuranteSesion.repaso || "original"}
+                          onChange={(orden) => cambiarOrdenDuranteSesion(
+                            "repaso", orden, aciertosRepaso, indiceAciertoActual, setAciertosRepaso,
+                          )}
+                        />
+
                         {/* Barra de progreso visual */}
                         <div className="errores-progress-bar repaso-progress-bar">
                           <div
@@ -46673,17 +46834,9 @@ Devuelve SOLO este JSON:
                               contador={`Repaso ${indiceAciertoActual + 1} de ${aciertosRepaso.length}`}
                               variante="acierto"
                             />
-                            <h3 className="question-text">
-                              {ejercicioRequiereCorreccionLatex(
-                                aciertosRepaso[indiceAciertoActual],
-                              )
-                                ? renderMixedContent(
-                                    aciertosRepaso[indiceAciertoActual]
-                                      ?.pregunta,
-                                  )
-                                : aciertosRepaso[indiceAciertoActual]
-                                    ?.pregunta}
-                            </h3>
+                            <EnunciadoRepaso
+                              item={aciertosRepaso[indiceAciertoActual]}
+                            />
                             {renderGaleriaImagenPregunta(
                               aciertosRepaso[indiceAciertoActual],
                               { maxAltura: 360 },
@@ -48682,10 +48835,8 @@ Devuelve SOLO este JSON:
                               );
                               const diagnosticoClozeAcierto =
                                 diagnosticarClaveCloze(aciertoActual);
-                              const clozeAnterior =
-                                evaluarUltimaRespuestaCloze(aciertoActual);
-                              const huecoFallado = (i) =>
-                                clozeAnterior?.porHueco[i]?.correcta === false;
+                              const fallosPorHueco =
+                                contarFallosPorHuecoCloze(aciertoActual);
 
                               return (
                                 <div className="error-cloze-container">
@@ -48791,63 +48942,65 @@ Devuelve SOLO este JSON:
                                             </span>
                                           ) : (
                                             // Input para responder
-                                            <input
-                                              type="text"
-                                              className={`cloze-input ${huecoFallado(i) ? "incorrecto" : ""}`}
-                                              placeholder={`(${i + 1})`}
-                                              title={
-                                                huecoFallado(i)
-                                                  ? `Fallaste este hueco: "${clozeAnterior.porHueco[i].respuesta || "(vacío)"}"`
-                                                  : undefined
-                                              }
-                                              value={
-                                                respuestasClozeAcierto[i] || ""
-                                              }
-                                              onChange={(e) => {
-                                                const nuevasRespuestas = [
-                                                  ...respuestasClozeAcierto,
-                                                ];
-                                                nuevasRespuestas[i] =
-                                                  e.target.value;
-                                                // Asegurar que el array tenga el tamaño correcto
-                                                while (
-                                                  nuevasRespuestas.length <
-                                                  numHuecos
-                                                ) {
-                                                  nuevasRespuestas.push("");
+                                            <>
+                                              <input
+                                                type="text"
+                                                className={`cloze-input ${fallosPorHueco[i] ? "fallado" : ""}`}
+                                                placeholder={`(${i + 1})`}
+                                                value={
+                                                  respuestasClozeAcierto[i] ||
+                                                  ""
                                                 }
-                                                setRespuestasClozeAcierto(
-                                                  nuevasRespuestas,
-                                                );
-                                              }}
-                                              style={{
-                                                width: "120px",
-                                                padding: "6px 12px",
-                                                margin: "0 4px",
-                                                borderRadius: "6px",
-                                                border: huecoFallado(i)
-                                                  ? "2px solid #ef4444"
-                                                  : "2px solid rgba(102, 126, 234, 0.5)",
-                                                background: huecoFallado(i)
-                                                  ? "rgba(239, 68, 68, 0.15)"
-                                                  : "rgba(102, 126, 234, 0.1)",
-                                                color:
-                                                  "var(--text-primary, #e0e0e0)",
-                                                fontSize: "0.95rem",
-                                                textAlign: "center",
-                                              }}
-                                            />
+                                                onChange={(e) => {
+                                                  const nuevasRespuestas = [
+                                                    ...respuestasClozeAcierto,
+                                                  ];
+                                                  nuevasRespuestas[i] =
+                                                    e.target.value;
+                                                  // Asegurar que el array tenga el tamaño correcto
+                                                  while (
+                                                    nuevasRespuestas.length <
+                                                    numHuecos
+                                                  ) {
+                                                    nuevasRespuestas.push("");
+                                                  }
+                                                  setRespuestasClozeAcierto(
+                                                    nuevasRespuestas,
+                                                  );
+                                                }}
+                                                style={{
+                                                  width: "120px",
+                                                  padding: "6px 12px",
+                                                  margin: "0 4px",
+                                                  borderRadius: "6px",
+                                                  border:
+                                                    "2px solid rgba(102, 126, 234, 0.5)",
+                                                  background:
+                                                    "rgba(102, 126, 234, 0.1)",
+                                                  color:
+                                                    "var(--text-primary, #e0e0e0)",
+                                                  fontSize: "0.95rem",
+                                                  textAlign: "center",
+                                                }}
+                                              />
+                                              {fallosPorHueco[i] > 0 && (
+                                                <span
+                                                  className="cloze-fallos-hueco"
+                                                  title={`Has fallado este hueco ${fallosPorHueco[i]} ${fallosPorHueco[i] === 1 ? "vez" : "veces"}`}
+                                                >
+                                                  {fallosPorHueco[i]}x
+                                                </span>
+                                              )}
+                                            </>
                                           ))}
                                       </React.Fragment>
                                     ))}
                                   </div>
                                   {!aciertoYaRespondido &&
-                                    clozeAnterior?.porHueco.some(
-                                      (hueco) => !hueco.correcta,
-                                    ) && (
+                                    fallosPorHueco.some((n) => n > 0) && (
                                       <p style={{ color: "#f87171" }}>
-                                        ❌ Marcados en rojo los huecos que
-                                        fallaste la última vez.
+                                        ❌ En rojo los huecos que has fallado
+                                        y cuántas veces.
                                       </p>
                                     )}
                                   {diagnosticoClozeAcierto.cantidadIncompatible && (
@@ -58384,6 +58537,15 @@ Devuelve SOLO este JSON:
                           </div>
                         </div>
 
+                        <OrdenSesionRepaso
+                          tipo="flashcards"
+                          item={flashcardsSesion[indiceFlashcardActual]}
+                          orden={ordenesDuranteSesion.flashcards || "original"}
+                          onChange={(orden) => cambiarOrdenDuranteSesion(
+                            "flashcards", orden, flashcardsSesion, indiceFlashcardActual, setFlashcardsSesion,
+                          )}
+                        />
+
                         {/* Botones de Acceso Rápido */}
                         <div className="accesos-rapidos-fase">
                           <div className="accesos-rapidos-titulo">
@@ -64074,6 +64236,15 @@ Devuelve SOLO este JSON:
                             </span>
                           </div>
                         </div>
+
+                        <OrdenSesionRepaso
+                          tipo="notas"
+                          item={notasRepasoSesion[indiceNotaRepasoActual]}
+                          orden={ordenesDuranteSesion.notas || "original"}
+                          onChange={(orden) => cambiarOrdenDuranteSesion(
+                            "notas", orden, notasRepasoSesion, indiceNotaRepasoActual, setNotasRepasoSesion,
+                          )}
+                        />
 
                         {/* Barra de progreso */}
                         <div className="notas-progress-bar">
@@ -73870,10 +74041,6 @@ Devuelve SOLO este JSON:
               <p className="section-subtitle">
                 Ejercicios personalizados para reforzar tu aprendizaje
               </p>
-              <button type="button" className="btn-primary"
-                onClick={() => abrirPreguntasPropias(rutaPracticasActual)}>
-                ✨ Crear Práctica
-              </button>
             </div>
             {renderBusquedaPestana("practicas", rutaPracticasActual)}
 
@@ -73925,6 +74092,74 @@ Devuelve SOLO este JSON:
             </div>
 
             {renderAccesosCarpeta(rutaPracticasActual, "practicas")}
+
+            <div
+              style={{
+                marginBottom: "1rem",
+                padding: "1rem",
+                background:
+                  "linear-gradient(135deg, rgba(168, 85, 247, 0.15) 0%, rgba(236, 72, 153, 0.15) 100%)",
+                borderRadius: "12px",
+                border: "1px solid rgba(168, 85, 247, 0.3)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "1rem",
+              }}
+            >
+              <div>
+                <h4
+                  style={{
+                    color: "#c4b5fd",
+                    margin: "0 0 0.25rem 0",
+                    fontSize: "0.95rem",
+                  }}
+                >
+                  🎯 ¿Quieres crear tus propias preguntas?
+                </h4>
+                <p style={{ color: "#94a3b8", margin: 0, fontSize: "0.8rem" }}>
+                  Genera preguntas con ChatGPT y practícalas aquí
+                </p>
+              </div>
+              <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                <button
+                  onClick={() => abrirPreguntasPropias(rutaPracticasActual)}
+                  style={{
+                    padding: "0.75rem 1.25rem",
+                    background:
+                      "linear-gradient(135deg, #a855f7 0%, #ec4899 100%)",
+                    border: "none",
+                    borderRadius: "10px",
+                    color: "white",
+                    fontWeight: "600",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  ✨ Crear Práctica
+                </button>
+                <button
+                  onClick={() => {
+                    if (rutaPracticasActual) {
+                      setCarpetaPractica(rutaPracticasActual);
+                    }
+                    setModalPracticaLatexAbierto(true);
+                  }}
+                  style={{
+                    padding: "0.75rem 1.25rem",
+                    background: "linear-gradient(135deg, #0891b2, #2563eb)",
+                    border: "none",
+                    borderRadius: "10px",
+                    color: "white",
+                    fontWeight: "600",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  📷 Crear con foto y LaTeX
+                </button>
+              </div>
+            </div>
 
             {/* Mostrar carpetas disponibles */}
             {carpetasPracticas.length > 0 && (
@@ -76430,9 +76665,13 @@ Devuelve SOLO este JSON:
                 </button>
                 <button
                   className="btn-chat-action"
-                  onClick={() =>
-                    setMostrarExploradorChat(!mostrarExploradorChat)
-                  }
+                  onClick={() => {
+                    if (!mostrarExploradorChat && ES_APP_ANDROID) {
+                      if (tipoExploradorChat === "recientes") cargarArchivosRecientes();
+                      else explorarCarpetaChat(tipoExploradorChat, rutaExploradorChat);
+                    }
+                    setMostrarExploradorChat(!mostrarExploradorChat);
+                  }}
                   title="Explorador de archivos"
                   style={{
                     backgroundColor: mostrarExploradorChat
@@ -76669,10 +76908,12 @@ Devuelve SOLO este JSON:
                                 <span className="archivo-meta">
                                   {archivo.tipo} •{" "}
                                   {archivo.carpeta && `${archivo.carpeta} • `}
-                                  {(archivo.tamaño / 1024).toFixed(1)} KB •
-                                  {new Date(
-                                    archivo.modificado * 1000,
-                                  ).toLocaleDateString("es-ES")}
+                                  {archivo.tamaño == null
+                                    ? "Tamaño desconocido"
+                                    : `${(archivo.tamaño / 1024).toFixed(1)} KB`} •
+                                  {archivo.modificado == null
+                                    ? " Fecha desconocida"
+                                    : new Date(archivo.modificado * 1000).toLocaleDateString("es-ES")}
                                 </span>
                               </div>
                             </div>
@@ -83801,6 +84042,9 @@ Devuelve SOLO este JSON:
                                           }}
                                         >
                                           <img
+                                            data-visor-imagen
+                                            role="button"
+                                            tabIndex={0}
                                             src={
                                               img.imagen_subida.startsWith(
                                                 "http",
@@ -83885,6 +84129,9 @@ Devuelve SOLO este JSON:
                                           }}
                                         >
                                           <img
+                                            data-visor-imagen
+                                            role="button"
+                                            tabIndex={0}
                                             src={
                                               img.imagen_subida.startsWith(
                                                 "http",
@@ -83991,6 +84238,9 @@ Devuelve SOLO este JSON:
                                             }}
                                           >
                                             <img
+                                              data-visor-imagen
+                                              role="button"
+                                              tabIndex={0}
                                               src={
                                                 img.imagen_subida.startsWith(
                                                   "http",
@@ -85086,6 +85336,9 @@ Devuelve SOLO este JSON:
                                           }}
                                         >
                                           <img
+                                            data-visor-imagen
+                                            role="button"
+                                            tabIndex={0}
                                             src={
                                               img.imagen_subida.startsWith(
                                                 "http",
@@ -85496,6 +85749,9 @@ Devuelve SOLO este JSON:
                                                   {promptImg.imagen_subida ? (
                                                     <div>
                                                       <img
+                                                        data-visor-imagen
+                                                        role="button"
+                                                        tabIndex={0}
                                                         src={
                                                           promptImg.imagen_subida.startsWith(
                                                             "http",
@@ -116288,7 +116544,6 @@ Ejemplo:
                               cursor: "zoom-in",
                               transition: "transform 0.2s",
                             }}
-                            onClick={() => setImagenZoom(imgUrl)}
                             onMouseEnter={(e) =>
                               (e.currentTarget.style.transform = "scale(1.02)")
                             }
@@ -116299,6 +116554,9 @@ Ejemplo:
                             <img
                               src={imgUrl}
                               alt={imgNombre}
+                              data-visor-imagen
+                              role="button"
+                              tabIndex={0}
                               style={{
                                 width: "100%",
                                 height: "auto",
@@ -118028,69 +118286,6 @@ Ejemplo:
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
-        )}
-
-        {/* ============= MODAL ZOOM DE IMAGEN ============= */}
-        {imagenZoom && (
-          <div
-            className="modal-overlay"
-            onClick={() => setImagenZoom(null)}
-            style={{
-              background: "rgba(0, 0, 0, 0.95)",
-              backdropFilter: "blur(10px)",
-              zIndex: 10000,
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              padding: "2rem",
-            }}
-          >
-            <div
-              style={{
-                position: "relative",
-                maxWidth: "95vw",
-                maxHeight: "95vh",
-                display: "flex",
-                flexDirection: "column",
-                alignItems: "center",
-              }}
-            >
-              <button
-                onClick={() => setImagenZoom(null)}
-                style={{
-                  position: "absolute",
-                  top: "-50px",
-                  right: "0",
-                  background: "rgba(244, 67, 54, 0.9)",
-                  color: "white",
-                  border: "none",
-                  borderRadius: "50%",
-                  width: "40px",
-                  height: "40px",
-                  fontSize: "1.5rem",
-                  cursor: "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  boxShadow: "0 4px 20px rgba(0, 0, 0, 0.5)",
-                }}
-              >
-                ✕
-              </button>
-              <img
-                src={imagenZoom}
-                alt="Zoom"
-                onClick={(e) => e.stopPropagation()}
-                style={{
-                  maxWidth: "100%",
-                  maxHeight: "90vh",
-                  objectFit: "contain",
-                  borderRadius: "12px",
-                  boxShadow: "0 20px 60px rgba(0, 0, 0, 0.8)",
-                }}
-              />
             </div>
           </div>
         )}

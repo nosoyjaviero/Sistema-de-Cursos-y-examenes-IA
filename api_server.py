@@ -6273,12 +6273,8 @@ def get_datos(tipo: str):
         elif tipo == "practicas":
             todas_practicas = []
             
-            # 🔥 BUSCAR EN MÚLTIPLES UBICACIONES
-            carpetas_busqueda = [
-                _extracciones_usuario(),  # extracciones/
-                Path("practicas"),   # practicas/
-                Path("examenes")     # examenes/ (por si hay prácticas allí)
-            ]
+            # Solo leer el espacio de archivos de la cuenta activa.
+            carpetas_busqueda = [_extracciones_usuario()]
             
             # Leer practicas.json central (legacy)
             archivo_central = _extracciones_usuario() / tipo / f"{tipo}.json"
@@ -6314,12 +6310,8 @@ def get_datos(tipo: str):
         elif tipo == "examenes":
             todos_examenes = []
             
-            # 🔥 BUSCAR EN MÚLTIPLES UBICACIONES
-            carpetas_busqueda = [
-                _extracciones_usuario(),  # extracciones/
-                Path("examenes"),    # examenes/
-                Path("practicas")    # practicas/ (por si hay exámenes allí)
-            ]
+            # Solo leer el espacio de archivos de la cuenta activa.
+            carpetas_busqueda = [_extracciones_usuario()]
             
             # Leer examenes.json central (legacy)
             archivo_central = _extracciones_usuario() / tipo / f"{tipo}.json"

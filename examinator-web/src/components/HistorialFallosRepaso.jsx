@@ -14,6 +14,7 @@ export default function HistorialFallosRepaso({ item }) {
   const { cantidad, respuestasFallidas } = obtenerResumenFallosRepaso(item);
   if (!cantidad) return null;
 
+  const esCloze = item.tipo === "cloze" || item.tipo === "reading_cloze";
   const fallosSinRespuesta = Math.max(
     0,
     cantidad - respuestasFallidas.length,
@@ -25,31 +26,36 @@ export default function HistorialFallosRepaso({ item }) {
         Historial de fallos y retroalimentación ({cantidad})
       </summary>
       <div className="historial-fallos-repaso-contenido">
-        <h4>
-          Fallaste esta pregunta anteriormente {cantidad}{" "}
-          {cantidad === 1 ? "vez" : "veces"}
-        </h4>
+        {!esCloze && (
+          <h4>
+            Fallaste esta pregunta anteriormente {cantidad}{" "}
+            {cantidad === 1 ? "vez" : "veces"}
+          </h4>
+        )}
         {respuestasFallidas.length > 0 && (
           <ol>
             {respuestasFallidas.map((intento, indice) => {
               const fecha = mostrarFecha(intento.fecha);
               return (
                 <li key={intento.id}>
-                  <span>
-                    Intento incorrecto {indice + 1}:{" "}
-                    <strong>{intento.respuesta}</strong>
-                  </span>
-                  {intento.feedback && (
-                    <p className="historial-fallo-retroalimentacion">
-                      <strong>Retroalimentación:</strong> {intento.feedback}
-                    </p>
-                  )}
-                  {(item.tipo === "cloze" || item.tipo === "reading_cloze") && (
+                  {esCloze ? (
                     <ClozeRespuestaResultado
                       pregunta={item}
                       respuesta={intento.respuesta}
                       compacta
                     />
+                  ) : (
+                    <>
+                      <span>
+                        Intento incorrecto {indice + 1}:{" "}
+                        <strong>{intento.respuesta}</strong>
+                      </span>
+                      {intento.feedback && (
+                        <p className="historial-fallo-retroalimentacion">
+                          <strong>Retroalimentación:</strong> {intento.feedback}
+                        </p>
+                      )}
+                    </>
                   )}
                   {fecha && <time dateTime={intento.fecha}>{fecha}</time>}
                 </li>

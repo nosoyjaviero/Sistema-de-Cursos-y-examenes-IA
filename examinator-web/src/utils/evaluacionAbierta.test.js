@@ -8,7 +8,7 @@ import {
   normalizarEvaluacion,
   resultadoEvaluacionRespuesta,
 } from "./evaluacionAbierta.js";
-import { evaluarUltimaRespuestaCloze } from "./evaluacionCloze.js";
+import { contarFallosPorHuecoCloze } from "./evaluacionCloze.js";
 
 test("approval depends on the score, not on the model's verdict", () => {
   const baja = interpretarSalidaModelo(
@@ -112,13 +112,23 @@ test("a failed review returns to successes once corrected", () => {
   assert.equal(resultadoEsAciertoRepaso(corregido), true);
 });
 
-test("reports which cloze blanks failed in the last answer", () => {
+test("counts failures per cloze blank across the whole history", () => {
   const item = {
     metadata: { text_with_gaps: "___ y ___", answers: ["sol", "luna"] },
-    historial_respuestas: [{ respuesta: "sol|||mar" }],
+    respuesta_usuario: "mar|||mar",
+    historial_respuestas: [
+      { respuesta: "mar|||mar", correcta: false, contexto: "practica_inicial" },
+      { respuesta: "sol|||mar", correcta: false, contexto: "corrigiendo_errores" },
+      { respuesta: "sol|||luna", correcta: true, contexto: "repaso_aciertos" },
+    ],
   };
+  assert.deepEqual(contarFallosPorHuecoCloze(item), [1, 2]);
+  // Sin el intento inicial en el historial se usa la respuesta original.
   assert.deepEqual(
-    evaluarUltimaRespuestaCloze(item).porHueco.map((h) => h.correcta),
-    [true, false],
+    contarFallosPorHuecoCloze({
+      ...item,
+      historial_respuestas: item.historial_respuestas.slice(1),
+    }),
+    [1, 2],
   );
 });

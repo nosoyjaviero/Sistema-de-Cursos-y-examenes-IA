@@ -8,6 +8,10 @@ En Android, cada ejercicio tiene su cronómetro y temporizador independientes; p
 
 Para incluir cambios de interfaz en el proyecto Android y generar un APK actualizado, ejecuta `npm run android:sync` y luego compílalo desde Android Studio.
 
+## Orden durante el repaso
+
+En las sesiones de errores, aciertos, flashcards y notas puedes ordenar los siguientes elementos por el orden original de carga o por los más fallados. El elemento actual y su respuesta se conservan. Se muestran los fallos registrados; las notas y tarjetas cuentan las revisiones guardadas como «Lo olvidé», cuyo historial está limitado a las últimas 200.
+
 ## Calificación de preguntas de opción múltiple
 
 Las preguntas MCQ que incluyen `respuesta_correcta` en el JSON se pueden calificar individualmente desde cada ejercicio. La respuesta se compara con esa clave sin generar un JSON adicional; al cambiar la selección, se borra el resultado individual para permitir calificar de nuevo. Si toda la práctica o el examen contiene MCQ con claves válidas, **Calificar práctica** o **Calificar examen** evalúa todas las preguntas localmente, incluso sin conexión; las preguntas sin responder reciben cero puntos. El resultado se guarda para los repasos y muestra todas las opciones, marcando en verde la correcta y en rojo la respuesta incorrecta seleccionada. También está disponible **Calificar con IA** para copiar las instrucciones a ChatGPT o DeepSeek e importar su JSON.
@@ -38,6 +42,8 @@ En Android, las prácticas mixtas de MCQ, verdadero/falso y Cloze con claves vá
 
 En los repasos de errores y aciertos, la evaluación textual usa el modelo seleccionado en Configuración y requiere al menos 90/100 para aprobar. Si editas la respuesta, se borra la evaluación anterior y puedes evaluarla de nuevo. Una salida inválida o un texto local demasiado largo produce un aviso en vez de guardar una nota inventada. Los modelos pueden interpretar mal una respuesta incluso cuando devuelven un formato válido: revisa la retroalimentación y la respuesta esperada.
 
+En Android, **Chat > Archivos** muestra notas, exámenes, prácticas, flashcards y documentos guardados en la cuenta del teléfono. Para incluir archivos de la PC, sincronízalos primero; los documentos binarios sin texto legible no se pueden adjuntar como contexto. El contexto del modelo local está limitado a 6000 caracteres.
+
 En una prueba con Android 17, Qwen 0.5B respondió al chat y la búsqueda semántica encontró una nota, pero no calificó de forma fiable una respuesta sencilla. Qwen 1.5B no pudo cargarse por falta de memoria. No se ha comprobado la compatibilidad en Android 16.
 
 ## Calificación individual de ejercicios Cloze
@@ -58,11 +64,19 @@ El desplegable para escribir una corrección LaTeX en los repasos aparece solo e
 
 El editor de ejercicios incluye un editor de funciones que inserta PGFPlots en el enunciado, la solución o la respuesta. Acepta una función explícita `f(x)`, límites finitos, un dominio, puntos abiertos o cerrados y asíntotas introducidas manualmente. También puede mostrar ciertos gráficos PGFPlots con varios trazos, listas de coordenadas, puntos y flechas. La vista es aproximada; las curvas suavizadas son interpolaciones y no se calculan intersecciones, límites ni asíntotas automáticamente. Las funciones trigonométricas requieren radianes explícitos. No admite TikZ o PGFPlots general: si encuentra comandos u opciones no admitidos, muestra un error y el código original. No ejecuta código TeX.
 
+Las gráficas TikZ compatibles incluidas en el enunciado también se muestran en las sesiones de repaso de errores y aciertos, incluso si la pregunta no está marcada como ejercicio LaTeX.
+
 En **Prácticas > Crear Práctica**, marca **Incluir una gráfica de funciones a partir de una imagen** y selecciona los tipos de pregunta. Copia las instrucciones, adjunta la imagen al chat que elijas y pega el JSON devuelto. La vista previa muestra los bloques PGFPlots de los enunciados antes de cargar la práctica. Al crearla desde la raíz, se guarda en **Sin carpeta**; si estás dentro de una carpeta, se guarda en ella. En el JSON deben duplicarse las barras invertidas de LaTeX; si hay barras mal escapadas, corrige el JSON antes de importarlo. Compara la gráfica aproximada con la imagen: la IA puede interpretar mal puntos o curvas. Este flujo también está limitado a una función explícita por gráfica, con puntos y asíntotas manuales; no admite regiones sombreadas ni todo TikZ.
 
 ## Preparar el APK
 
-Requisitos: Node.js/npm, Android Studio y Android SDK instalados.
+En Windows x64 basta con ejecutar `android\generar apk.bat`: si faltan, descarga JDK 21, Node.js 22, el Android SDK y los paquetes npm (sin `winget` ni permisos de administrador) y acepta por ti las licencias del Android SDK. La primera vez necesita internet y puede tardar varios minutos.
+
+El instalador informa si encuentra JDK 17 y JDK 21 en las ubicaciones habituales; para este proyecto se requiere JDK 21 (JDK 17 es opcional). Si falla la descarga, instala [JDK 21](https://adoptium.net/temurin/releases/?version=21) o [JDK 17](https://adoptium.net/temurin/releases/?version=17&os=any&arch=any), y vuelve a ejecutar el instalador. También puedes descargar [Android Studio](https://developer.android.com/studio?hl=es-419) o las [herramientas de línea de comandos](https://dl.google.com/android/repository/commandlinetools-win_latest.zip?hl=es-419).
+
+En las prácticas, sus resultados, repasos y flashcards, pulsa una imagen para ampliarla. En las notas puedes pulsarla en modo lectura o seleccionarla y usar **Ampliar imagen** en modo edición. El visor ofrece botones de zoom y, en Android, admite el gesto nativo de pellizcar.
+
+Para compilar manualmente desde Android Studio, los requisitos son: Node.js/npm, Android Studio y Android SDK instalados.
 
 ```powershell
 npm install

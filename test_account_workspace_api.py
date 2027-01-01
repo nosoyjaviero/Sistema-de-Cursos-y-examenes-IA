@@ -124,6 +124,55 @@ class AccountWorkspaceApiTests(unittest.TestCase):
         self.assertEqual(original.read_text(encoding="utf-8"), '[{"id":"compartida","titulo":"Original"}]')
         self.assertTrue(Path("extracciones", "usuarios", "javier", "notas.json").is_file())
 
+    def test_calendar_data_endpoints_stay_account_scoped(self):
+        ana = self.register_and_login("calendario-ana")
+        beto = self.register_and_login("calendario-beto")
+        self.assertEqual(
+            self.client.post("/api/accounts/prepare-workspace", headers=ana).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.post("/api/accounts/prepare-workspace", headers=beto).status_code,
+            200,
+        )
+
+        ana_root = Path("extracciones", "usuarios", "calendario-ana")
+        beto_root = Path("extracciones", "usuarios", "calendario-beto")
+        for root, suffix in ((ana_root, "ana"), (beto_root, "beto")):
+            root.mkdir(parents=True, exist_ok=True)
+            (root / "notas.json").write_text(
+                json.dumps([{"id": f"nota-{suffix}", "titulo": suffix}]),
+                encoding="utf-8",
+            )
+            flashcards = root / "flashcards"
+            flashcards.mkdir(parents=True, exist_ok=True)
+            (flashcards / "flashcards.json").write_text(
+                json.dumps([{"id": f"flashcard-{suffix}"}]),
+                encoding="utf-8",
+            )
+            practicas = root / "practicas"
+            practicas.mkdir(parents=True, exist_ok=True)
+            (practicas / "practicas.json").write_text(
+                json.dumps([{"id": f"practica-{suffix}", "es_practica": True}]),
+                encoding="utf-8",
+            )
+            examenes = root / "examenes"
+            examenes.mkdir(parents=True, exist_ok=True)
+            (examenes / "examen_2026.json").write_text(
+                json.dumps({"id": f"examen-{suffix}", "es_practica": False}),
+                encoding="utf-8",
+            )
+
+        for headers, suffix in ((ana, "ana"), (beto, "beto")):
+            notas = self.client.get("/datos/notas", headers=headers).json()
+            flashcards = self.client.get("/datos/flashcards", headers=headers).json()
+            practicas = self.client.get("/datos/practicas", headers=headers).json()
+            examenes = self.client.get("/datos/examenes", headers=headers).json()
+            self.assertEqual([item["id"] for item in notas], [f"nota-{suffix}"])
+            self.assertEqual([item["id"] for item in flashcards], [f"flashcard-{suffix}"])
+            self.assertIn(f"practica-{suffix}", [item["id"] for item in practicas])
+            self.assertIn(f"examen-{suffix}", [item["id"] for item in examenes])
+
     def test_browser_image_requests_use_the_session_cookie_and_stay_account_scoped(self):
         self.client.cookies.clear()
         self.assertEqual(

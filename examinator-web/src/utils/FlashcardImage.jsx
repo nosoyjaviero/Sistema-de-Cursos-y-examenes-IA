@@ -100,6 +100,9 @@ export default function ImagenFlashcard({ imagen, alt, style, onError }) {
 
   return (
     <img
+      data-visor-imagen
+      role="button"
+      tabIndex={0}
       src={estadoActual?.fuente || fuenteOriginal}
       alt={alt}
       style={estadoActual?.error ? { ...style, display: "none" } : style}

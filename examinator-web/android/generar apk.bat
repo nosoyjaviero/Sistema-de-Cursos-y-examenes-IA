@@ -5,78 +5,10 @@ title Examinator - Instalacion completa (Moderno / Gemini Nano / AICore)
 setlocal enabledelayedexpansion
 
 :: ---------------------------------------------------------
-:: 1. Verificar / Instalar Java JDK 17 (necesario para Gradle)
+:: 1. Localizar carpeta android del proyecto (contiene gradlew.bat)
 :: ---------------------------------------------------------
-echo [1/6] Verificando Java (JDK)...
-where java >nul 2>&1
-if %errorlevel% neq 0 (
-    echo [AVISO] Java no esta instalado. Intentando instalar OpenJDK 17 via winget...
-    where winget >nul 2>&1
-    if %errorlevel%==0 (
-        winget install --id Microsoft.OpenJDK.17 -e --silent --accept-package-agreements --accept-source-agreements
-        set "JAVA_HOME=C:\Program Files\Microsoft\jdk-17"
-        for /d %%D in ("C:\Program Files\Microsoft\jdk-17*") do set "JAVA_HOME=%%D"
-        set "PATH=!JAVA_HOME!\bin;!PATH!"
-        echo [OK] Java instalado en: !JAVA_HOME!
-    ) else (
-        echo [ERROR] No se encontro winget para instalar Java automaticamente.
-        echo Instala OpenJDK 17 manualmente y vuelve a ejecutar este archivo.
-        pause
-        exit /b 1
-    )
-) else (
-    echo [OK] Java encontrado.
-)
-
-:: ---------------------------------------------------------
-:: 2. Verificar / Instalar Android SDK y ADB (platform-tools)
-:: ---------------------------------------------------------
-echo.
-echo [2/6] Verificando Android SDK y ADB...
-set "SDK_ROOT=%LOCALAPPDATA%\Android\Sdk"
-set "ADB_CMD="
-
-where adb >nul 2>&1
-if %errorlevel%==0 (
-    set "ADB_CMD=adb"
-) else if exist "%SDK_ROOT%\platform-tools\adb.exe" (
-    set "ADB_CMD=%SDK_ROOT%\platform-tools\adb.exe"
-) else if exist "C:\Users\Fela\AppData\Local\Android\Sdk\platform-tools\adb.exe" (
-    set "SDK_ROOT=C:\Users\Fela\AppData\Local\Android\Sdk"
-    set "ADB_CMD=C:\Users\Fela\AppData\Local\Android\Sdk\platform-tools\adb.exe"
-)
-
-if "%ADB_CMD%"=="" (
-    echo [AVISO] No se encontro ADB / platform-tools. Intentando instalar con winget...
-    where winget >nul 2>&1
-    if %errorlevel%==0 (
-        winget install --id Google.PlatformTools -e --silent --accept-package-agreements --accept-source-agreements
-        set "ADB_CMD=adb"
-        if exist "%LOCALAPPDATA%\Microsoft\WinGet\Packages\Google.PlatformTools*\platform-tools\adb.exe" (
-            for /d %%P in ("%LOCALAPPDATA%\Microsoft\WinGet\Packages\Google.PlatformTools*") do (
-                set "ADB_CMD=%%P\platform-tools\adb.exe"
-                set "PATH=%%P\platform-tools;!PATH!"
-            )
-        )
-    ) else (
-        echo [AVISO] No se pudo instalar ADB automaticamente ^(winget no disponible^).
-    )
-) else (
-    echo [OK] ADB encontrado: %ADB_CMD%
-)
-
-:: Asegurar variable ANDROID_HOME si existe el SDK estandar
-if exist "%SDK_ROOT%" (
-    set "ANDROID_HOME=%SDK_ROOT%"
-    set "ANDROID_SDK_ROOT=%SDK_ROOT%"
-)
-
-:: ---------------------------------------------------------
-:: 3. Localizar carpeta android del proyecto (contiene gradlew.bat)
-:: ---------------------------------------------------------
-echo.
-echo [3/6] Localizando proyecto Android y Gradle Wrapper...
-set "PROJECT_ANDROID=C:\Users\Fela\Documents\Proyectos\Examinator\Sistema-de-Cursos-y-examenes-IA\examinator-web\android"
+echo [1/5] Localizando proyecto Android y Gradle Wrapper...
+set "PROJECT_ANDROID=%~dp0"
 if exist "%~dp0gradlew.bat" (
     set "PROJECT_ANDROID=%~dp0"
 ) else if exist "%~dp0android\gradlew.bat" (
@@ -97,10 +29,25 @@ set "WEB_DIR=%PROJECT_ANDROID%\.."
 echo [OK] Proyecto encontrado: %PROJECT_ANDROID%
 
 :: ---------------------------------------------------------
-:: 4. Empaquetar certificado HTTPS y calcular huella SHA-256
+:: 2. Instalar lo que falte (JDK 21, Node.js, Android SDK, npm)
 :: ---------------------------------------------------------
 echo.
-echo [4/6] Preparando certificado HTTPS y huella SHA-256 para esta PC...
+echo [2/5] Verificando e instalando dependencias...
+set "ENTORNO_CMD=%TEMP%\examinator-entorno-%RANDOM%.cmd"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0instalar_dependencias.ps1" -ProyectoAndroid "%PROJECT_ANDROID%" -ArchivoEntorno "%ENTORNO_CMD%"
+if errorlevel 1 (
+    echo [ERROR] No se pudieron instalar las dependencias. Vuelve a ejecutar este archivo.
+    pause
+    exit /b 1
+)
+call "%ENTORNO_CMD%"
+del "%ENTORNO_CMD%" >nul 2>&1
+
+:: ---------------------------------------------------------
+:: 3. Empaquetar certificado HTTPS y calcular huella SHA-256
+:: ---------------------------------------------------------
+echo.
+echo [3/5]  Preparando certificado HTTPS y huella SHA-256 para esta PC...
 set "CA_ORIGEN=%LOCALAPPDATA%\Examinator\tls\autoridad-publica.crt"
 set "RAW_DIR=%PROJECT_ANDROID%\app\src\main\res\raw"
 set "XML_DIR=%PROJECT_ANDROID%\app\src\main\res\xml"
@@ -138,10 +85,10 @@ if not exist "%CA_ORIGEN%" (
 )
 
 :: ---------------------------------------------------------
-:: 5. Compilar frontend y sincronizar Capacitor
+:: 4. Compilar frontend y sincronizar Capacitor
 :: ---------------------------------------------------------
 echo.
-echo [5/6] Compilando web (npm run build) y sincronizando Android...
+echo [4/5]  Compilando web (npm run build) y sincronizando Android...
 cd /d "%WEB_DIR%"
 call npm run build
 if %errorlevel% neq 0 (
@@ -157,11 +104,11 @@ if %errorlevel% neq 0 (
 )
 
 :: ---------------------------------------------------------
-:: 6. Verificar si hay un telefono conectado por ADB y compilar APK
+:: 5. Verificar si hay un telefono conectado por ADB y compilar APK
 :: ---------------------------------------------------------
 cd /d "%PROJECT_ANDROID%"
 echo.
-echo [6/6] Buscando dispositivo Android conectado...
+echo [5/5]  Buscando dispositivo Android conectado...
 set "DEVICE_FOUND=0"
 if not "%ADB_CMD%"=="" (
     for /f "skip=1 tokens=1,2" %%A in ('"%ADB_CMD%" devices 2^>nul') do (
@@ -177,8 +124,8 @@ if "%DEVICE_FOUND%"=="1" (
     echo [OK] Dispositivo detectado: !DEVICE_ID!
     echo Compilando e instalando variante MODERNO ^(Gemini Nano / AICore^)...
     echo.
-    call gradlew.bat installModernoDebug
-    if %errorlevel%==0 (
+    call gradlew.bat "-Dorg.gradle.java.home=%JAVA_HOME%" installModernoDebug
+    if !errorlevel!==0 (
         echo.
         echo [LISTO] Examinator ^(moderno^) instalado correctamente en !DEVICE_ID!.
     ) else (
@@ -199,7 +146,7 @@ pause
 exit /b 0
 
 :BUILD_APK
-call gradlew.bat assembleModernoDebug
+call gradlew.bat "-Dorg.gradle.java.home=%JAVA_HOME%" assembleModernoDebug
 if %errorlevel%==0 (
     set "APK_DIR=%PROJECT_ANDROID%\app\build\outputs\apk\moderno\debug"
     echo.
@@ -209,6 +156,6 @@ if %errorlevel%==0 (
 ) else (
     echo.
     echo [ERROR] No se pudo compilar el APK. Revisa los errores de Gradle arriba.
-    echo Si es una PC nueva sin Android SDK completo, instala Android Studio o el Command Line Tools.
+    echo Las dependencias ya se verificaron; el fallo esta en la compilacion.
 )
 exit /b %errorlevel%

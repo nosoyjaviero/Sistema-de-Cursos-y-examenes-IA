@@ -32,6 +32,10 @@ export function detectarLatexCorrompido(preguntas) {
   );
 }
 
+export function contieneGraficaTikz(texto) {
+  return typeof texto === "string" && texto.includes("\\begin{tikzpicture}");
+}
+
 export function graficasEnJson(texto) {
   const limpio = String(texto).trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
   const preguntas = JSON.parse(limpio);
@@ -40,7 +44,7 @@ export function graficasEnJson(texto) {
     throw new Error("El LaTeX contiene barras sin escapar. En JSON cada barra invertida debe escribirse dos veces.");
   }
   return preguntas.flatMap((pregunta, indice) =>
-    typeof pregunta?.pregunta === "string" && pregunta.pregunta.includes("\\begin{tikzpicture}")
+    contieneGraficaTikz(pregunta?.pregunta)
       ? [{ indice, texto: pregunta.pregunta }]
       : [],
   );

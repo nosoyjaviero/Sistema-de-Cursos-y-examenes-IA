@@ -4,6 +4,7 @@ import './index.css'
 import App from './App.jsx'
 import { Capacitor } from '@capacitor/core'
 import EspacioCuenta from './components/EspacioCuenta.jsx'
+import VisorImagen from './components/VisorImagen.jsx'
 
 // Lee el token guardado por EspacioCuenta en sessionStorage
 function obtenerTokenSesion() {
@@ -43,7 +44,7 @@ function Root() {
   const [mostrarApp, setMostrarApp] = useState(esAndroid)
 
   if (mostrarApp) {
-    return <App />
+    return <><App /><VisorImagen /></>
   }
 
   return (

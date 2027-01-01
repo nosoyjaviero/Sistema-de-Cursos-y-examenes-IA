@@ -2824,6 +2824,23 @@
   font-weight: 400;
 }
 
+.error-cloze-container .cloze-input.fallado {
+  border-color: #ef4444 !important;
+  background: rgba(239, 68, 68, 0.18) !important;
+}
+
+.cloze-fallos-hueco {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #fff;
+  font-size: 0.8rem;
+  font-weight: 700;
+  line-height: 1.6;
+}
+
 /* 🔥 NUEVOS: Estilos para respuestas textuales con IA */
 .error-respuesta-textual {
   margin: 2rem 0;
@@ -9555,6 +9572,36 @@
 .fase-notas {
   animation: fadeIn 0.5s ease-in;
   padding: 1rem;
+}
+
+.orden-sesion-repaso {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+  margin: 0 0 1rem;
+  color: #cbd5e1;
+}
+
+.orden-sesion-repaso label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.orden-sesion-repaso select {
+  max-width: 100%;
+  padding: 0.4rem;
+  color: #f1f5f9;
+  background: #1e293b;
+  border: 1px solid #64748b;
+  border-radius: 6px;
+}
+
+.orden-sesion-repaso small {
+  flex-basis: 100%;
+  color: #94a3b8;
 }
 
 .notas-header {

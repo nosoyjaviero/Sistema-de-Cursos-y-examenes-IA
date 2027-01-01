@@ -151,13 +151,38 @@ export const separarRespuestasCloze = (
   return [textoRespuesta];
 };
 
-// Huecos de la última respuesta guardada, para señalar en el repaso los que se fallaron.
-export const evaluarUltimaRespuestaCloze = (item) => {
-  const ultima = [...(item?.historial_respuestas || [])]
-    .reverse()
-    .find((entrada) => String(entrada?.respuesta || "").trim());
-  const respuesta = ultima?.respuesta ?? item?.respuesta_usuario_inicial;
-  return respuesta ? evaluarCloze(item, respuesta) : null;
+const CONTEXTOS_REPASO = ["corrigiendo_errores", "repaso_aciertos"];
+
+// Veces que se ha fallado cada hueco en todas las respuestas guardadas.
+export const contarFallosPorHuecoCloze = (item) => {
+  const historial = Array.isArray(item?.historial_respuestas)
+    ? item.historial_respuestas
+    : [];
+  // Datos antiguos: el primer intento puede no estar en el historial.
+  const faltaPrimerIntento = historial.every((intento) =>
+    CONTEXTOS_REPASO.includes(intento?.contexto),
+  );
+  const intentos = faltaPrimerIntento
+    ? [
+        {
+          respuesta:
+            item?.respuesta_usuario_inicial ?? item?.respuesta_usuario,
+        },
+        ...historial,
+      ]
+    : historial;
+
+  const fallos = [];
+  for (const intento of intentos) {
+    const respuesta = intento?.respuesta;
+    if (respuesta === null || respuesta === undefined) continue;
+    // Una respuesta vacía solo cuenta si quedó registrada como incorrecta.
+    if (!String(respuesta).trim() && intento.correcta !== false) continue;
+    evaluarCloze(item, respuesta)?.porHueco.forEach((hueco, indice) => {
+      fallos[indice] = (fallos[indice] || 0) + (hueco.correcta ? 0 : 1);
+    });
+  }
+  return fallos;
 };
 
 export const evaluarCloze = (pregunta, respuestaUsuario) => {
