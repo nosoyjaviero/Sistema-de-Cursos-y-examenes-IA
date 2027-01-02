@@ -86,6 +86,31 @@ class ServidorIATests(unittest.TestCase):
         self.assertTrue(servidor_ia.cliente_permitido("192.168.1.20"))
         self.assertFalse(servidor_ia.cliente_permitido("8.8.8.8"))
 
+    def test_control_de_apagado_rechaza_origenes_y_exige_confirmacion(self):
+        for headers in ({}, {"X-Examinator-Control": "detener-ia", "Origin": "http://localhost"}):
+            pedido = urllib.request.Request(
+                self.url + "/api/control/detener", data=b"", headers=headers,
+            )
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(pedido, timeout=5)
+            self.assertEqual(error.exception.code, 403)
+            error.exception.close()
+
+    def test_control_de_apagado_detiene_el_servidor_local(self):
+        servidor, url = _servir(servidor_ia.ManejadorIA)
+        self.addCleanup(servidor.server_close)
+        pedido = urllib.request.Request(
+            url + "/api/control/detener", data=b"",
+            headers={"X-Examinator-Control": "detener-ia"},
+        )
+        with urllib.request.urlopen(pedido, timeout=5) as respuesta:
+            self.assertTrue(json.load(respuesta)["deteniendo"])
+        for _ in range(100):
+            if servidor._BaseServer__is_shut_down.is_set():
+                break
+            time.sleep(0.01)
+        self.assertTrue(servidor._BaseServer__is_shut_down.is_set())
+
 
 class MotorFalso:
     def __init__(self):

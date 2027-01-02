@@ -273,6 +273,15 @@ class ManejadorIA(BaseHTTPRequestHandler):
             self._json(200, {"ok": self.gestor.cancelar(self._ruta().path.rsplit("/", 1)[-1])})
 
     def do_POST(self):
+        if self._ruta().path == "/api/control/detener":
+            host = self.headers.get("Host", "").split(":")[0]
+            if (not ipaddress.ip_address(self.client_address[0]).is_loopback
+                    or host != "127.0.0.1" or self.headers.get("Origin")
+                    or self.headers.get("X-Examinator-Control") != "detener-ia"):
+                return self._error(403, "El control solo está disponible en esta PC.")
+            self._json(200, {"deteniendo": True})
+            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            return
         if self._ruta().path == "/api/transcripcion":
             if self._permitido():
                 self._crear_transcripcion()

@@ -27,6 +27,13 @@ aunque cada uno sincronice con una PC distinta.
 3. En el teléfono (con un APK nuevo), elige **Servidor de IA de la red** en los
    modelos locales.
 
+En la PC también puedes iniciar o pausar el servidor desde **Configuración →
+Servidor de IA de la red**. Si ya está activo, no se abre otra ventana. Al
+pausarlo se interrumpen las solicitudes y transcripciones de la red, pero Ollama
+sigue activo. Transcripciones no lo reiniciará automáticamente hasta reanudarlo
+o reiniciar Examinator. Si se inició con una versión anterior, cierra su ventana
+y vuelve a iniciarlo para habilitar el control.
+
 Si el modelo solicitado no está en el servidor, se usa otro instalado; para
 fijar cuál: `iniciar_servidor_ia.bat --modelo NOMBRE`. En una PC cliente, la
 variable `EXAMINATOR_IA_URL` fija la dirección (por ejemplo
@@ -56,7 +63,8 @@ solo el `.txt`.
    También se descargan la primera vez que se usan; `large-v3-turbo` es el
    recomendado. Las descargas de la PC continúan mientras Examinator siga abierto.
 3. Al abrir **Transcripciones** desde la PC, Examinator intenta iniciar el
-   servidor de red si no está activo. Mantén abierta su ventana para compartirlo.
+   servidor de red si no está activo ni pausado. Si tiene una ventana, mantenla
+   abierta para compartirlo.
 
 **Desde otros equipos de la red:** compila la web (`npm run build` en
 `examinator-web`), abre Transcripciones en la PC o ejecuta

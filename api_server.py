@@ -222,6 +222,7 @@ def _request_is_local(request):
 
 
 _inicio_servidor_ia_lock = threading.Lock()
+_servidor_ia_pausado = False
 _reinicio_android_lock = threading.Lock()
 _reinicio_android_solicitado = False
 
@@ -266,21 +267,60 @@ def iniciar_servidor_android(request: Request):
     return {"iniciando": True}
 
 
+def _servidor_ia_disponible():
+    try:
+        respuesta = requests.get("http://127.0.0.1:11500/api/transcripcion/salud", timeout=1)
+        return respuesta.ok and respuesta.json().get("servicio") == "examinator-ia"
+    except (requests.RequestException, ValueError):
+        return False
+
+
+@app.get("/api/servidor-ia/estado")
+def estado_servidor_ia(request: Request):
+    _exigir_control_local(request)
+    with _inicio_servidor_ia_lock:
+        return {"activo": _servidor_ia_disponible(), "pausado": _servidor_ia_pausado}
+
+
+@app.post("/api/servidor-ia/pausar")
+def pausar_servidor_ia(request: Request):
+    global _servidor_ia_pausado
+    _exigir_control_local(request)
+    with _inicio_servidor_ia_lock:
+        if _servidor_ia_disponible():
+            try:
+                respuesta = requests.post(
+                    "http://127.0.0.1:11500/api/control/detener",
+                    headers={"X-Examinator-Control": "detener-ia"}, timeout=5,
+                )
+                respuesta.raise_for_status()
+            except requests.RequestException as error:
+                raise HTTPException(
+                    status_code=503,
+                    detail="No se pudo detener el servidor de IA. Si se inició con una versión anterior, cierra su ventana y vuelve a iniciarlo.",
+                ) from error
+            import time
+            for _ in range(50):
+                if not _servidor_ia_disponible():
+                    break
+                time.sleep(0.1)
+            else:
+                raise HTTPException(status_code=503, detail="El servidor de IA no se detuvo.")
+        _servidor_ia_pausado = True
+        return {"activo": False, "pausado": True}
+
+
 @app.post("/api/transcripcion/iniciar-servidor")
-def iniciar_servidor_transcripcion(request: Request):
+def iniciar_servidor_transcripcion(request: Request, automatico: bool = False):
+    global _servidor_ia_pausado
     if not _request_is_local(request):
         raise HTTPException(status_code=403, detail="El servidor solo se puede iniciar desde esta PC.")
-    salud = "http://127.0.0.1:11500/api/transcripcion/salud"
-
-    def disponible():
-        try:
-            respuesta = requests.get(salud, timeout=1)
-            return respuesta.ok and respuesta.json().get("servicio") == "examinator-ia"
-        except (requests.RequestException, ValueError):
-            return False
 
     with _inicio_servidor_ia_lock:
-        if disponible():
+        if automatico and _servidor_ia_pausado:
+            return {"pausado": True, "iniciado": False}
+        if _servidor_ia_disponible():
+            _servidor_ia_pausado = False
             return {"url": "http://localhost:11500", "iniciado": False}
         try:
             import faster_whisper  # noqa: F401
@@ -289,9 +329,12 @@ def iniciar_servidor_transcripcion(request: Request):
                 status_code=503,
                 detail="Falta Whisper. Ejecuta instalar_transcripcion.bat y reinicia Examinator.",
             ) from error
+        ejecutable = Path(sys.executable)
+        if os.name == "nt" and ejecutable.name.lower() == "pythonw.exe":
+            ejecutable = ejecutable.with_name("python.exe")
         try:
             proceso = subprocess.Popen(
-                [sys.executable, "-u", str(Path(__file__).resolve().parent / "servidor_ia.py")],
+                [str(ejecutable), "-u", str(Path(__file__).resolve().parent / "servidor_ia.py")],
                 cwd=str(Path(__file__).resolve().parent),
                 creationflags=subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0,
             )
@@ -299,7 +342,8 @@ def iniciar_servidor_transcripcion(request: Request):
             raise HTTPException(status_code=503, detail=f"No se pudo iniciar el servidor: {error}") from error
         import time
         for _ in range(50):
-            if disponible():
+            if _servidor_ia_disponible():
+                _servidor_ia_pausado = False
                 return {"url": "http://localhost:11500", "iniciado": True}
             if proceso.poll() is not None:
                 break

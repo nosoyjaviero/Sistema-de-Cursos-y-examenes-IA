@@ -1,15 +1,22 @@
 /** PC con la que sincronizar. Nunca sustituye la elegida por otra sin preguntar. */
-export function elegirServidor(servidores, elegido, esperaCumplida) {
-  if (elegido) return servidores.find((servidor) => servidor.serverId === elegido) || null;
-  return esperaCumplida && servidores.length === 1 ? servidores[0] : null;
+export function elegirServidor(servidores, elegido, esperaCumplida, nombreElegido = "") {
+  if (!esperaCumplida) return null;
+  if (elegido) {
+    const coincidentes = servidores.filter((servidor) => servidor.serverId === elegido);
+    if (nombreElegido) {
+      return coincidentes.find((servidor) => servidor.name === nombreElegido) || null;
+    }
+    if (coincidentes.length === 1) return coincidentes[0];
+    return null;
+  }
+  return servidores.length === 1 ? servidores[0] : null;
 }
 
 export function agregarServidor(servidores, nuevo) {
-  const otros = servidores.filter((servidor) =>
-    servidor.serverId !== nuevo.serverId && servidor.name !== nuevo.name,
-  );
-  const anterior = servidores.find((servidor) => servidor.serverId === nuevo.serverId);
-  if (anterior && anterior.baseUrl === nuevo.baseUrl && anterior.equipo === nuevo.equipo) {
+  const otros = servidores.filter((servidor) => servidor.name !== nuevo.name);
+  const anterior = servidores.find((servidor) => servidor.name === nuevo.name);
+  if (anterior && anterior.serverId === nuevo.serverId &&
+      anterior.baseUrl === nuevo.baseUrl && anterior.equipo === nuevo.equipo) {
     return servidores;
   }
   return [...otros, nuevo];

@@ -51,6 +51,37 @@ class ArranqueServidorTests(unittest.TestCase):
         self.assertTrue(resultado["iniciado"])
         lanzar.assert_called_once()
 
+    def test_pausar_detiene_servidor_y_bloquea_arranque_automatico(self):
+        cabeceras = [(b"origin", b"http://localhost:5173"), (b"x-examinator-control", b"android")]
+        solicitud = peticion("127.0.0.1", cabeceras)
+        with patch.object(api_server, "_servidor_ia_pausado", False), \
+             patch.object(api_server, "_servidor_ia_disponible", side_effect=[True, False]), \
+             patch("api_server.requests.post") as post, \
+             patch("api_server.subprocess.Popen") as lanzar:
+            self.assertTrue(api_server.pausar_servidor_ia(solicitud)["pausado"])
+            self.assertTrue(api_server.iniciar_servidor_transcripcion(solicitud, automatico=True)["pausado"])
+            lanzar.assert_not_called()
+            post.assert_called_once()
+
+    def test_reanudar_permite_arranque_automatico_de_nuevo(self):
+        with patch.object(api_server, "_servidor_ia_pausado", True), \
+             patch.object(api_server, "_servidor_ia_disponible", return_value=True):
+            self.assertFalse(api_server.iniciar_servidor_transcripcion(peticion("127.0.0.1"))["iniciado"])
+            self.assertFalse(api_server._servidor_ia_pausado)
+
+    def test_pausa_rechaza_control_remoto_y_errores_de_detencion(self):
+        cabeceras = [(b"origin", b"http://localhost:5173"), (b"x-examinator-control", b"android")]
+        with self.assertRaises(HTTPException) as error:
+            api_server.pausar_servidor_ia(peticion("192.168.1.10", cabeceras))
+        self.assertEqual(error.exception.status_code, 403)
+        with patch.object(api_server, "_servidor_ia_pausado", False), \
+             patch.object(api_server, "_servidor_ia_disponible", return_value=True), \
+             patch("api_server.requests.post", side_effect=api_server.requests.ConnectionError):
+            with self.assertRaises(HTTPException) as error:
+                api_server.pausar_servidor_ia(peticion("127.0.0.1", cabeceras))
+            self.assertEqual(error.exception.status_code, 503)
+            self.assertFalse(api_server._servidor_ia_pausado)
+
     def test_control_android_requiere_origen_local_y_confirmacion(self):
         cabeceras = [(b"origin", b"http://localhost:5173"), (b"x-examinator-control", b"android")]
         for solicitud in (

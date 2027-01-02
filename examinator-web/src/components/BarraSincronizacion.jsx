@@ -11,9 +11,9 @@ export function SelectorServidor({ servidores, actual, elegir, buscar }) {
         <strong>Hay {servidores.length} PC con Examinator. Elige la tuya:</strong>
       )}
       {servidores.map((servidor) => (
-        <button key={servidor.serverId} type="button"
-          className={actual?.serverId === servidor.serverId ? "btn-primary" : "btn-secondary"}
-          aria-pressed={actual?.serverId === servidor.serverId}
+        <button key={servidor.name} type="button"
+          className={actual?.name === servidor.name ? "btn-primary" : "btn-secondary"}
+          aria-pressed={actual?.name === servidor.name}
           onClick={() => elegir(servidor)}>
           🖥️ {servidor.equipo || servidor.name} · {servidor.host}
         </button>

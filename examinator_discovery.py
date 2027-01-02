@@ -33,7 +33,8 @@ class ExaminatorDiscovery:
 
         address = _lan_ipv4_address()
         instance = f"Examinator-{server_id[:11 if rol else 8]}.{SERVICE_TYPE}"
-        server = f"examinator-{server_id}.local."
+        address_label = socket.inet_ntoa(address).replace(".", "-")
+        server = f"examinator-{server_id}-{address_label}.local."
         properties = {
             "serverId": server_id.encode("ascii"),
             "protocol": b"1",

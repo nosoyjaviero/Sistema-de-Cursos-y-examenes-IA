@@ -55,6 +55,7 @@ import {
 import BusquedaPestana from "./components/BusquedaPestana";
 import ModelosLocales from "./components/ModelosLocales";
 import ServidorAndroidPC from "./components/ServidorAndroidPC";
+import ServidorIAPC from "./components/ServidorIAPC";
 import CertificadoSincronizacion from "./components/CertificadoSincronizacion";
 import PreguntaLatexStudio from "./components/PreguntaLatexStudio";
 import VistaGraficasPractica from "./components/VistaGraficasPractica";
@@ -725,12 +726,13 @@ function App() {
   const [servidorElegido, setServidorElegido] = useState(
     () => localStorage.getItem("examinator_servidor_elegido") || "",
   );
+  const [nombreServidorElegido, setNombreServidorElegido] = useState("");
   // Margen para que aparezcan otras PC antes de conectar sola con la única encontrada.
   const [esperaServidores, setEsperaServidores] = useState(false);
   const [busquedaServidores, setBusquedaServidores] = useState(0);
   const servidorDetectado = useMemo(
-    () => elegirServidor(servidoresPC, servidorElegido, esperaServidores),
-    [servidoresPC, servidorElegido, esperaServidores],
+    () => elegirServidor(servidoresPC, servidorElegido, esperaServidores, nombreServidorElegido),
+    [servidoresPC, servidorElegido, esperaServidores, nombreServidorElegido],
   );
   const [faseSincronizacion, setFaseSincronizacion] = useState({ tipo: "buscando" });
   const [servidorIAPC, setServidorIAPC] = useState(null);
@@ -1222,8 +1224,9 @@ function App() {
   const elegirPC = (servidor) => {
     localStorage.setItem("examinator_servidor_elegido", servidor.serverId);
     servidoresRechazadosRef.current.delete(servidor.serverId);
-    if (servidor.serverId !== servidorDetectado?.serverId) setServidorIAPC(null);
+    if (servidor.name !== servidorDetectado?.name) setServidorIAPC(null);
     setServidorElegido(servidor.serverId);
+    setNombreServidorElegido(servidor.name);
   };
 
   const selectorServidor = {
@@ -1240,9 +1243,12 @@ function App() {
         ? "Tu PC habitual no aparece. Confirma si quieres sincronizar con otra."
         : "Elige con qué PC sincronizar."
       : estadoSincronizacion,
-    reintentar: servidorDetectado || SERVIDOR_PC_CONFIGURADO
-      ? () => void ejecutarSincronizacionMovil(true, servidorDetectado)
-      : () => void buscarServidores(),
+    reintentar: () => {
+      if (!servidorDetectado && !hayServidores && SERVIDOR_PC_CONFIGURADO) {
+        void ejecutarSincronizacionMovil(true);
+      }
+      void buscarServidores();
+    },
     selector: selectorServidor,
   };
 
@@ -77863,6 +77869,7 @@ Devuelve SOLO este JSON:
             <ModelosWhisper base={ES_APP_ANDROID ? "" : getApiBaseUrl()} />
 
             {!ES_APP_ANDROID && <ServidorAndroidPC />}
+            {!ES_APP_ANDROID && <ServidorIAPC />}
 
             {ES_APP_ANDROID && (
               <>
@@ -78168,6 +78175,7 @@ Devuelve SOLO este JSON:
                     className="btn-primary"
                     disabled={
                       (!SERVIDOR_PC_CONFIGURADO && !servidorDetectado) ||
+                      (hayServidores && !servidorDetectado) ||
                       sincronizacionEnCurso.current
                     }
                     onClick={() =>

@@ -127,11 +127,13 @@ export default function Transcripciones({ base = "", iniciarServidor = false }) 
   useEffect(() => {
     if (!iniciarServidor) return undefined;
     let activo = true;
-    fetch(`${base}/api/transcripcion/iniciar-servidor`, { method: "POST" })
+    fetch(`${base}/api/transcripcion/iniciar-servidor?automatico=true`, { method: "POST" })
       .then(async (respuesta) => {
         const datos = await respuesta.json();
         if (!respuesta.ok) throw new Error(datos.detail || `Error ${respuesta.status}`);
-        if (activo) setEstadoServidor("Servidor de red activo: http://localhost:11500");
+        if (activo) setEstadoServidor(datos.pausado
+          ? "El servidor de IA está pausado. Puedes reanudarlo en Configuración."
+          : "Servidor de red activo: http://localhost:11500");
       })
       .catch((error) => {
         if (activo) setEstadoServidor(`No se pudo iniciar el servidor de red: ${error.message}`);
