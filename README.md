@@ -115,6 +115,13 @@ Al ejecutar **`iniciar.bat`** por primera vez en una PC:
    - Se crea o actualiza automáticamente la cuenta **`admin`** en `datos_persistentes\examinator_accounts.json`.
 4. En los siguientes arranques, `iniciar.bat` carga todo automáticamente sin volver a preguntar.
 
+Si aparece `ModuleNotFoundError: No module named 'httpx'`, ejecuta en la
+carpeta del proyecto y vuelve a iniciar el servidor:
+
+```bat
+venv\Scripts\python.exe -m pip install "httpx>=0.24.0"
+```
+
 Para sincronizar dispositivos, conecta la PC a la red local antes de iniciar. El
 iniciador actualiza el certificado HTTPS para la IP actual conservando la misma
 autoridad; revisa cualquier advertencia de HTTPS antes de conectar el teléfono.

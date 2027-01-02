@@ -279,6 +279,12 @@ if "!NECESITA_LLAMA!"=="1" (
 )
 
 :: Verificar si las dependencias de Node estan instaladas
+call "%CD%\verificar_httpx.bat" "%CD%\venv\Scripts\python.exe"
+if errorlevel 1 (
+    pause
+    exit /b 1
+)
+
 set "TIENE_NODE=0"
 node --version >nul 2>&1
 if not errorlevel 1 set "TIENE_NODE=1"

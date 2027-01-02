@@ -93,6 +93,12 @@ if not exist "venv\Scripts\activate.bat" (
 set PYTHON_EXE=venv\Scripts\python.exe
 echo       ✅ Entorno virtual listo
 
+call "%~dp0verificar_httpx.bat" "%PYTHON_EXE%"
+if errorlevel 1 (
+    pause
+    exit /b 1
+)
+
 "%PYTHON_EXE%" -c "import zeroconf" >nul 2>&1
 if errorlevel 1 (
     echo       📥 Instalando descubrimiento automático de Examinator...

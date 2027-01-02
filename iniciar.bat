@@ -307,6 +307,12 @@ echo.
 
 :venv_ok
 
+call "%EXAMINATOR_RAIZ%verificar_httpx.bat" "%CD%\venv\Scripts\python.exe"
+if errorlevel 1 (
+    pause
+    exit /b 1
+)
+
 if "!NECESITA_LLAMA!"=="1" (
     echo.
     echo Instalando llama-cpp-python para habilitar modelos GGUF...

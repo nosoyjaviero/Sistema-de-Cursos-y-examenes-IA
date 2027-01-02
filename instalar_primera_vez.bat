@@ -224,7 +224,7 @@ if %GPU_DISPONIBLE% equ 1 (
 
 :: Dependencias del servidor FastAPI
 echo    [INFO] [2/5] Instalando FastAPI y servidor...
-pip install --progress-bar on fastapi uvicorn python-multipart requests beautifulsoup4 zeroconf "cryptography>=42.0.0"
+pip install --progress-bar on fastapi uvicorn python-multipart requests beautifulsoup4 "httpx>=0.24.0" zeroconf "cryptography>=42.0.0"
 if errorlevel 1 goto :pip_install_failed
 echo        [OK] FastAPI instalado
 

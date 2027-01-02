@@ -4,7 +4,68 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import venv
 from pathlib import Path
+
+
+@unittest.skipUnless(os.name == "nt", "El lanzador es específico de Windows.")
+class VerificarHttpxTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.environment = os.environ.copy()
+        self.environment.pop("PYTHONPATH", None)
+        self.environment.pop("PYTHONHOME", None)
+        venv.create(self.root / "venv", with_pip=False)
+        self.python = self.root / "venv" / "Scripts" / "python.exe"
+        self.site = self.root / "venv" / "Lib" / "site-packages"
+        pip = self.site / "pip"
+        pip.mkdir()
+        (pip / "__init__.py").write_text("", encoding="utf-8")
+        (pip / "__main__.py").write_text(
+            "import os, pathlib, sys\n"
+            "assert sys.argv[1:] == ['install', 'httpx>=0.24.0']\n"
+            "site = pathlib.Path(__file__).parent.parent\n"
+            "(site / 'pip_called').touch()\n"
+            "if os.environ.get('PIP_TEST_FAIL'):\n"
+            "    sys.exit(1)\n"
+            "if not os.environ.get('PIP_TEST_NO_MODULE'):\n"
+            "    (site / 'httpx.py').write_text('')\n",
+            encoding="utf-8",
+        )
+
+    def verificar(self):
+        script = Path(__file__).resolve().with_name("verificar_httpx.bat")
+        return subprocess.run(
+            [os.environ["COMSPEC"], "/d", "/c", str(script), str(self.python)],
+            cwd=self.root, env=self.environment, capture_output=True, text=True, timeout=30,
+        )
+
+    def test_instala_dependencia_faltante(self):
+        result = self.verificar()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.site / "httpx.py").exists())
+        self.assertTrue((self.site / "pip_called").exists())
+
+    def test_no_reinstala_dependencia_existente(self):
+        (self.site / "httpx.py").write_text("", encoding="utf-8")
+        result = self.verificar()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.site / "pip_called").exists())
+
+    def test_fallo_de_instalacion_detiene_arranque(self):
+        self.environment["PIP_TEST_FAIL"] = "1"
+        result = self.verificar()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No se pudo instalar httpx", result.stdout)
+        self.assertFalse((self.site / "httpx.py").exists())
+
+    def test_instalacion_sin_modulo_importable_detiene_arranque(self):
+        self.environment["PIP_TEST_NO_MODULE"] = "1"
+        result = self.verificar()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no se puede importar", result.stdout)
 
 
 @unittest.skipUnless(os.name == "nt", "El lanzador es específico de Windows.")
