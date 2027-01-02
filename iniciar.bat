@@ -196,10 +196,10 @@ echo    [4.1] Instalando dependencias base...
 echo       [OK] Dependencias base instaladas
 
 echo    [4.2] Instalando servidor FastAPI y dependencias HTTPS/Red...
-"%VENV_PIP%" install fastapi uvicorn python-multipart requests beautifulsoup4 "cryptography>=42.0.0" "zeroconf>=0.131.0"
+"%VENV_PIP%" install fastapi uvicorn python-multipart requests beautifulsoup4 httpx "cryptography>=42.0.0" "zeroconf>=0.131.0"
 if !errorlevel! neq 0 (
     echo       ADVERTENCIA: Reintentando FastAPI...
-    "%VENV_PIP%" install fastapi uvicorn python-multipart requests beautifulsoup4 "cryptography>=42.0.0" "zeroconf>=0.131.0" --force-reinstall
+    "%VENV_PIP%" install fastapi uvicorn python-multipart requests beautifulsoup4 httpx "cryptography>=42.0.0" "zeroconf>=0.131.0" --force-reinstall
 )
 REM Verificar que FastAPI se instalo
 "%VENV_PYTHON%" -c "import fastapi" >nul 2>&1

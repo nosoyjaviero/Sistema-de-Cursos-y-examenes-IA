@@ -25,6 +25,15 @@ if (-not (Test-Path $pythonExe)) {
 
 Write-Host "Usando Python: $pythonExe" -ForegroundColor Cyan
 
+& $pythonExe -c "import httpx" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "Instalando cliente HTTP para la red de transcripcion..." -ForegroundColor Yellow
+    & $pythonExe -m pip install "httpx>=0.24.0"
+    if ($LASTEXITCODE -ne 0) {
+        throw "No se pudo instalar httpx."
+    }
+}
+
 & $pythonExe -c "import zeroconf" 2>$null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Instalando descubrimiento automático de Examinator..." -ForegroundColor Yellow

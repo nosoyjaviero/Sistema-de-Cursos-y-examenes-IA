@@ -183,7 +183,7 @@ echo.
 call venv\Scripts\activate.bat
 
 echo    [4.1] Instalando servidor FastAPI...
-pip install fastapi uvicorn python-multipart requests beautifulsoup4 --quiet
+pip install fastapi uvicorn python-multipart requests beautifulsoup4 httpx --quiet
 echo       [OK] FastAPI instalado
 
 echo    [4.2] Instalando Flask...
