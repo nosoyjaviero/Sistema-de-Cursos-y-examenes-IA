@@ -133,6 +133,10 @@ HTTPS, el APK debe generarse con la autoridad de la PC correspondiente; instalar
 solo el certificado en Android no sustituye al certificado incluido en el APK.
 Estos cambios en Android requieren compilar e instalar un APK actualizado.
 
+Cada PC tiene su propio identificador de servidor. Si el archivo de
+emparejamientos llega desde otra PC (Git o respaldo global) o cambia el nombre
+del equipo, se genera uno nuevo y hay que volver a vincular el teléfono.
+
 ### Actualizaciones y commits anteriores
 
 Cuando `iniciar.bat` encuentre commits nuevos en `origin/Flashcards`, pregunta si

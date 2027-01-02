@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from mobile_sync_pairing import MobilePairingStore
 
@@ -44,6 +45,19 @@ class MobilePairingStoreTests(unittest.TestCase):
 
         self.assertEqual(restarted_store.server_id, self.store.server_id)
         self.assertTrue(restarted_store.is_authorized(token))
+
+    def test_store_copied_to_another_pc_gets_its_own_identity(self):
+        request = self.store.create_request("Teléfono", "d" * 48)
+        self.store.approve(request["requestId"])
+        token = self.store.request_status(request["requestId"], "d" * 48)["token"]
+
+        with patch("mobile_sync_pairing.socket.gethostname", return_value="otra-pc"):
+            copied = MobilePairingStore(self.store_path)
+            restarted = MobilePairingStore(self.store_path)
+
+        self.assertNotEqual(copied.server_id, self.store.server_id)
+        self.assertFalse(copied.is_authorized(token))
+        self.assertEqual(restarted.server_id, copied.server_id)
 
     def test_rejected_pairing_cannot_be_authorized(self):
         request_secret = "c" * 48

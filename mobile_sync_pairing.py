@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import secrets
+import socket
 import threading
 import time
 import uuid
@@ -37,6 +38,12 @@ class MobilePairingStore:
         tokens = data.get("tokens")
         if not isinstance(server_id, str) or not isinstance(tokens, dict):
             raise ValueError("El archivo de emparejamientos móviles no es válido.")
+        # Un archivo copiado de otra PC (Git, respaldo) no debe clonar su identidad:
+        # dos servidores con el mismo serverId se ocultan entre sí en la red.
+        if data.get("equipo") != socket.gethostname():
+            self._server_id = str(uuid.uuid4())
+            self._save()
+            return
         self._server_id = server_id
         self._tokens = {
             token_hash: str(device_name)
@@ -49,7 +56,11 @@ class MobilePairingStore:
         temporary_path = self.path.with_suffix(f"{self.path.suffix}.tmp")
         temporary_path.write_text(
             json.dumps(
-                {"serverId": self._server_id, "tokens": self._tokens},
+                {
+                    "serverId": self._server_id,
+                    "equipo": socket.gethostname(),
+                    "tokens": self._tokens,
+                },
                 ensure_ascii=False,
                 indent=2,
             ),
