@@ -131,6 +131,23 @@ class DescargaModeloTests(unittest.TestCase):
         with patch("ctranslate2.get_cuda_device_count", side_effect=RuntimeError("controlador")):
             self.assertEqual(motor._dispositivo(), "cpu")
 
+    def test_error_de_memoria_en_gpu_reintenta_en_cpu(self):
+        motor = transcripcion.Motor()
+        with patch.dict("sys.modules", {"faster_whisper": object()}), \
+             patch.object(motor, "_dispositivo", return_value="cuda"), \
+             patch.object(motor, "_transcribir", side_effect=[MemoryError("bad allocation"), "texto"]) as ejecutar:
+            resultado = motor.transcribir("audio", "small", "es", lambda _: None, lambda _: None, threading.Event())
+        self.assertEqual(resultado, "texto")
+        self.assertEqual([llamada.args[3] for llamada in ejecutar.call_args_list], ["cuda", "cpu"])
+
+    def test_error_de_memoria_en_cpu_explicita_como_reintentar(self):
+        motor = transcripcion.Motor()
+        with patch.dict("sys.modules", {"faster_whisper": object()}), \
+             patch.object(motor, "_dispositivo", return_value="cpu"), \
+             patch.object(motor, "_transcribir", side_effect=RuntimeError("bad allocation")):
+            with self.assertRaisesRegex(RuntimeError, "memoria.*Small"):
+                motor.transcribir("audio", "large-v3-turbo", "es", lambda _: None, lambda _: None, threading.Event())
+
     def test_descarga_una_sola_vez_y_publica_el_resultado(self):
         class MotorDescarga:
             def __init__(self):

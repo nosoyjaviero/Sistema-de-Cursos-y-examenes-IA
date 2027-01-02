@@ -32,7 +32,8 @@ Servidor de IA de la red**. Si ya está activo, no se abre otra ventana. Al
 pausarlo se interrumpen las solicitudes y transcripciones de la red, pero Ollama
 sigue activo. Transcripciones no lo reiniciará automáticamente hasta reanudarlo
 o reiniciar Examinator. Si se inició con una versión anterior, cierra su ventana
-y vuelve a iniciarlo para habilitar el control.
+y vuelve a iniciarlo para habilitar el control. El estado se actualiza mientras
+está abierta Configuración; si no se puede consultar, usa **Volver a consultar**.
 
 Si el modelo solicitado no está en el servidor, se usa otro instalado; para
 fijar cuál: `iniciar_servidor_ia.bat --modelo NOMBRE`. En una PC cliente, la
@@ -51,6 +52,10 @@ se apague la pantalla.
 
 La pestaña **🎙️ Transcripciones** convierte audio o video en texto y guarda
 solo el `.txt`.
+
+En Android, al detectar un servidor de IA, su dirección aparece automáticamente.
+Una dirección escrita a mano tiene prioridad. Si Whisper informa falta de memoria,
+cierra otros programas o modelos y prueba un modelo más pequeño, como Small.
 
 **En la PC**
 

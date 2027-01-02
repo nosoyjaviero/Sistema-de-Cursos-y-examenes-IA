@@ -115,12 +115,16 @@ export default function Transcripciones({ base = "", iniciarServidor = false }) 
   const [idioma, setIdioma] = useGuardado("examinator_tr_idioma", "es");
   const [lugar, setLugar] = useGuardado("examinator_tr_lugar", "telefono");
   const [manual, setManual] = useGuardado("examinator_tr_pc", "");
+  const [direccionEnEdicion, setDireccionEnEdicion] = useState(null);
   const [arrastrando, setArrastrando] = useState(false);
   const [estadoServidor, setEstadoServidor] = useState("");
   const entrada = useRef(null);
   const detectado = useSyncExternalStore(suscribirServidorIA, servidorIA);
   const enPC = ES_ANDROID && lugar === "pc";
-  const servidor = enPC ? direccionPC(manual) || detectado?.url || "" : "";
+  const direccionActual = direccionEnEdicion?.editada
+    ? direccionEnEdicion.valor
+    : manual || detectado?.url || "";
+  const servidor = enPC ? direccionPC(direccionActual) || detectado?.url || "" : "";
   const opcionesModelo = enPC || !modelos.length ? MODELOS_BASE : modelos;
 
   useEffect(() => { cola.iniciar(); }, [cola]);
@@ -181,8 +185,17 @@ export default function Transcripciones({ base = "", iniciarServidor = false }) 
             {enPC && (
               <label className="tr-campo">
                 <span>{detectado ? `PC detectada: ${detectado.equipo}` : "Buscando la PC en la red…"}</span>
-                <input type="text" inputMode="url" value={manual} placeholder="IP manual (opcional), ej. 192.168.1.50"
-                  onChange={(evento) => setManual(evento.target.value)} />
+                <input type="text" inputMode="url"
+                  value={direccionActual}
+                  placeholder="IP manual (opcional), ej. 192.168.1.50"
+                  onFocus={() => setDireccionEnEdicion({ editada: false, valor: "" })}
+                  onChange={(evento) => setDireccionEnEdicion({ editada: true, valor: evento.target.value })}
+                  onBlur={() => {
+                    if (direccionEnEdicion?.editada) {
+                      setManual(direccionEnEdicion.valor === detectado?.url ? "" : direccionEnEdicion.valor);
+                    }
+                    setDireccionEnEdicion(null);
+                  }} />
               </label>
             )}
           </>

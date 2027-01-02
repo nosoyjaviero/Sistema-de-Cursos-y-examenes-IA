@@ -109,21 +109,33 @@ class Motor:
             import faster_whisper  # noqa: F401
         except ImportError as error:
             raise RuntimeError(
-                "Falta el motor Whisper. Ejecuta instalar_transcripcion.bat en la PC."
+                f"No se pudo cargar el motor Whisper: {error}. "
+                "Si falta, ejecuta instalar_transcripcion.bat; si falta memoria virtual, "
+                "cierra programas o amplía el archivo de paginación de Windows."
             ) from error
         dispositivo = self._dispositivo()
         try:
-            return self._transcribir(ruta, modelo, idioma, dispositivo, avisar, progreso, cancelado)
-        except Cancelado:
-            raise
-        except (RuntimeError, OSError) as error:
-            if dispositivo == "cpu":
+            try:
+                return self._transcribir(ruta, modelo, idioma, dispositivo, avisar, progreso, cancelado)
+            except Cancelado:
                 raise
-            # Faltan las DLL de CUDA o no cabe en la memoria de la GPU.
-            print(f"AVISO: la GPU falló ({error}); se usa la CPU.")
-            self._sin_gpu = True
-            self.liberar()
-            return self._transcribir(ruta, modelo, idioma, "cpu", avisar, progreso, cancelado)
+            except (RuntimeError, OSError, MemoryError) as error:
+                if dispositivo == "cpu":
+                    raise
+                # Faltan las DLL de CUDA o no cabe en la memoria de la GPU.
+                print(f"AVISO: la GPU falló ({error}); se usa la CPU.")
+                self._sin_gpu = True
+                self.liberar()
+                return self._transcribir(ruta, modelo, idioma, "cpu", avisar, progreso, cancelado)
+        except (MemoryError, RuntimeError) as error:
+            if isinstance(error, MemoryError) or any(
+                texto in str(error).lower() for texto in ("bad allocation", "out of memory")
+            ):
+                raise RuntimeError(
+                    "No hay suficiente memoria para transcribir. Cierra programas o modelos de IA "
+                    "que no uses y vuelve a intentarlo con un modelo Whisper más pequeño, como Small."
+                ) from error
+            raise
 
     def _transcribir(self, ruta, modelo, idioma, dispositivo, avisar, progreso, cancelado):
         self._cargar(modelo, dispositivo, avisar)

@@ -5,6 +5,7 @@ export default function ServidorIAPC() {
   const [activo, setActivo] = useState(null);
   const [ocupado, setOcupado] = useState(false);
   const [aviso, setAviso] = useState("");
+  const [revision, setRevision] = useState(0);
 
   async function solicitar(ruta, method = "GET") {
     const respuesta = await fetch(`${getApiBaseUrl()}${ruta}`, {
@@ -18,12 +19,36 @@ export default function ServidorIAPC() {
   }
 
   useEffect(() => {
+    if (ocupado) return undefined;
     let montado = true;
-    solicitar("/api/servidor-ia/estado")
-      .then((datos) => { if (montado) setActivo(datos.activo); })
-      .catch((error) => { if (montado) setAviso(`No se pudo consultar el servidor de IA: ${error.message}`); });
-    return () => { montado = false; };
-  }, []);
+    let consultando = false;
+    const consultar = async () => {
+      if (consultando) return;
+      consultando = true;
+      try {
+        const datos = await solicitar("/api/servidor-ia/estado");
+        if (montado) {
+          setActivo(datos.activo);
+          setAviso((actual) => actual.startsWith("No se pudo consultar el servidor de IA:") ? "" : actual);
+        }
+      } catch (error) {
+        if (montado) {
+          setActivo(null);
+          setAviso(`No se pudo consultar el servidor de IA: ${error.message}`);
+        }
+      } finally {
+        consultando = false;
+      }
+    };
+    void consultar();
+    const intervalo = window.setInterval(consultar, 10000);
+    window.addEventListener("focus", consultar);
+    return () => {
+      montado = false;
+      window.clearInterval(intervalo);
+      window.removeEventListener("focus", consultar);
+    };
+  }, [ocupado, revision]);
 
   async function cambiar() {
     if (activo && !window.confirm(
@@ -57,6 +82,11 @@ export default function ServidorIAPC() {
       <button type="button" className="btn-primary" disabled={ocupado || activo === null} onClick={cambiar}>
         {ocupado ? "Esperando..." : activo ? "Pausar servidor de IA" : "Iniciar servidor de IA"}
       </button>
+      {activo === null && aviso && (
+        <button type="button" className="btn-secondary" onClick={() => setRevision((actual) => actual + 1)}>
+          Volver a consultar
+        </button>
+      )}
       {aviso && <p role="status">{aviso}</p>}
     </section>
   );
