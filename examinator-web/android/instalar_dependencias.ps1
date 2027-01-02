@@ -1,5 +1,4 @@
-# Instala lo que falte para compilar el APK (JDK 21, Node.js 22 y Android SDK)
-# sin winget ni permisos de administrador. Lo ejecuta "generar apk.bat".
+# Instala lo que falte para compilar el APK. Lo ejecuta "generar apk.bat".
 param(
     [Parameter(Mandatory = $true)][string]$ProyectoAndroid,
     # Archivo .cmd donde se dejan las variables para el .bat que llama
@@ -85,6 +84,77 @@ function Es-Node-Valido($exe) {
             ($version.Major -eq 22 -and $version.Minor -ge 12) -or $version.Major -ge 23)
 }
 
+function Buscar-Docker {
+    $comando = Get-Command docker.exe -ErrorAction SilentlyContinue
+    $candidatos = @(
+        $(if ($comando) { $comando.Source }),
+        "$env:LOCALAPPDATA\Programs\DockerDesktop\resources\bin\docker.exe",
+        "$env:ProgramFiles\Docker\Docker\resources\bin\docker.exe"
+    )
+    $candidatos | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+}
+
+function Buscar-DockerDesktop {
+    @(
+        "$env:LOCALAPPDATA\Programs\DockerDesktop\Docker Desktop.exe",
+        "$env:ProgramFiles\Docker\Docker\Docker Desktop.exe"
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+
+function Obtener-SistemaDocker {
+    $sistema = & $env:ComSpec /d /c 'docker info --format "{{.OSType}}" 2>nul'
+    if ($LASTEXITCODE -eq 0) { return ($sistema | Select-Object -First 1) }
+    return $null
+}
+
+function Preparar-Docker {
+    $docker = Buscar-Docker
+    $desktop = Buscar-DockerDesktop
+    if ($docker) {
+        $env:Path = "$(Split-Path $docker);$env:Path"
+        $sistema = Obtener-SistemaDocker
+        if ($sistema -eq 'linux') { return (Split-Path $docker) }
+        if ($sistema -eq 'windows') { throw 'Docker esta usando contenedores Windows. Cambia a contenedores Linux en Docker Desktop y vuelve a intentarlo.' }
+    }
+
+    if (-not $desktop -and $docker) {
+        throw 'Docker esta instalado pero su motor no responde y no se encontro Docker Desktop. Inicia el motor configurado y vuelve a intentarlo.'
+    }
+    if ($desktop -and -not $docker) {
+        throw 'Docker Desktop esta instalado, pero no se encontro docker.exe. Repara Docker Desktop y vuelve a intentarlo.'
+    }
+    if (-not $desktop) {
+        Write-Host '    Docker Desktop no esta instalado. Descargando el instalador oficial...'
+        $instalador = Join-Path $env:TEMP ("examinator-docker-{0}.exe" -f [guid]::NewGuid())
+        try {
+            Descargar 'https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe' $instalador
+            Write-Host '    Instalando Docker Desktop para el usuario actual con WSL 2...'
+            $proceso = Start-Process -FilePath $instalador -ArgumentList @('install', '--user', '--backend=wsl-2') -Wait -PassThru
+            if ($proceso.ExitCode -ne 0) {
+                throw "El instalador de Docker termino con codigo $($proceso.ExitCode). Si solicita reiniciar, reinicia Windows y vuelve a ejecutar este instalador."
+            }
+        } finally {
+            if (Test-Path $instalador) { Remove-Item -Force $instalador }
+        }
+        $docker = Buscar-Docker
+        $desktop = Buscar-DockerDesktop
+        if (-not $docker -or -not $desktop) { throw 'Docker Desktop no quedo instalado correctamente. Revisa el instalador de Docker y vuelve a intentarlo.' }
+        $env:Path = "$(Split-Path $docker);$env:Path"
+    }
+
+    Write-Host '    Iniciando Docker Desktop. Acepta sus condiciones y completa la configuracion si aparecen.'
+    Start-Process -FilePath $desktop | Out-Null
+    Write-Host '    Esperando hasta 5 minutos a que arranque el motor Linux...'
+    $limite = (Get-Date).AddMinutes(5)
+    do {
+        $sistema = Obtener-SistemaDocker
+        if ($sistema -eq 'linux') { return (Split-Path $docker) }
+        if ($sistema -eq 'windows') { throw 'Docker esta usando contenedores Windows. Cambia a contenedores Linux en Docker Desktop y vuelve a intentarlo.' }
+        Start-Sleep -Seconds 3
+    } while ((Get-Date) -lt $limite)
+    throw 'Docker Desktop no inicio el motor Linux. Revisa sus ventanas, las condiciones de uso, WSL 2 y la virtualizacion; reinicia Windows si se solicita y vuelve a intentarlo. Guia: https://docs.docker.com/desktop/setup/install/windows-install/'
+}
+
 try {
     Write-Host '  - Archivos del proyecto'
     $web = Split-Path $ProyectoAndroid
@@ -94,7 +164,7 @@ try {
                          'android\gradle\wrapper\gradle-wrapper.properties', 'android\variables.gradle',
                          'android\app\build.gradle', 'android\app\src\main\AndroidManifest.xml',
                          'android\app\src\main\cpp\CMakeLists.txt', 'android\app\src\main\cpp\transcripcion.cpp',
-                         'android\npu\compilar-npu-samsung.ps1') {
+                         'android\npu\compilar-npu-samsung.ps1', 'android\npu\build-samsung-dispatch.sh') {
         if (Test-Path "$web\$archivo") { Write-Host "    [OK] $archivo" }
         else {
             Write-Host "    [FALTA] $archivo" -ForegroundColor Red
@@ -114,13 +184,14 @@ try {
         }
     }
 
-    Write-Host '  - NPU de Samsung (opcional)'
-    if (Test-Path "$ProyectoAndroid\app\src\moderno\jniLibs\arm64-v8a\libLiteRtDispatch_Samsung.so") {
+    Write-Host '  - NPU de Samsung (incluida en el APK moderno)'
+    $libreriaSamsung = "$ProyectoAndroid\app\src\moderno\jniLibs\arm64-v8a\libLiteRtDispatch_Samsung.so"
+    $dockerBin = $null
+    if ((Test-Path $libreriaSamsung) -and (Get-Item $libreriaSamsung).Length -gt 0) {
         Write-Host '    [OK] libLiteRtDispatch_Samsung.so'
     } else {
-        & $env:ComSpec /d /c 'docker info >nul 2>&1'
-        if ($LASTEXITCODE -eq 0) { Write-Host '    [OK] Docker activo: la libreria se compilara con Gradle.' }
-        else { Write-Host '    [AVISO] Falta la libreria y Docker no esta activo: Exynos usara la GPU.' -ForegroundColor Yellow }
+        $dockerBin = Preparar-Docker
+        Write-Host '    [OK] Docker con contenedores Linux: Gradle compilara la libreria Samsung.'
     }
 
     Write-Host '  - Java (buscando JDK 17 y 21)'
@@ -238,7 +309,7 @@ try {
         "set `"ANDROID_HOME=$sdk`""
         "set `"ANDROID_SDK_ROOT=$sdk`""
         "set `"ADB_CMD=$sdk\platform-tools\adb.exe`""
-        "set `"PATH=$jdk\bin;$(Split-Path $node);$sdk\platform-tools;%PATH%`""
+        "set `"PATH=$jdk\bin;$(Split-Path $node);$sdk\platform-tools;$(if ($dockerBin) { "$dockerBin;" })%PATH%`""
     )
     # Sin BOM: el .bat trabaja con chcp 65001
     [IO.File]::WriteAllLines($ArchivoEntorno, [string[]]$entorno, (New-Object Text.UTF8Encoding($false)))

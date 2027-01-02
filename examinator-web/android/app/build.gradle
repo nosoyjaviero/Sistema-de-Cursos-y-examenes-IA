@@ -99,13 +99,12 @@ apply from: 'capacitor.build.gradle'
 // La librería NPU de Samsung no se publica: se compila con Docker la primera vez.
 def libreriaNpuSamsung = file('src/moderno/jniLibs/arm64-v8a/libLiteRtDispatch_Samsung.so')
 tasks.register('compilarNpuSamsung', Exec) {
-    onlyIf { !libreriaNpuSamsung.isFile() }
+    onlyIf { !libreriaNpuSamsung.isFile() || libreriaNpuSamsung.length() == 0 }
     commandLine 'powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
         rootProject.file('npu/compilar-npu-samsung.ps1')
-    ignoreExitValue true
     doLast {
-        if (!libreriaNpuSamsung.isFile()) {
-            logger.warn('AVISO: no se pudo compilar la NPU Exynos (¿Docker apagado?). La app usará la GPU en Exynos.')
+        if (!libreriaNpuSamsung.isFile() || libreriaNpuSamsung.length() == 0) {
+            throw new GradleException('No se generó libLiteRtDispatch_Samsung.so; revisa Docker y vuelve a compilar.')
         }
     }
 }

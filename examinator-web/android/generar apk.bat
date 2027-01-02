@@ -132,6 +132,10 @@ if "%DEVICE_FOUND%"=="1" (
         echo.
         echo [AVISO] Fallo la instalacion por ADB. Generando el archivo APK...
         call :BUILD_APK
+        if errorlevel 1 (
+            pause
+            exit /b 1
+        )
     )
 ) else (
     echo.
@@ -139,6 +143,10 @@ if "%DEVICE_FOUND%"=="1" (
     echo Generando APK variante MODERNO ^(Gemini Nano / AICore^)...
     echo.
     call :BUILD_APK
+    if errorlevel 1 (
+        pause
+        exit /b 1
+    )
 )
 
 echo.
@@ -153,9 +161,10 @@ if %errorlevel%==0 (
     echo [LISTO] APK generado correctamente en:
     echo !APK_DIR!\app-moderno-debug.apk
     if exist "!APK_DIR!" start "" explorer "!APK_DIR!"
+    exit /b 0
 ) else (
     echo.
     echo [ERROR] No se pudo compilar el APK. Revisa los errores de Gradle arriba.
     echo Las dependencias ya se verificaron; el fallo esta en la compilacion.
 )
-exit /b %errorlevel%
+exit /b 1

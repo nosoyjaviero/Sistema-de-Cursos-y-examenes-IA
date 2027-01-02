@@ -87,7 +87,9 @@ Los modelos se guardan en `%LOCALAPPDATA%\examinator-modelos` y no se vuelven a 
 
 ### Compilar la librería de NPU para Exynos
 
-Google no publica precompilada `libLiteRtDispatch_Samsung.so`. En Windows, Gradle ejecuta `android\npu\compilar-npu-samsung.ps1` si falta el archivo (requiere Docker en ejecución). También se puede lanzar a mano:
+Google no publica precompilada `libLiteRtDispatch_Samsung.so`. El APK moderno la incluye aunque el teléfono conectado no tenga una NPU compatible. Si falta, `android\generar apk.bat` busca Docker, inicia Docker Desktop o instala la versión oficial para el usuario actual con WSL 2; después Gradle compila la biblioteca. La primera compilación descarga varios GB. Docker puede pedir que aceptes sus condiciones, actives WSL 2 o la virtualización y reinicies Windows. Si Docker ya existe pero usa otro motor, inicia ese motor con contenedores Linux. Si no se puede generar la biblioteca, la compilación moderna falla en lugar de producir un APK incompleto.
+
+Para compilarla a mano se necesita Docker funcionando con contenedores Linux:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File android\npu\compilar-npu-samsung.ps1

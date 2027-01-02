@@ -41,7 +41,10 @@ cmake --preset android-arm64 \
 cmake --build cmake_build_android_arm64 --target dispatch_api_samsung_so -j"$(nproc)"
 
 lib=$(find cmake_build_android_arm64 -name libLiteRtDispatch_Samsung.so | head -n 1)
-"$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-unneeded "$lib" -o /salida/libLiteRtDispatch_Samsung.so
+temporal=$(mktemp /salida/libLiteRtDispatch_Samsung.so.XXXXXX)
+trap 'rm -f "$temporal"' EXIT
+"$ANDROID_NDK_HOME"/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip --strip-unneeded "$lib" -o "$temporal"
 # Queda enlazada con libLiteRt.so sin usar ningún símbolo, y esa librería no va en el APK.
-patchelf --remove-needed libLiteRt.so /salida/libLiteRtDispatch_Samsung.so
+patchelf --remove-needed libLiteRt.so "$temporal"
+mv -f "$temporal" /salida/libLiteRtDispatch_Samsung.so
 ls -l /salida/libLiteRtDispatch_Samsung.so
