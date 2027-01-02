@@ -7,7 +7,7 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import ia_remota
 import servidor_ia
@@ -275,6 +275,13 @@ class TranscripcionTests(unittest.TestCase):
 
 
 class IARemotaTests(unittest.TestCase):
+    def setUp(self):
+        self.carpeta_config = tempfile.TemporaryDirectory()
+        self.addCleanup(self.carpeta_config.cleanup)
+        parche = patch.object(ia_remota, "CONFIGURACION_CLIENTE", Path(self.carpeta_config.name) / "cliente.json")
+        parche.start()
+        self.addCleanup(parche.stop)
+
     @patch.dict("os.environ", {"EXAMINATOR_IA_URL": "local"})
     def test_la_variable_local_ignora_el_servidor_de_la_red(self):
         self.assertEqual(ia_remota.url_ollama(), ia_remota.OLLAMA_LOCAL)
@@ -287,6 +294,66 @@ class IARemotaTests(unittest.TestCase):
                 self.assertEqual(ia_remota.url_ollama(), "http://192.168.1.9:11500")
             with patch("ia_remota._responde", return_value=False):
                 self.assertEqual(ia_remota.url_ollama(), ia_remota.OLLAMA_LOCAL)
+
+    @patch.dict("os.environ", {"EXAMINATOR_IA_URL": ""})
+    def test_configuracion_manual_persiste_y_no_recurre_a_ollama_local(self):
+        ia_remota.guardar_configuracion("manual", " http://192.168.1.9:11500/ ")
+        self.assertEqual(ia_remota.cargar_configuracion(), {"modo": "manual", "url": "http://192.168.1.9:11500"})
+        with patch("ia_remota._responde", return_value=False), patch("ia_remota.iniciar") as iniciar:
+            self.assertEqual(ia_remota.url_ollama(), "http://192.168.1.9:11500")
+            iniciar.assert_not_called()
+        ia_remota.guardar_configuracion("local")
+        self.assertEqual(ia_remota.url_ollama(), ia_remota.OLLAMA_LOCAL)
+
+    @patch.dict("os.environ", {"EXAMINATOR_IA_URL": ""})
+    def test_al_elegir_pc_manual_se_detiene_la_busqueda_y_se_ignoran_eventos_antiguos(self):
+        zeroconf, navegador = Mock(), Mock()
+        with patch("ia_remota.Zeroconf", return_value=zeroconf), \
+             patch("ia_remota.ServiceBrowser", return_value=navegador) as crear_navegador:
+            ia_remota._buscar(ia_remota._generacion)
+            escucha = crear_navegador.call_args.args[2]
+            info = Mock(properties={b"rol": b"ia"}, port=11500)
+            info.parsed_addresses.return_value = ["192.168.1.9"]
+            zeroconf.get_service_info.return_value = info
+            escucha.add_service(zeroconf, "tipo", "pc")
+            self.assertIn("pc", ia_remota._servidores)
+
+            ia_remota.guardar_configuracion("manual", "http://192.168.1.9:11500")
+            navegador.cancel.assert_called_once()
+            zeroconf.close.assert_called_once()
+            escucha.add_service(zeroconf, "tipo", "pc")
+            self.assertEqual(ia_remota._servidores, {})
+            with patch("ia_remota.threading.Thread") as hilo:
+                ia_remota.iniciar()
+                hilo.assert_not_called()
+            self.assertEqual(ia_remota.url_ollama(), "http://192.168.1.9:11500")
+
+    @patch.dict("os.environ", {"EXAMINATOR_IA_URL": ""})
+    def test_busqueda_que_termina_de_iniciar_despues_de_elegir_pc_se_cierra(self):
+        zeroconf, navegador = Mock(), Mock()
+
+        def crear_navegador(*_args):
+            ia_remota.guardar_configuracion("manual", "http://192.168.1.9:11500")
+            return navegador
+
+        with patch("ia_remota.Zeroconf", return_value=zeroconf), \
+             patch("ia_remota.ServiceBrowser", side_effect=crear_navegador):
+            ia_remota._buscar(ia_remota._generacion)
+        navegador.cancel.assert_called_once()
+        zeroconf.close.assert_called_once()
+
+    @patch.dict("os.environ", {"EXAMINATOR_IA_URL": "local"})
+    def test_variable_de_entorno_tiene_prioridad_sobre_configuracion(self):
+        ia_remota.guardar_configuracion("manual", "http://192.168.1.9:11500")
+        self.assertEqual(ia_remota.url_ollama(), ia_remota.OLLAMA_LOCAL)
+
+    def test_rechaza_direcciones_invalidas_sin_sobrescribir_configuracion(self):
+        ia_remota.guardar_configuracion("local")
+        for url in ("", "192.168.1.9:11500", "file://host", "http://host/ruta",
+                    "http://usuario:clave@host", "http://host:99999", "http://host?x=1"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                ia_remota.guardar_configuracion("manual", url)
+        self.assertEqual(ia_remota.cargar_configuracion()["modo"], "local")
 
 
 if __name__ == "__main__":

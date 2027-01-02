@@ -6,17 +6,32 @@ export default function ServidorIAPC() {
   const [ocupado, setOcupado] = useState(false);
   const [aviso, setAviso] = useState("");
   const [revision, setRevision] = useState(0);
+  const [conexion, setConexion] = useState(null);
+  const [avisoConexion, setAvisoConexion] = useState("");
+  const [ocupadoConexion, setOcupadoConexion] = useState(false);
 
-  async function solicitar(ruta, method = "GET") {
+  async function solicitar(ruta, method = "GET", cuerpo) {
     const respuesta = await fetch(`${getApiBaseUrl()}${ruta}`, {
       method,
-      headers: { "X-Examinator-Control": "android" },
+      headers: {
+        "X-Examinator-Control": "android",
+        ...(cuerpo ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(cuerpo ? { body: JSON.stringify(cuerpo) } : {}),
       cache: "no-store",
     });
     const datos = await respuesta.json();
     if (!respuesta.ok) throw new Error(datos.detail || `Error HTTP ${respuesta.status}`);
     return datos;
   }
+
+  useEffect(() => {
+    let montado = true;
+    solicitar("/api/servidor-ia/conexion")
+      .then((datos) => { if (montado) setConexion(datos); })
+      .catch((error) => { if (montado) setAvisoConexion(`No se pudo consultar la conexión: ${error.message}`); });
+    return () => { montado = false; };
+  }, []);
 
   useEffect(() => {
     if (ocupado) return undefined;
@@ -75,9 +90,78 @@ export default function ServidorIAPC() {
     }
   }
 
+  async function guardarConexion(evento) {
+    evento.preventDefault();
+    setOcupadoConexion(true);
+    setAvisoConexion("");
+    try {
+      const datos = await solicitar("/api/servidor-ia/conexion", "POST", conexion);
+      setConexion(datos);
+      setAvisoConexion("Conexión guardada. Reinicia Examinator para cargar los modelos del servidor elegido.");
+    } catch (error) {
+      setAvisoConexion(`No se pudo guardar la conexión: ${error.message}`);
+    } finally {
+      setOcupadoConexion(false);
+    }
+  }
+
+  async function comprobarConexion() {
+    setOcupadoConexion(true);
+    setAvisoConexion("");
+    try {
+      const datos = await solicitar("/api/servidor-ia/comprobar-conexion");
+      setAvisoConexion(`Conectado a ${datos.url}. Modelos disponibles: ${datos.modelos}.`);
+    } catch (error) {
+      setAvisoConexion(`No se pudo comprobar la conexión: ${error.message}`);
+    } finally {
+      setOcupadoConexion(false);
+    }
+  }
+
   return (
     <section className="config-section">
       <h2>Servidor de IA de la red</h2>
+      <h3>Usar IA de otra PC</h3>
+      <p>Enciende el servidor de IA en la otra PC y conecta ambos equipos a la misma red.</p>
+      {conexion && (
+        <form onSubmit={guardarConexion}>
+          <label htmlFor="modo-conexion-ia">Conexión para esta PC</label>{" "}
+          <select
+            id="modo-conexion-ia"
+            value={conexion.modo}
+            onChange={(evento) => setConexion({ ...conexion, modo: evento.target.value })}
+          >
+            <option value="automatico">Detectar servidor automáticamente</option>
+            <option value="manual">Indicar dirección del servidor</option>
+            <option value="local">Usar Ollama de esta PC</option>
+          </select>
+          {conexion.modo === "manual" && (
+            <p>
+              <label htmlFor="direccion-conexion-ia">Dirección del servidor de IA</label>{" "}
+              <input
+                id="direccion-conexion-ia"
+                type="url"
+                placeholder="http://192.168.1.35:11500"
+                value={conexion.url}
+                onChange={(evento) => setConexion({ ...conexion, url: evento.target.value })}
+                required
+              />
+              {" "}La dirección queda guardada sin búsqueda continua ni cambio automático
+              a otra PC u Ollama local. Si la PC no responde, comprueba la conexión
+              o actualiza su dirección.
+            </p>
+          )}
+          {conexion.variable_activa && <p>La variable EXAMINATOR_IA_URL tiene prioridad sobre esta configuración.</p>}
+          <p>
+            <button type="submit" className="btn-primary" disabled={ocupadoConexion}>Guardar conexión</button>{" "}
+            <button type="button" className="btn-secondary" disabled={ocupadoConexion} onClick={comprobarConexion}>
+              Comprobar conexión guardada
+            </button>
+          </p>
+        </form>
+      )}
+      {avisoConexion && <p role="status">{avisoConexion}</p>}
+      <h3>Compartir IA de esta PC</h3>
       <p>Comparte Ollama y Whisper con otros equipos. Estado: {activo === null ? "desconocido" : activo ? "activo" : "detenido"}.</p>
       <button type="button" className="btn-primary" disabled={ocupado || activo === null} onClick={cambiar}>
         {ocupado ? "Esperando..." : activo ? "Pausar servidor de IA" : "Iniciar servidor de IA"}

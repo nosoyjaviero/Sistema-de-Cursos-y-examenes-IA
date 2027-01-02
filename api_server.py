@@ -56,6 +56,7 @@ from fastapi.staticfiles import StaticFiles
 from zeroconf import EventLoopBlocked
 from starlette.concurrency import run_in_threadpool
 from generacion_bloques import OLLAMA_NUM_CTX, generar_por_bloques
+import ia_remota
 from ia_remota import url_ollama
 import transcripcion
 
@@ -280,6 +281,38 @@ def estado_servidor_ia(request: Request):
     _exigir_control_local(request)
     with _inicio_servidor_ia_lock:
         return {"activo": _servidor_ia_disponible(), "pausado": _servidor_ia_pausado}
+
+
+@app.get("/api/servidor-ia/conexion")
+def obtener_conexion_ia(request: Request):
+    _exigir_control_local(request)
+    config = ia_remota.cargar_configuracion()
+    return {**config, "variable_activa": bool(os.environ.get("EXAMINATOR_IA_URL", "").strip())}
+
+
+@app.post("/api/servidor-ia/conexion")
+def configurar_conexion_ia(request: Request, config: dict):
+    _exigir_control_local(request)
+    try:
+        guardada = ia_remota.guardar_configuracion(config.get("modo"), config.get("url", ""))
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    return {**guardada, "variable_activa": bool(os.environ.get("EXAMINATOR_IA_URL", "").strip())}
+
+
+@app.get("/api/servidor-ia/comprobar-conexion")
+def comprobar_conexion_ia(request: Request):
+    _exigir_control_local(request)
+    url = url_ollama()
+    try:
+        respuesta = requests.get(f"{url}/api/tags", timeout=5)
+        respuesta.raise_for_status()
+        modelos = respuesta.json()["models"]
+        if not isinstance(modelos, list):
+            raise ValueError("Lista de modelos inválida")
+    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
+        raise HTTPException(status_code=503, detail=f"No se pudo consultar la IA en {url}: {error}") from error
+    return {"url": url, "modelos": len(modelos)}
 
 
 @app.post("/api/servidor-ia/pausar")
@@ -801,6 +834,19 @@ def verificar_y_arrancar_ollama():
     import os
     import shutil
     
+    url = url_ollama()
+    if url != ia_remota.OLLAMA_LOCAL:
+        try:
+            response = requests.get(f"{url}/api/tags", timeout=5)
+            response.raise_for_status()
+            OLLAMA_DISPONIBLE = True
+            print(f"✅ Servidor de IA disponible: {url}")
+            return True
+        except requests.RequestException as error:
+            print(f"⚠️ No se pudo conectar al servidor de IA {url}: {error}")
+            OLLAMA_DISPONIBLE = False
+            return False
+
     try:
         # Verificar si Ollama responde
         response = requests.get("http://localhost:11434/api/tags", timeout=2)

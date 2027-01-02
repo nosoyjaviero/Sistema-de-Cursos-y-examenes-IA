@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
@@ -92,6 +93,56 @@ class ArranqueServidorTests(unittest.TestCase):
             with self.assertRaises(HTTPException) as error:
                 api_server.estado_servidor_android(solicitud)
             self.assertEqual(error.exception.status_code, 403)
+
+    def test_configuracion_ia_requiere_control_local_y_valida_direccion(self):
+        cabeceras = [(b"origin", b"http://localhost:5173"), (b"x-examinator-control", b"android")]
+        with self.assertRaises(HTTPException) as error:
+            api_server.configurar_conexion_ia(peticion("192.168.1.10", cabeceras), {"modo": "local"})
+        self.assertEqual(error.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as error:
+            api_server.configurar_conexion_ia(
+                peticion("127.0.0.1", cabeceras), {"modo": "manual", "url": "no es una URL"},
+            )
+        self.assertEqual(error.exception.status_code, 400)
+
+    @patch("api_server.url_ollama", return_value="http://192.168.1.9:11500")
+    @patch("api_server.requests.get")
+    @patch("api_server.subprocess.Popen")
+    def test_arranque_detecta_servidor_remoto_sin_ollama_local(self, lanzar, get, _url):
+        get.return_value = Mock()
+        with patch.object(api_server, "OLLAMA_DISPONIBLE", False):
+            self.assertTrue(api_server.verificar_y_arrancar_ollama())
+            self.assertTrue(api_server.OLLAMA_DISPONIBLE)
+        get.assert_called_once_with("http://192.168.1.9:11500/api/tags", timeout=5)
+        lanzar.assert_not_called()
+
+    @patch("api_server.url_ollama", return_value="http://192.168.1.9:11500")
+    @patch("api_server.requests.get", side_effect=ConnectionError("sin conexión"))
+    def test_comprobar_conexion_informa_error(self, get, _url):
+        cabeceras = [(b"origin", b"http://localhost:5173"), (b"x-examinator-control", b"android")]
+        get.side_effect = api_server.requests.ConnectionError("sin conexión")
+        with self.assertRaises(HTTPException) as error:
+            api_server.comprobar_conexion_ia(peticion("127.0.0.1", cabeceras))
+        self.assertEqual(error.exception.status_code, 503)
+
+    def test_cliente_configura_y_carga_modelos_de_servidor_remoto(self):
+        from test_servidor_ia import OllamaFalso, _servir
+
+        servidor, url = _servir(OllamaFalso)
+        self.addCleanup(servidor.server_close)
+        self.addCleanup(servidor.shutdown)
+        cabeceras = [(b"origin", b"http://localhost:5173"), (b"x-examinator-control", b"android")]
+        solicitud = peticion("127.0.0.1", cabeceras)
+        with tempfile.TemporaryDirectory() as carpeta, \
+             patch.object(api_server.ia_remota, "CONFIGURACION_CLIENTE", Path(carpeta) / "cliente.json"), \
+             patch.dict(os.environ, {"EXAMINATOR_IA_URL": ""}), \
+             patch.object(api_server, "OLLAMA_DISPONIBLE", False), \
+             patch.object(api_server, "MODELOS_OLLAMA_DISPONIBLES", []):
+            api_server.configurar_conexion_ia(solicitud, {"modo": "manual", "url": url})
+            self.assertEqual(api_server.obtener_conexion_ia(solicitud)["url"], url)
+            self.assertEqual(api_server.comprobar_conexion_ia(solicitud)["modelos"], 2)
+            self.assertTrue(api_server.verificar_y_arrancar_ollama())
+            self.assertEqual(api_server.obtener_modelos_ollama(), ["nomic-embed-text:latest", "llama3:8b"])
 
     def test_estado_android_exige_https_y_anuncio_seguro(self):
         cabeceras = [(b"origin", b"http://localhost:5173"), (b"x-examinator-control", b"android")]

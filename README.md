@@ -21,9 +21,15 @@ aunque cada uno sincronice con una PC distinta.
 
 1. En la PC con los modelos, ejecuta **`iniciar_servidor_ia.bat`** (requiere
    Python y Ollama). Permite el acceso en redes privadas si lo pide el firewall.
-2. Las demás PC lo detectan solas y generan y califican con él cuando usan el
-   motor Ollama. Deben tener esta versión del código; si no está disponible,
-   vuelven a su Ollama local.
+2. En cada PC cliente, abre **Configuración → Servidor de IA de la red → Usar IA
+   de otra PC**. La detección automática usa el servidor disponible y, si no lo
+   encuentra, Ollama local. También puedes indicar manualmente la dirección de la
+   PC servidora, por ejemplo `http://192.168.1.35:11500`: guarda, comprueba la
+   conexión y reinicia Examinator para cargar sus modelos. Con dirección manual
+   se detiene la búsqueda de servidores y no cambia a otra PC ni a Ollama local
+   si el servidor deja de responder; usa **Comprobar conexión guardada** cuando
+   quieras verificarlo. Si cambia la IP de la PC servidora, actualiza la dirección.
+   Ambas PC necesitan esta versión del código y estar en la misma red.
 3. En el teléfono (con un APK nuevo), elige **Servidor de IA de la red** en los
    modelos locales.
 
@@ -39,6 +45,7 @@ Si el modelo solicitado no está en el servidor, se usa otro instalado; para
 fijar cuál: `iniciar_servidor_ia.bat --modelo NOMBRE`. En una PC cliente, la
 variable `EXAMINATOR_IA_URL` fija la dirección (por ejemplo
 `http://192.168.1.35:11500`) o, con el valor `local`, desactiva la detección.
+Esta variable tiene prioridad sobre lo elegido en Configuración.
 
 > **Seguridad:** no pide contraseña y usa HTTP sin cifrar. Cualquier equipo de
 > la red puede usar los modelos y alguien en ella podría leer las consultas.
