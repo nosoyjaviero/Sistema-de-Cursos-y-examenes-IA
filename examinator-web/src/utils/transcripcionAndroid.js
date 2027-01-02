@@ -2,7 +2,7 @@
 // (TranscripcionPlugin), así que continúa aunque se salga de la aplicación.
 import { registerPlugin } from "@capacitor/core";
 
-const Transcripcion = registerPlugin("Transcripcion");
+export const Transcripcion = registerPlugin("Transcripcion");
 const ESPERA_MS = 1000;
 
 export function direccionPC(texto) {

@@ -221,6 +221,53 @@ def _request_is_local(request):
         return False
 
 
+_inicio_servidor_ia_lock = threading.Lock()
+
+
+@app.post("/api/transcripcion/iniciar-servidor")
+def iniciar_servidor_transcripcion(request: Request):
+    if not _request_is_local(request):
+        raise HTTPException(status_code=403, detail="El servidor solo se puede iniciar desde esta PC.")
+    salud = "http://127.0.0.1:11500/api/transcripcion/salud"
+
+    def disponible():
+        try:
+            respuesta = requests.get(salud, timeout=1)
+            return respuesta.ok and respuesta.json().get("servicio") == "examinator-ia"
+        except (requests.RequestException, ValueError):
+            return False
+
+    with _inicio_servidor_ia_lock:
+        if disponible():
+            return {"url": "http://localhost:11500", "iniciado": False}
+        try:
+            import faster_whisper  # noqa: F401
+        except ImportError as error:
+            raise HTTPException(
+                status_code=503,
+                detail="Falta Whisper. Ejecuta instalar_transcripcion.bat y reinicia Examinator.",
+            ) from error
+        try:
+            proceso = subprocess.Popen(
+                [sys.executable, "-u", str(Path(__file__).resolve().parent / "servidor_ia.py")],
+                cwd=str(Path(__file__).resolve().parent),
+                creationflags=subprocess.CREATE_NEW_CONSOLE if os.name == "nt" else 0,
+            )
+        except OSError as error:
+            raise HTTPException(status_code=503, detail=f"No se pudo iniciar el servidor: {error}") from error
+        import time
+        for _ in range(50):
+            if disponible():
+                return {"url": "http://localhost:11500", "iniciado": True}
+            if proceso.poll() is not None:
+                break
+            time.sleep(0.5)
+        raise HTTPException(
+            status_code=503,
+            detail="El servidor LAN no arrancó. Comprueba el puerto 11500 y la ventana del servidor.",
+        )
+
+
 @app.middleware("http")
 async def require_pairing_for_lan_requests(request: Request, call_next):
     path = request.url.path

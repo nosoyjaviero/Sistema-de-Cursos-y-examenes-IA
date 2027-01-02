@@ -65,6 +65,12 @@ class Motor:
                 pass
         return descargados
 
+    def descargar_modelo(self, nombre, avisar):
+        from faster_whisper.utils import download_model
+
+        avisar("descargando_modelo")
+        download_model(nombre)
+
     def _cargar(self, nombre, dispositivo, avisar):
         if self._cargado == (nombre, dispositivo):
             return
@@ -91,7 +97,12 @@ class Motor:
         _preparar_cuda()
         import ctranslate2
 
-        return "cuda" if ctranslate2.get_cuda_device_count() else "cpu"
+        try:
+            return "cuda" if ctranslate2.get_cuda_device_count() else "cpu"
+        except (RuntimeError, OSError) as error:
+            print(f"AVISO: CUDA no está disponible ({error}); se usa la CPU.")
+            self._sin_gpu = True
+            return "cpu"
 
     def transcribir(self, ruta, modelo, idioma, avisar, progreso, cancelado):
         try:
@@ -151,6 +162,7 @@ class Trabajo:
         self.error = ""
         self.terminado_en = 0
         self.cancelado = threading.Event()
+        self.solo_modelo = False
 
     def resumen(self):
         return {
@@ -161,6 +173,7 @@ class Trabajo:
             "progreso": self.progreso,
             "texto": self.texto,
             "error": self.error,
+            "solo_modelo": self.solo_modelo,
         }
 
 
@@ -177,11 +190,30 @@ class GestorTranscripciones:
 
     def modelos(self):
         descargados = self.motor.modelos_descargados()
+        with self._cerrojo:
+            descargas = {
+                trabajo.modelo: trabajo.resumen()
+                for trabajo in self._trabajos.values() if trabajo.solo_modelo
+            }
         return [
             {"id": clave, "nombre": nombre, "descargado": clave in descargados,
-             "predeterminado": clave == MODELO_PREDETERMINADO}
+             "predeterminado": clave == MODELO_PREDETERMINADO,
+             "descarga": descargas.get(clave)}
             for clave, nombre in MODELOS.items()
         ]
+
+    def descargar_modelo(self, modelo):
+        trabajo = self.nuevo(f"Modelo {modelo}", modelo, "auto")
+        trabajo.solo_modelo = True
+        with self._cerrojo:
+            existente = next((otro for otro in self._trabajos.values()
+                              if otro is not trabajo and otro.solo_modelo
+                              and otro.modelo == modelo and otro.estado not in TERMINADOS), None)
+            if existente:
+                del self._trabajos[trabajo.id]
+                return existente
+        self.encolar(trabajo)
+        return trabajo
 
     def nuevo(self, nombre, modelo="", idioma="es"):
         """Reserva el trabajo; quien llama escribe el archivo en .ruta y luego lo encola."""
@@ -267,8 +299,11 @@ class GestorTranscripciones:
             trabajo.progreso = porcentaje
 
         try:
-            trabajo.texto = self.motor.transcribir(
-                trabajo.ruta, trabajo.modelo, trabajo.idioma, avisar, progreso, trabajo.cancelado)
+            if trabajo.solo_modelo:
+                self.motor.descargar_modelo(trabajo.modelo, avisar)
+            else:
+                trabajo.texto = self.motor.transcribir(
+                    trabajo.ruta, trabajo.modelo, trabajo.idioma, avisar, progreso, trabajo.cancelado)
             if trabajo.cancelado.is_set():
                 raise Cancelado()
             trabajo.progreso = 100
@@ -290,6 +325,14 @@ def crear_router(gestor):
     @router.get("/modelos")
     async def modelos():
         return {"modelos": await run_in_threadpool(gestor.modelos)}
+
+    @router.post("/modelos/{modelo}")
+    async def descargar_modelo(modelo: str):
+        try:
+            trabajo = gestor.descargar_modelo(modelo)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        return trabajo.resumen()
 
     @router.post("")
     async def crear(request: Request, nombre: str = "audio", modelo: str = "", idioma: str = "es"):

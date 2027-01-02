@@ -109,6 +109,8 @@ class ManejadorIA(BaseHTTPRequestHandler):
 
     def _consultar_transcripcion(self):
         identificador = self._ruta().path.rsplit("/", 1)[-1]
+        if identificador == "salud":
+            return self._json(200, {"servicio": "examinator-ia"})
         if identificador == "modelos":
             return self._json(200, {"modelos": self.gestor.modelos()})
         trabajo = self.gestor.obtener(identificador)

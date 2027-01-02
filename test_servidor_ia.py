@@ -100,6 +100,77 @@ class MotorFalso:
         pass
 
 
+class DescargaModeloTests(unittest.TestCase):
+    def test_controlador_cuda_incompatible_usa_cpu(self):
+        motor = transcripcion.Motor()
+        with patch("ctranslate2.get_cuda_device_count", side_effect=RuntimeError("controlador")):
+            self.assertEqual(motor._dispositivo(), "cpu")
+
+    def test_descarga_una_sola_vez_y_publica_el_resultado(self):
+        class MotorDescarga:
+            def __init__(self):
+                self.inicio = threading.Event()
+                self.soltar = threading.Event()
+                self.descargados = set()
+
+            def modelos_descargados(self):
+                return self.descargados
+
+            def descargar_modelo(self, modelo, avisar):
+                avisar("descargando_modelo")
+                self.inicio.set()
+                self.soltar.wait(5)
+                self.descargados.add(modelo)
+
+            def liberar(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as carpeta:
+            motor = MotorDescarga()
+            gestor = transcripcion.GestorTranscripciones(motor, carpeta)
+            self.addCleanup(motor.soltar.set)
+            primero = gestor.descargar_modelo("tiny")
+            self.assertTrue(motor.inicio.wait(2))
+            self.assertEqual(gestor.descargar_modelo("tiny").id, primero.id)
+            modelo = next(m for m in gestor.modelos() if m["id"] == "tiny")
+            self.assertEqual(modelo["descarga"]["estado"], "descargando_modelo")
+            motor.soltar.set()
+            for _ in range(100):
+                if primero.estado == "listo":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(primero.estado, "listo")
+            self.assertTrue(next(m for m in gestor.modelos() if m["id"] == "tiny")["descargado"])
+            self.assertEqual(list(Path(carpeta).iterdir()), [])
+            with self.assertRaises(ValueError):
+                gestor.descargar_modelo("../invalido")
+
+    def test_api_descarga_modelos_y_valida_identificadores(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        class MotorDescarga:
+            def modelos_descargados(self):
+                return set()
+
+            def descargar_modelo(self, modelo, avisar):
+                avisar("descargando_modelo")
+
+            def liberar(self):
+                pass
+
+        with tempfile.TemporaryDirectory() as carpeta:
+            gestor = transcripcion.GestorTranscripciones(MotorDescarga(), carpeta)
+            app = FastAPI()
+            app.include_router(transcripcion.crear_router(gestor))
+            with TestClient(app) as cliente:
+                respuesta = cliente.post("/api/transcripcion/modelos/tiny")
+                self.assertEqual(respuesta.status_code, 200)
+                self.assertTrue(respuesta.json()["solo_modelo"])
+                self.assertEqual(cliente.post("/api/transcripcion/modelos/desconocido").status_code, 400)
+                self.assertEqual(len(cliente.get("/api/transcripcion/modelos").json()["modelos"]), 6)
+
+
 class TranscripcionTests(unittest.TestCase):
     def setUp(self):
         carpeta = tempfile.TemporaryDirectory()
@@ -156,6 +227,9 @@ class TranscripcionTests(unittest.TestCase):
             self.assertEqual(error.exception.code, estado)
             error.exception.close()
         self.assertEqual(list(self.carpeta.iterdir()), [])
+
+    def test_salud_identifica_servidor_de_red(self):
+        self.assertEqual(self._pedir("/salud"), {"servicio": "examinator-ia"})
 
 
 class IARemotaTests(unittest.TestCase):

@@ -101,6 +101,7 @@ import { calificarExamenConPC, evaluarRespuestaConPC } from "./utils/evaluacionP
 import { detenerModelo, ejecutarModelo, modeloDescargado } from "./utils/modelosLocales";
 import { SERVIDOR_IA, limpiarServidoresIA, quitarServidorIA, registrarServidorIA } from "./utils/servidorIA";
 import Transcripciones from "./components/Transcripciones";
+import ModelosWhisper from "./components/ModelosWhisper";
 import { contenidoDocumentoPractica, crearSolicitudPractica, generarPracticaLocal } from "./utils/generacionPractica";
 import GeneradorConIA from "./components/GeneradorConIA";
 import { recortarHistorial } from "./utils/iaSistema";
@@ -32089,7 +32090,7 @@ Generate an educational reading passage about this topic that would be suitable 
         )}
 
         {selectedMenu === "transcripciones" && (
-          <Transcripciones base={ES_APP_ANDROID ? "" : getApiBaseUrl()} />
+          <Transcripciones base={ES_APP_ANDROID ? "" : getApiBaseUrl()} iniciarServidor={!ES_APP_ANDROID} />
         )}
 
         {selectedMenu === "inicio" && (
@@ -77820,6 +77821,8 @@ Devuelve SOLO este JSON:
             <p className="subtitle">
               Ajusta Examinator a tus preferencias
             </p>
+
+            <ModelosWhisper base={ES_APP_ANDROID ? "" : getApiBaseUrl()} />
 
             {ES_APP_ANDROID && (
               <>

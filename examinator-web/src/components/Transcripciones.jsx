@@ -107,7 +107,7 @@ function Trabajo({ trabajo, cola, carpeta }) {
   );
 }
 
-export default function Transcripciones({ base = "" }) {
+export default function Transcripciones({ base = "", iniciarServidor = false }) {
   const cola = obtenerCola(base);
   const { trabajos, carpeta, puedeElegirCarpeta, modelos, aviso } =
     useSyncExternalStore(cola.suscribir, cola.obtener);
@@ -116,6 +116,7 @@ export default function Transcripciones({ base = "" }) {
   const [lugar, setLugar] = useGuardado("examinator_tr_lugar", "telefono");
   const [manual, setManual] = useGuardado("examinator_tr_pc", "");
   const [arrastrando, setArrastrando] = useState(false);
+  const [estadoServidor, setEstadoServidor] = useState("");
   const entrada = useRef(null);
   const detectado = useSyncExternalStore(suscribirServidorIA, servidorIA);
   const enPC = ES_ANDROID && lugar === "pc";
@@ -123,6 +124,20 @@ export default function Transcripciones({ base = "" }) {
   const opcionesModelo = enPC || !modelos.length ? MODELOS_BASE : modelos;
 
   useEffect(() => { cola.iniciar(); }, [cola]);
+  useEffect(() => {
+    if (!iniciarServidor) return undefined;
+    let activo = true;
+    fetch(`${base}/api/transcripcion/iniciar-servidor`, { method: "POST" })
+      .then(async (respuesta) => {
+        const datos = await respuesta.json();
+        if (!respuesta.ok) throw new Error(datos.detail || `Error ${respuesta.status}`);
+        if (activo) setEstadoServidor("Servidor de red activo: http://localhost:11500");
+      })
+      .catch((error) => {
+        if (activo) setEstadoServidor(`No se pudo iniciar el servidor de red: ${error.message}`);
+      });
+    return () => { activo = false; };
+  }, [base, iniciarServidor]);
 
   const falta = ES_ANDROID && !carpeta
     ? "Elige primero la carpeta donde se guardarán los .txt."
@@ -149,6 +164,7 @@ export default function Transcripciones({ base = "" }) {
       </header>
 
       {aviso && <div className="tr-aviso" role="alert">{aviso}</div>}
+      {estadoServidor && <p className="tr-ayuda" role="status">{estadoServidor}</p>}
 
       <section className="tr-tarjeta">
         {ES_ANDROID && (

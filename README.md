@@ -47,19 +47,28 @@ solo el `.txt`.
 
 **En la PC**
 
-1. Ejecuta **`instalar_transcripcion.bat`** una vez (con GPU NVIDIA descarga
-   además las librerías CUDA, más de 1 GB).
-2. Usa la pestaña de Examinator. Cada modelo se descarga la primera vez que se
-   usa; `large-v3-turbo` es el recomendado.
+1. Ejecuta **`instalar_transcripcion.bat`** una vez y reinicia Examinator. En
+   Windows instala faster-whisper y sus dependencias en el entorno de la app;
+   si detecta NVIDIA también instala CUDA 12 y cuDNN 9 (más de 1 GB). Se necesita
+   un controlador NVIDIA compatible; sin NVIDIA se usa la CPU, también con
+   tarjetas AMD o Intel.
+2. En **Configuración → Modelos de Whisper**, descarga los modelos deseados.
+   También se descargan la primera vez que se usan; `large-v3-turbo` es el
+   recomendado. Las descargas de la PC continúan mientras Examinator siga abierto.
+3. Al abrir **Transcripciones** desde la PC, Examinator intenta iniciar el
+   servidor de red si no está activo. Mantén abierta su ventana para compartirlo.
 
 **Desde otros equipos de la red:** compila la web (`npm run build` en
-`examinator-web`), abre `iniciar_servidor_ia.bat` y entra en
+`examinator-web`), abre Transcripciones en la PC o ejecuta
+`iniciar_servidor_ia.bat`, y entra en
 `http://IP-DE-LA-PC:11500`. La PC transcribe y devuelve el texto. Esta página no
 pide contraseña: úsala solo en una red de confianza. Fuera de `localhost`, el
 navegador descarga el `.txt` en lugar de guardarlo en una carpeta elegida.
 
 **En Android** (requiere un APK nuevo)
 
+- Descarga los modelos desde **Configuración → Modelos de Whisper** o desde
+  la pestaña de transcripciones.
 - **En este teléfono:** usa whisper.cpp con modelos cuantizados (turbo ≈ 574 MB,
   medium ≈ 515 MB, large-v3 ≈ 1.1 GB). Los formatos disponibles dependen de los
   códecs del teléfono.
