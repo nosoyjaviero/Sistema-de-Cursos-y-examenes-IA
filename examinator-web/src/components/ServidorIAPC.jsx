@@ -1,105 +1,45 @@
 import { useEffect, useState } from "react";
 import { getApiBaseUrl } from "../utils/apiBaseUrl";
 
-export default function ServidorIAPC() {
-  const [activo, setActivo] = useState(null);
-  const [ocupado, setOcupado] = useState(false);
-  const [aviso, setAviso] = useState("");
-  const [revision, setRevision] = useState(0);
+async function solicitar(base, ruta, method = "GET", cuerpo) {
+  const respuesta = await fetch(`${base}${ruta}`, {
+    method,
+    headers: {
+      "X-Examinator-Control": "android",
+      ...(cuerpo ? { "Content-Type": "application/json" } : {}),
+    },
+    ...(cuerpo ? { body: JSON.stringify(cuerpo) } : {}),
+    cache: "no-store",
+  });
+  const datos = await respuesta.json();
+  if (!respuesta.ok) throw new Error(datos.detail || `Error HTTP ${respuesta.status}`);
+  return datos;
+}
+
+export function ConexionIAPC({ base, onConexionGuardada }) {
   const [conexion, setConexion] = useState(null);
   const [avisoConexion, setAvisoConexion] = useState("");
   const [ocupadoConexion, setOcupadoConexion] = useState(false);
 
-  async function solicitar(ruta, method = "GET", cuerpo) {
-    const respuesta = await fetch(`${getApiBaseUrl()}${ruta}`, {
-      method,
-      headers: {
-        "X-Examinator-Control": "android",
-        ...(cuerpo ? { "Content-Type": "application/json" } : {}),
-      },
-      ...(cuerpo ? { body: JSON.stringify(cuerpo) } : {}),
-      cache: "no-store",
-    });
-    const datos = await respuesta.json();
-    if (!respuesta.ok) throw new Error(datos.detail || `Error HTTP ${respuesta.status}`);
-    return datos;
-  }
-
   useEffect(() => {
     let montado = true;
-    solicitar("/api/servidor-ia/conexion")
+    solicitar(base, "/api/servidor-ia/conexion")
       .then((datos) => { if (montado) setConexion(datos); })
       .catch((error) => { if (montado) setAvisoConexion(`No se pudo consultar la conexión: ${error.message}`); });
     return () => { montado = false; };
-  }, []);
-
-  useEffect(() => {
-    if (ocupado) return undefined;
-    let montado = true;
-    let consultando = false;
-    const consultar = async () => {
-      if (consultando) return;
-      consultando = true;
-      try {
-        const datos = await solicitar("/api/servidor-ia/estado");
-        if (montado) {
-          setActivo(datos.activo);
-          setAviso((actual) => actual.startsWith("No se pudo consultar el servidor de IA:") ? "" : actual);
-        }
-      } catch (error) {
-        if (montado) {
-          setActivo(null);
-          setAviso(`No se pudo consultar el servidor de IA: ${error.message}`);
-        }
-      } finally {
-        consultando = false;
-      }
-    };
-    void consultar();
-    const intervalo = window.setInterval(consultar, 10000);
-    window.addEventListener("focus", consultar);
-    return () => {
-      montado = false;
-      window.clearInterval(intervalo);
-      window.removeEventListener("focus", consultar);
-    };
-  }, [ocupado, revision]);
-
-  async function cambiar() {
-    if (activo && !window.confirm(
-      "Se interrumpirán las solicitudes de IA y transcripciones de la red. ¿Pausar el servidor?",
-    )) return;
-    setOcupado(true);
-    setAviso("");
-    try {
-      if (activo) {
-        await solicitar("/api/servidor-ia/pausar", "POST");
-        setActivo(false);
-        setAviso("Servidor de IA pausado. Ollama sigue funcionando en esta PC.");
-      } else {
-        const datos = await solicitar("/api/transcripcion/iniciar-servidor", "POST");
-        setActivo(true);
-        setAviso(datos.iniciado
-          ? "Servidor de IA iniciado. Si no ves una ventana, comprueba la barra de tareas."
-          : "El servidor de IA ya estaba activo; no se abrió otra ventana.");
-      }
-    } catch (error) {
-      setAviso(`No se pudo cambiar el estado del servidor de IA: ${error.message}`);
-    } finally {
-      setOcupado(false);
-    }
-  }
+  }, [base]);
 
   async function guardarConexion(evento) {
     evento.preventDefault();
     setOcupadoConexion(true);
     setAvisoConexion("");
     try {
-      const datos = await solicitar("/api/servidor-ia/conexion", "POST", conexion);
+      const datos = await solicitar(base, "/api/servidor-ia/conexion", "POST", conexion);
       setConexion(datos);
+      await onConexionGuardada?.();
       setAvisoConexion("Conexión guardada. Reinicia Examinator para cargar los modelos del servidor elegido.");
     } catch (error) {
-      setAvisoConexion(`No se pudo guardar la conexión: ${error.message}`);
+      setAvisoConexion(`No se pudo guardar o actualizar la conexión: ${error.message}`);
     } finally {
       setOcupadoConexion(false);
     }
@@ -109,7 +49,7 @@ export default function ServidorIAPC() {
     setOcupadoConexion(true);
     setAvisoConexion("");
     try {
-      const datos = await solicitar("/api/servidor-ia/comprobar-conexion");
+      const datos = await solicitar(base, "/api/servidor-ia/comprobar-conexion");
       setAvisoConexion(`Conectado a ${datos.url}. Modelos disponibles: ${datos.modelos}.`);
     } catch (error) {
       setAvisoConexion(`No se pudo comprobar la conexión: ${error.message}`);
@@ -119,8 +59,7 @@ export default function ServidorIAPC() {
   }
 
   return (
-    <section className="config-section">
-      <h2>Servidor de IA de la red</h2>
+    <>
       <h3>Usar IA de otra PC</h3>
       <p>Enciende el servidor de IA en la otra PC y conecta ambos equipos a la misma red.</p>
       {conexion && (
@@ -161,6 +100,78 @@ export default function ServidorIAPC() {
         </form>
       )}
       {avisoConexion && <p role="status">{avisoConexion}</p>}
+    </>
+  );
+}
+
+export default function ServidorIAPC() {
+  const base = getApiBaseUrl();
+  const [activo, setActivo] = useState(null);
+  const [ocupado, setOcupado] = useState(false);
+  const [aviso, setAviso] = useState("");
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    if (ocupado) return undefined;
+    let montado = true;
+    let consultando = false;
+    const consultar = async () => {
+      if (consultando) return;
+      consultando = true;
+      try {
+        const datos = await solicitar(base, "/api/servidor-ia/estado");
+        if (montado) {
+          setActivo(datos.activo);
+          setAviso((actual) => actual.startsWith("No se pudo consultar el servidor de IA:") ? "" : actual);
+        }
+      } catch (error) {
+        if (montado) {
+          setActivo(null);
+          setAviso(`No se pudo consultar el servidor de IA: ${error.message}`);
+        }
+      } finally {
+        consultando = false;
+      }
+    };
+    void consultar();
+    const intervalo = window.setInterval(consultar, 10000);
+    window.addEventListener("focus", consultar);
+    return () => {
+      montado = false;
+      window.clearInterval(intervalo);
+      window.removeEventListener("focus", consultar);
+    };
+  }, [base, ocupado, revision]);
+
+  async function cambiar() {
+    if (activo && !window.confirm(
+      "Se interrumpirán las solicitudes de IA y transcripciones de la red. ¿Pausar el servidor?",
+    )) return;
+    setOcupado(true);
+    setAviso("");
+    try {
+      if (activo) {
+        await solicitar(base, "/api/servidor-ia/pausar", "POST");
+        setActivo(false);
+        setAviso("Servidor de IA pausado. Ollama sigue funcionando en esta PC.");
+      } else {
+        const datos = await solicitar(base, "/api/transcripcion/iniciar-servidor", "POST");
+        setActivo(true);
+        setAviso(datos.iniciado
+          ? "Servidor de IA iniciado. Si no ves una ventana, comprueba la barra de tareas."
+          : "El servidor de IA ya estaba activo; no se abrió otra ventana.");
+      }
+    } catch (error) {
+      setAviso(`No se pudo cambiar el estado del servidor de IA: ${error.message}`);
+    } finally {
+      setOcupado(false);
+    }
+  }
+
+  return (
+    <section className="config-section">
+      <h2>Servidor de IA de la red</h2>
+      <ConexionIAPC base={base} />
       <h3>Compartir IA de esta PC</h3>
       <p>Comparte Ollama y Whisper con otros equipos. Estado: {activo === null ? "desconocido" : activo ? "activo" : "detenido"}.</p>
       <button type="button" className="btn-primary" disabled={ocupado || activo === null} onClick={cambiar}>

@@ -3,6 +3,7 @@ import { Capacitor } from "@capacitor/core";
 import { crearColaAndroid, direccionPC } from "../utils/transcripcionAndroid.js";
 import { crearColaWeb, descargarTxt, ESTADOS_FINALES } from "../utils/transcripcionWeb.js";
 import { servidorIA, suscribirServidorIA } from "../utils/servidorIA.js";
+import { ConexionIAPC } from "./ServidorIAPC.jsx";
 import "./Transcripciones.css";
 
 const ES_ANDROID = Capacitor.getPlatform() === "android";
@@ -107,6 +108,15 @@ function Trabajo({ trabajo, cola, carpeta }) {
   );
 }
 
+async function obtenerDestino(base) {
+  const respuesta = await fetch(`${base}/api/servidor-ia/destino-transcripcion`, {
+    cache: "no-store",
+  });
+  const datos = await respuesta.json();
+  if (!respuesta.ok) throw new Error(datos.detail || `Error ${respuesta.status}`);
+  return datos;
+}
+
 export default function Transcripciones({ base = "", iniciarServidor = false }) {
   const [destino, setDestino] = useState(null);
   const [errorDestino, setErrorDestino] = useState("");
@@ -114,14 +124,8 @@ export default function Transcripciones({ base = "", iniciarServidor = false }) 
   useEffect(() => {
     if (!iniciarServidor || ES_ANDROID) return undefined;
     let activo = true;
-    fetch(`${base}/api/servidor-ia/destino-transcripcion`, {
-      cache: "no-store",
-    })
-      .then(async (respuesta) => {
-        const datos = await respuesta.json();
-        if (!respuesta.ok) throw new Error(datos.detail || `Error ${respuesta.status}`);
-        if (activo) setDestino(datos);
-      })
+    obtenerDestino(base)
+      .then((datos) => { if (activo) setDestino(datos); })
       .catch((error) => { if (activo) setErrorDestino(error.message); });
     return () => { activo = false; };
   }, [base, iniciarServidor]);
@@ -129,10 +133,16 @@ export default function Transcripciones({ base = "", iniciarServidor = false }) 
   if (iniciarServidor && !ES_ANDROID && !destino) {
     return <p role="status">{errorDestino ? `No se pudo consultar el servidor de transcripción: ${errorDestino}` : "Consultando servidor de transcripción…"}</p>;
   }
-  return <ContenidoTranscripciones base={base} iniciarServidor={iniciarServidor} destino={destino} />;
+  async function actualizarDestino() {
+    const datos = await obtenerDestino(base);
+    setDestino(datos);
+    return datos;
+  }
+
+  return <ContenidoTranscripciones base={base} iniciarServidor={iniciarServidor} destino={destino} actualizarDestino={actualizarDestino} />;
 }
 
-function ContenidoTranscripciones({ base, iniciarServidor, destino }) {
+function ContenidoTranscripciones({ base, iniciarServidor, destino, actualizarDestino }) {
   const [remoto, setRemoto] = useState(Boolean(destino?.remoto));
   const cola = obtenerCola(base, remoto);
   const { trabajos, carpeta, puedeElegirCarpeta, modelos, aviso } =
@@ -199,6 +209,15 @@ function ContenidoTranscripciones({ base, iniciarServidor, destino }) {
       {!remoto && estadoServidor && <p className="tr-ayuda" role="status">{estadoServidor}</p>}
 
       <section className="tr-tarjeta">
+        {!ES_ANDROID && iniciarServidor && (
+          <div>
+            <ConexionIAPC base={base} onConexionGuardada={async () => {
+              const datos = await actualizarDestino();
+              setRemoto(datos.remoto);
+            }} />
+            <p className="tr-ayuda">Esta conexión también se usa para el chat y las prácticas.</p>
+          </div>
+        )}
         {!ES_ANDROID && destino?.remoto && (
           <label className="tr-campo">
             <span>Dónde transcribir</span>
