@@ -1,5 +1,29 @@
-﻿$ErrorActionPreference = "Stop"
+﻿param([int]$ReiniciarPID = 0)
+$ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
+
+if ($ReiniciarPID -gt 0) {
+    try {
+        $servidorActual = @(Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction Stop)
+        if (-not ($servidorActual | Where-Object { $_.OwningProcess -eq $ReiniciarPID })) {
+            throw "El proceso original ya no ocupa el puerto 8000. No se detuvo ningún proceso."
+        }
+        Start-Sleep -Seconds 2
+        $servidorActual = @(Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction Stop)
+        if (-not ($servidorActual | Where-Object { $_.OwningProcess -eq $ReiniciarPID })) {
+            throw "El proceso original ya no ocupa el puerto 8000. No se detuvo ningún proceso."
+        }
+        Stop-Process -Id $ReiniciarPID -ErrorAction Stop
+        for ($attempt = 0; $attempt -lt 30; $attempt++) {
+            Start-Sleep -Milliseconds 500
+            if (-not (Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue)) { break }
+        }
+    } catch {
+        Write-Host "No se pudo reiniciar el servidor: $_" -ForegroundColor Red
+        Read-Host "Presiona Enter para cerrar"
+        exit 1
+    }
+}
 
 $ocupantes = @(Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue)
 if ($ocupantes.Count -gt 0) {
@@ -59,5 +83,6 @@ else {
 }
 
 $env:EXAMINATOR_HOST = "0.0.0.0"
+$env:EXAMINATOR_DISCOVERY_SCHEME = "https"
 & $pythonExe "api_server.py"
 exit $LASTEXITCODE

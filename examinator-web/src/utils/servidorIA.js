@@ -6,14 +6,21 @@ const ESPERA_MAXIMA_MS = 15 * 60 * 1000;
 
 const servidores = new Map();
 const oyentes = new Set();
+const CLAVE_SERVIDOR = "examinator_servidor_ia_elegido";
+let listaServidores = [];
+let elegido = globalThis.localStorage?.getItem(CLAVE_SERVIDOR) || "";
 
-const avisar = () => oyentes.forEach((oyente) => oyente());
+const avisar = () => {
+  listaServidores = [...servidores.values()];
+  oyentes.forEach((oyente) => oyente());
+};
 
 export function registrarServidorIA({ name, host, port, equipo }) {
   const urlHost = String(host).includes(":") ? `[${host}]` : host;
   const url = `http://${urlHost}:${Number(port)}`;
-  if (servidores.get(name)?.url === url) return;
-  servidores.set(name, { url, equipo: String(equipo || host) });
+  const nombreEquipo = String(equipo || host);
+  if (servidores.get(name)?.url === url && servidores.get(name)?.equipo === nombreEquipo) return;
+  servidores.set(name, { name, url, equipo: nombreEquipo });
   avisar();
 }
 
@@ -27,7 +34,18 @@ export function limpiarServidoresIA() {
 }
 
 export function servidorIA() {
-  return servidores.values().next().value || null;
+  return servidores.get(elegido) || servidores.values().next().value || null;
+}
+
+export function servidoresIA() {
+  return listaServidores;
+}
+
+export function elegirServidorIA(name) {
+  if (!servidores.has(name)) throw new Error("El servidor de IA ya no está disponible.");
+  elegido = name;
+  globalThis.localStorage?.setItem(CLAVE_SERVIDOR, name);
+  avisar();
 }
 
 export function suscribirServidorIA(oyente) {

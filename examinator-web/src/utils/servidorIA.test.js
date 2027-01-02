@@ -3,8 +3,11 @@ import { test } from "node:test";
 import {
   generarEnServidorIA,
   limpiarServidoresIA,
+  elegirServidorIA,
+  quitarServidorIA,
   registrarServidorIA,
   servidorIA,
+  servidoresIA,
 } from "./servidorIA.js";
 import { ejecutarModelo, modeloDescargado } from "./modelosLocales.js";
 
@@ -31,4 +34,17 @@ test("no acepta errores ni respuestas cortadas del servidor de IA", async (t) =>
   await assert.rejects(generarEnServidorIA([]), /sin memoria/);
   fetch.mock.mockImplementation(responder(['{"message":{"content":"a medias"},"done":false}']));
   await assert.rejects(generarEnServidorIA([]), /no completó/);
+});
+
+test("permite elegir entre servidores y cambia a otro si desaparece", () => {
+  limpiarServidoresIA();
+  registrarServidorIA({ name: "uno", host: "192.168.1.1", port: 11500 });
+  registrarServidorIA({ name: "dos", host: "192.168.1.2", port: 11500 });
+  assert.equal(servidoresIA().length, 2);
+  elegirServidorIA("dos");
+  assert.equal(servidorIA().name, "dos");
+  quitarServidorIA("dos");
+  assert.equal(servidorIA().name, "uno");
+  assert.throws(() => elegirServidorIA("dos"), /ya no está disponible/);
+  limpiarServidoresIA();
 });

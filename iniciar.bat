@@ -463,13 +463,16 @@ set "BACKEND_URL=http://localhost:8000"
 if exist "%SSL_CERT%" (
     if exist "%SSL_KEY%" (
         set "BACKEND_URL=https://localhost:8000"
+        set "EXAMINATOR_DISCOVERY_SCHEME=https"
         start "Examinator Backend" /D "%CD%" cmd /k ""%PYTHON_VENV%" -m uvicorn api_server:app --host 0.0.0.0 --port 8000 --ssl-certfile "%SSL_CERT%" --ssl-keyfile "%SSL_KEY%""
         echo    [OK] Backend iniciado con HTTPS en !BACKEND_URL!
     ) else (
+        set "EXAMINATOR_DISCOVERY_SCHEME=http"
         start "Examinator Backend" /D "%CD%" cmd /k ""%PYTHON_VENV%" "%API_SERVER%""
         echo    [AVISO] No se encontro la llave SSL ^(%SSL_KEY%^), iniciando en !BACKEND_URL!
     )
 ) else (
+    set "EXAMINATOR_DISCOVERY_SCHEME=http"
     start "Examinator Backend" /D "%CD%" cmd /k ""%PYTHON_VENV%" "%API_SERVER%""
     echo    [AVISO] No se encontro el certificado SSL ^(%SSL_CERT%^), iniciando en !BACKEND_URL!
 )

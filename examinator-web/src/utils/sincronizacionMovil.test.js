@@ -9,8 +9,10 @@ import {
   combinarDatosLocalesPendientes,
   compararLineasArchivo,
   diferenciasConflicto,
+  etiquetaCampoConflicto,
   resolverConflictoSincronizacion,
   sincronizarDatosMoviles,
+  valorLegibleConflicto,
   vistaTextoArchivo,
 } from "./sincronizacionMovil.js";
 import { buscarImagenFlashcardLocal } from "./imagenFlashcard.js";
@@ -305,6 +307,39 @@ test("reports exact category fields changed between mobile and PC versions", () 
       base: "Título base",
     },
   ]);
+});
+
+test("shows nested changes as readable field differences instead of whole JSON objects", () => {
+  const differences = diferenciasConflicto(
+    { pregunta: { enunciado: "Móvil", opciones: ["A", "B"] } },
+    { pregunta: { enunciado: "PC", opciones: ["A", "C"] } },
+    { pregunta: { enunciado: "Base", opciones: ["A", "Base"] } },
+  );
+
+  assert.deepEqual(differences, [
+    {
+      campo: "pregunta.enunciado",
+      telefono: "Móvil",
+      pc: "PC",
+      base: "Base",
+    },
+    {
+      campo: "pregunta.opciones[1]",
+      telefono: "B",
+      pc: "C",
+      base: "Base",
+    },
+  ]);
+  assert.equal(
+    etiquetaCampoConflicto("fecha_pausa"),
+    "Fecha de pausa",
+  );
+  assert.equal(
+    etiquetaCampoConflicto("preguntas[0].opciones[1]"),
+    "Preguntas · elemento 1 · Opciones · elemento 2",
+  );
+  assert.equal(valorLegibleConflicto(null), "Sin valor");
+  assert.equal(valorLegibleConflicto(true), "Sí");
 });
 
 test("extracts readable text previews from conflicted mobile and PC files", () => {

@@ -222,6 +222,48 @@ def _request_is_local(request):
 
 
 _inicio_servidor_ia_lock = threading.Lock()
+_reinicio_android_lock = threading.Lock()
+_reinicio_android_solicitado = False
+
+
+def _exigir_control_local(request: Request):
+    if not _request_is_local(request):
+        raise HTTPException(status_code=403, detail="Esta acción solo está disponible en la PC del servidor.")
+    if request.headers.get("origin") not in {"http://localhost:5173", "http://127.0.0.1:5173"}:
+        raise HTTPException(status_code=403, detail="Abre Examinator desde la interfaz local de esta PC.")
+    if request.headers.get("x-examinator-control") != "android":
+        raise HTTPException(status_code=403, detail="Falta la confirmación de la interfaz local.")
+
+
+@app.get("/api/android/estado-servidor")
+def estado_servidor_android(request: Request):
+    _exigir_control_local(request)
+    info = MOBILE_DISCOVERY._service_info
+    activo = request.url.scheme == "https" and info is not None and info.properties.get(b"scheme") == b"https"
+    return {"activo": activo}
+
+
+@app.post("/api/android/iniciar-servidor")
+def iniciar_servidor_android(request: Request):
+    global _reinicio_android_solicitado
+    _exigir_control_local(request)
+    if os.name != "nt":
+        raise HTTPException(status_code=503, detail="El iniciador Android está disponible solo en Windows.")
+    with _reinicio_android_lock:
+        if _reinicio_android_solicitado:
+            raise HTTPException(status_code=409, detail="Ya se solicitó el reinicio del servidor.")
+        script = Path(__file__).resolve().parent / "iniciar_android.ps1"
+        try:
+            subprocess.Popen(
+                ["powershell.exe", "-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                 str(script), "-ReiniciarPID", str(os.getpid())],
+                cwd=str(script.parent),
+                creationflags=subprocess.CREATE_NEW_CONSOLE,
+            )
+        except OSError as error:
+            raise HTTPException(status_code=503, detail=f"No se pudo abrir el iniciador: {error}") from error
+        _reinicio_android_solicitado = True
+    return {"iniciando": True}
 
 
 @app.post("/api/transcripcion/iniciar-servidor")
@@ -804,8 +846,7 @@ async def startup_event():
         await asyncio.to_thread(
             MOBILE_DISCOVERY.start,
             _mobile_pairings().server_id,
-            # "https" if getattr(app.state, "mobile_https", False) else "http",
-            "https",
+            os.environ.get("EXAMINATOR_DISCOVERY_SCHEME", "http"),
         )
         print("📡 Examinator se anuncia para sincronización automática en la red local.")
     except (EventLoopBlocked, OSError, RuntimeError, ValueError) as error:
@@ -11375,6 +11416,7 @@ if __name__ == "__main__":
     if bool(certificado) != bool(clave):
         raise RuntimeError("HTTPS requiere tanto EXAMINATOR_TLS_CERT como EXAMINATOR_TLS_KEY.")
     app.state.mobile_https = bool(certificado)
+    os.environ["EXAMINATOR_DISCOVERY_SCHEME"] = "https" if certificado else "http"
     uvicorn.run(
         app,
         host=os.environ.get("EXAMINATOR_HOST", "0.0.0.0"),

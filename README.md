@@ -97,6 +97,22 @@ autoridad; revisa cualquier advertencia de HTTPS antes de conectar el teléfono.
 Si aún no confías en esa autoridad en el dispositivo, sigue la guía de conexión
 HTTPS de la aplicación.
 
+En la aplicación de la PC, **Configuración → Iniciar servidor para Android**
+comprueba si el servidor seguro ya está anunciado. Si no lo está, pide
+confirmación antes de reiniciar el servidor e interrumpir operaciones en curso;
+consulta la ventana abierta para comprobar el resultado. Inicia sesión en la PC
+antes de usar el botón. El teléfono y la PC deben usar la misma red; el
+aislamiento entre clientes o un firewall pueden impedir el descubrimiento.
+
+En Android, **Configuración → Cuenta y sincronización** permite elegir la PC
+de cuentas y sincronización y buscar de nuevo. En **Modelos en el teléfono**
+aparecen los servidores de IA detectados: elige uno y selecciona «Servidor de
+IA de la red» como motor. Si desaparece, se usa otro disponible. La IA de red
+usa HTTP sin contraseña: úsala solo en redes de confianza. Para sincronización
+HTTPS, el APK debe generarse con la autoridad de la PC correspondiente; instalar
+solo el certificado en Android no sustituye al certificado incluido en el APK.
+Estos cambios en Android requieren compilar e instalar un APK actualizado.
+
 ### Actualizaciones y commits anteriores
 
 Cuando `iniciar.bat` encuentre commits nuevos en `origin/Flashcards`, pregunta si

@@ -148,25 +148,110 @@ function conflictoId(kind, category, key) {
 }
 
 export function diferenciasConflicto(localValue, remoteValue, baseValue) {
-  if (!localValue && !remoteValue) return [];
-  const local = localValue && typeof localValue === "object" ? localValue : {};
-  const remote = remoteValue && typeof remoteValue === "object" ? remoteValue : {};
-  const base = baseValue && typeof baseValue === "object" ? baseValue : {};
-  const keys = new Set([
-    ...Object.keys(local),
-    ...Object.keys(remote),
-    ...Object.keys(base),
-  ]);
-  return [...keys]
-    .filter((key) =>
-      estable(local[key] ?? null) !== estable(remote[key] ?? null),
-    )
-    .map((key) => ({
-      campo: key,
-      telefono: local[key] ?? null,
-      pc: remote[key] ?? null,
-      base: base[key] ?? null,
-    }));
+  const diferencias = [];
+
+  function comparar(local, remote, base, campo = "") {
+    if (estable(local ?? null) === estable(remote ?? null)) return;
+
+    const localEsColeccion = local !== null && typeof local === "object";
+    const pcEsColeccion = remote !== null && typeof remote === "object";
+    const mismoTipoColeccion =
+      localEsColeccion &&
+      pcEsColeccion &&
+      Array.isArray(local) === Array.isArray(remote);
+
+    if (mismoTipoColeccion) {
+      const baseColeccion =
+        base && typeof base === "object" &&
+        Array.isArray(base) === Array.isArray(local)
+          ? base
+          : {};
+      const keys = new Set([
+        ...Object.keys(local),
+        ...Object.keys(remote),
+        ...Object.keys(baseColeccion),
+      ]);
+      for (const key of keys) {
+        const siguienteCampo = Array.isArray(local)
+          ? `${campo}[${key}]`
+          : campo ? `${campo}.${key}` : key;
+        comparar(local[key], remote[key], baseColeccion[key], siguienteCampo);
+      }
+      return;
+    }
+
+    diferencias.push({
+      campo,
+      telefono: local ?? null,
+      pc: remote ?? null,
+      base: base ?? null,
+    });
+  }
+
+  if (estable(localValue ?? null) !== estable(remoteValue ?? null)) {
+    comparar(localValue, remoteValue, baseValue);
+  }
+  return diferencias;
+}
+
+const ETIQUETAS_CAMPOS_CONFLICTO = {
+  id: "Identificador",
+  titulo: "Título",
+  nombre: "Nombre",
+  carpeta: "Carpeta",
+  carpeta_ruta: "Ubicación",
+  fecha: "Fecha",
+  fecha_pausa: "Fecha de pausa",
+  fechaActualizacion: "Última actualización",
+  fechaCreacion: "Fecha de creación",
+  archivo: "Archivo",
+  archivo_original: "Archivo original",
+  contenido: "Contenido",
+  preguntas: "Preguntas",
+  respuesta: "Respuesta",
+  respuestas: "Respuestas",
+  opciones: "Opciones",
+  correcta: "Respuesta correcta",
+  completada: "Completado",
+  estado: "Estado",
+  progreso: "Progreso",
+};
+
+export function etiquetaCampoConflicto(campo) {
+  const segmentos = String(campo || "Contenido")
+    .replace(/\[(\d+)\]/g, ".$1")
+    .split(".")
+    .filter(Boolean);
+  return segmentos.map((segmento, index) => {
+    if (/^\d+$/.test(segmento)) return `elemento ${Number(segmento) + 1}`;
+    const etiqueta = ETIQUETAS_CAMPOS_CONFLICTO[segmento];
+    if (etiqueta) return etiqueta;
+    return index === 0
+      ? segmento.charAt(0).toUpperCase() + segmento.slice(1).replace(/_/g, " ")
+      : segmento.replace(/_/g, " ");
+  }).join(" · ");
+}
+
+export function valorLegibleConflicto(valor) {
+  if (valor === null || valor === undefined) return "Sin valor";
+  if (typeof valor === "boolean") return valor ? "Sí" : "No";
+  if (typeof valor === "number") return valor.toLocaleString("es");
+  if (typeof valor === "string") {
+    if (/^\d{4}-\d{2}-\d{2}T/.test(valor)) {
+      const fecha = new Date(valor);
+      if (!Number.isNaN(fecha.getTime())) {
+        return new Intl.DateTimeFormat("es", {
+          dateStyle: "medium",
+          timeStyle: "short",
+        }).format(fecha);
+      }
+    }
+    return valor || "Vacío";
+  }
+  if (Array.isArray(valor)) return `${valor.length} elemento(s)`;
+  const keys = Object.keys(valor);
+  const nombre = valor.titulo || valor.nombre || valor.name;
+  return nombre ? `${String(nombre)} (${keys.length} campo(s))` : `${keys.length} campo(s)`;
 }
 
 export function vistaTextoArchivo(file) {

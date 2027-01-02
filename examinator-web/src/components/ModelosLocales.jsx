@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { SERVIDOR_IA, servidorIA, suscribirServidorIA } from "../utils/servidorIA";
+import { SERVIDOR_IA, elegirServidorIA, servidorIA, servidoresIA, suscribirServidorIA } from "../utils/servidorIA";
 import {
   MODELOS_LOCALES,
   descargarModelo,
@@ -66,8 +66,9 @@ const descargarWeb = async (clave) => {
   }
 };
 
-export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
+export default function ModelosLocales({ modeloChat, cambiarModeloChat, buscarServidores }) {
   const servidorRed = useSyncExternalStore(suscribirServidorIA, servidorIA);
+  const listaServidoresIA = useSyncExternalStore(suscribirServidorIA, servidoresIA);
   const [disponibles, setDisponibles] = useState({});
   const [ocupado, setOcupado] = useState("");
   const [estado, setEstado] = useState("");
@@ -408,6 +409,20 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
             ))}
           </select>
         </label>
+      </div>
+      <div className="selector-servidor">
+        <strong>Servidores de IA en la red</strong>
+        {listaServidoresIA.length === 0 && <span>No se encontró ningún servidor de IA.</span>}
+        {listaServidoresIA.map((servidor) => (
+          <button key={servidor.name} type="button"
+            className={servidorRed?.name === servidor.name ? "btn-primary" : "btn-secondary"}
+            aria-pressed={servidorRed?.name === servidor.name}
+            onClick={() => elegirServidorIA(servidor.name)}>
+            {servidor.equipo} · {servidor.url}
+          </button>
+        ))}
+        <button type="button" className="btn-secondary" onClick={buscarServidores}>Buscar de nuevo</button>
+        <p className="subtitle">La IA de la red usa HTTP sin contraseña. Úsala solo en redes de confianza.</p>
       </div>
       {disponibles[modeloChat] === false && (
         <p role="status">El modelo seleccionado no está descargado. Descárgalo o elige uno disponible en el teléfono.</p>

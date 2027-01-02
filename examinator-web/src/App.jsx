@@ -54,6 +54,7 @@ import {
 } from "./utils/ordenSesionRepaso";
 import BusquedaPestana from "./components/BusquedaPestana";
 import ModelosLocales from "./components/ModelosLocales";
+import ServidorAndroidPC from "./components/ServidorAndroidPC";
 import CertificadoSincronizacion from "./components/CertificadoSincronizacion";
 import PreguntaLatexStudio from "./components/PreguntaLatexStudio";
 import VistaGraficasPractica from "./components/VistaGraficasPractica";
@@ -215,10 +216,12 @@ import {
   combinarDatosLocalesPendientes,
   compararLineasArchivo,
   diferenciasConflicto,
+  etiquetaCampoConflicto,
   leerConflictosSincronizacion,
   resolverConflictoSincronizacion,
   resumenArchivoConflicto,
   sincronizarDatosMoviles,
+  valorLegibleConflicto,
   vistaTextoArchivo,
 } from "./utils/sincronizacionMovil";
 import {
@@ -702,6 +705,7 @@ function App() {
     "Tus datos están en este teléfono. Buscando Examinator en la red local…",
   );
   const [conflictosSincronizacion, setConflictosSincronizacion] = useState([]);
+  const [conflictoResolviendo, setConflictoResolviendo] = useState("");
   const [cuentaSincronizacion] = useState(() =>
     localStorage.getItem("examinator_cuenta_usuario") || "",
   );
@@ -723,6 +727,7 @@ function App() {
   );
   // Margen para que aparezcan otras PC antes de conectar sola con la única encontrada.
   const [esperaServidores, setEsperaServidores] = useState(false);
+  const [busquedaServidores, setBusquedaServidores] = useState(0);
   const servidorDetectado = useMemo(
     () => elegirServidor(servidoresPC, servidorElegido, esperaServidores),
     [servidoresPC, servidorElegido, esperaServidores],
@@ -961,6 +966,38 @@ function App() {
     [servidorDetectado, cuentaToken, cuentaSincronizacion],
   );
 
+  const resolverConflicto = useCallback(async (conflicto, choice) => {
+    setConflictoResolviendo(conflicto.key);
+    setEstadoSincronizacion(
+      choice === "telefono"
+        ? "Guardando la versión del teléfono…"
+        : "Guardando la versión de la PC…",
+    );
+    setFaseSincronizacion({ tipo: "activo", porcentaje: 5 });
+    try {
+      await resolverConflictoSincronizacion(conflicto.key, {
+        choice,
+        remoteVersion: conflicto.remoteVersion,
+      });
+      setConflictosSincronizacion((actuales) =>
+        actuales.filter((actual) => actual.key !== conflicto.key),
+      );
+      await ejecutarSincronizacionMovil(true);
+      setConflictosSincronizacion(await leerConflictosSincronizacion());
+    } catch (error) {
+      const guardados = await leerConflictosSincronizacion();
+      setConflictosSincronizacion(guardados);
+      setEstadoSincronizacion(`No se pudo guardar la elección: ${error.message}`);
+      setFaseSincronizacion({ tipo: "error" });
+      setMensaje({
+        tipo: "error",
+        texto: `No se pudo resolver el conflicto: ${error.message}`,
+      });
+    } finally {
+      setConflictoResolviendo("");
+    }
+  }, [ejecutarSincronizacionMovil]);
+
   const autenticarCuentaSincronizacion = async (registro) => {
     if (sincronizacionEnCurso.current || autenticandoCuenta) return;
     sincronizacionEnCurso.current = true;
@@ -1164,9 +1201,10 @@ function App() {
       setFaseSincronizacion({ tipo: "aviso" });
     }, hayServidores ? 3000 : 12000);
     return () => window.clearTimeout(espera);
-  }, [hayServidores]);
+  }, [hayServidores, busquedaServidores]);
 
   const buscarServidores = async () => {
+    setBusquedaServidores((numero) => numero + 1);
     setServidoresPC([]);
     limpiarServidoresIA();
     setEsperaServidores(false);
@@ -77824,6 +77862,8 @@ Devuelve SOLO este JSON:
 
             <ModelosWhisper base={ES_APP_ANDROID ? "" : getApiBaseUrl()} />
 
+            {!ES_APP_ANDROID && <ServidorAndroidPC />}
+
             {ES_APP_ANDROID && (
               <>
                 <nav className="config-indice" aria-label="Secciones de configuración">
@@ -77832,7 +77872,7 @@ Devuelve SOLO este JSON:
                   <a href="#config-conexion">Conexión</a>
                   <a href="#config-avisos">Avisos</a>
                 </nav>
-                <ModelosLocales modeloChat={modeloChatLocal} cambiarModeloChat={(modelo) => {
+                <ModelosLocales modeloChat={modeloChatLocal} buscarServidores={() => void buscarServidores()} cambiarModeloChat={(modelo) => {
                   if (modeloChatLocal !== "pc" && modeloChatLocal !== modelo) {
                     detenerModelo(modeloChatLocal);
                   }
@@ -78224,15 +78264,6 @@ Devuelve SOLO este JSON:
                         conflicto.kind === "file"
                           ? vistaTextoArchivo(conflicto.remote)
                           : null;
-                      const textoValor = (valor) => {
-                        if (valor === null || valor === undefined) return "Eliminado";
-                        if (typeof valor === "string") return valor;
-                        try {
-                          return JSON.stringify(valor, null, 2);
-                        } catch {
-                          return String(valor);
-                        }
-                      };
                       return (
                         <article key={conflicto.key} className="sync-conflict">
                           <strong>{etiqueta}</strong>
@@ -78270,42 +78301,35 @@ Devuelve SOLO este JSON:
                             </p>
                           )}
                           {diferencias.length > 0 && (
-                            <ul>
-                              {diferencias.map((diferencia) => (
-                                <li key={diferencia.campo}>
-                                  <code>{diferencia.campo}</code>: teléfono{" "}
-                                  <b>{JSON.stringify(diferencia.telefono)}</b> · PC{" "}
-                                  <b>{JSON.stringify(diferencia.pc)}</b>
-                                  {diferencia.base !== undefined && (
-                                    <>
-                                      {" "}· Base{" "}
-                                      <b>{JSON.stringify(diferencia.base)}</b>
-                                    </>
-                                  )}
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                          {conflicto.kind === "category" && (
-                            <div
-                              style={{
-                                display: "grid",
-                                gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-                                gap: "0.75rem",
-                                marginTop: "0.75rem",
-                              }}
-                            >
-                              <div>
-                                <strong>Versión móvil</strong>
-                                <pre style={{ whiteSpace: "pre-wrap", maxHeight: "240px", overflow: "auto" }}>
-                                  {textoValor(conflicto.local)}
-                                </pre>
-                              </div>
-                              <div>
-                                <strong>Versión PC</strong>
-                                <pre style={{ whiteSpace: "pre-wrap", maxHeight: "240px", overflow: "auto" }}>
-                                  {textoValor(conflicto.remote)}
-                                </pre>
+                            <div className="sync-conflict-diff">
+                              <p className="sync-conflict-diff-intro">
+                                Solo se muestran los campos que no coinciden. Azul: teléfono · Verde: PC · Gris: último valor común.
+                              </p>
+                              <div className="sync-conflict-diff-list">
+                                {diferencias.map((diferencia, index) => (
+                                  <section
+                                    key={`${diferencia.campo}-${index}`}
+                                    className="sync-conflict-diff-row"
+                                  >
+                                    <strong className="sync-conflict-field">
+                                      {etiquetaCampoConflicto(diferencia.campo)}
+                                    </strong>
+                                    <div className="sync-conflict-values">
+                                      <div className="sync-conflict-value sync-conflict-value-mobile">
+                                        <span>Teléfono</span>
+                                        <b>{valorLegibleConflicto(diferencia.telefono)}</b>
+                                      </div>
+                                      <div className="sync-conflict-value sync-conflict-value-pc">
+                                        <span>PC</span>
+                                        <b>{valorLegibleConflicto(diferencia.pc)}</b>
+                                      </div>
+                                      <div className="sync-conflict-value sync-conflict-value-base">
+                                        <span>Valor común anterior</span>
+                                        <b>{valorLegibleConflicto(diferencia.base)}</b>
+                                      </div>
+                                    </div>
+                                  </section>
+                                ))}
                               </div>
                             </div>
                           )}
@@ -78382,34 +78406,22 @@ Devuelve SOLO este JSON:
                             <button
                               type="button"
                               className="btn-secondary"
-                              onClick={async () => {
-                                await resolverConflictoSincronizacion(
-                                  conflicto.key,
-                                  {
-                                    choice: "telefono",
-                                    remoteVersion: conflicto.remoteVersion,
-                                  },
-                                );
-                                await ejecutarSincronizacionMovil(true);
-                              }}
+                              disabled={Boolean(conflictoResolviendo) || sincronizacionEnCurso.current}
+                              onClick={() => void resolverConflicto(conflicto, "telefono")}
                             >
-                              Conservar versión del teléfono
+                              {conflictoResolviendo === conflicto.key
+                                ? "Aplicando elección…"
+                                : "Conservar versión del teléfono"}
                             </button>
                             <button
                               type="button"
                               className="btn-secondary"
-                              onClick={async () => {
-                                await resolverConflictoSincronizacion(
-                                  conflicto.key,
-                                  {
-                                    choice: "pc",
-                                    remoteVersion: conflicto.remoteVersion,
-                                  },
-                                );
-                                await ejecutarSincronizacionMovil(true);
-                              }}
+                              disabled={Boolean(conflictoResolviendo) || sincronizacionEnCurso.current}
+                              onClick={() => void resolverConflicto(conflicto, "pc")}
                             >
-                              Usar versión de la PC
+                              {conflictoResolviendo === conflicto.key
+                                ? "Aplicando elección…"
+                                : "Usar versión de la PC"}
                             </button>
                           </div>
                         </article>
