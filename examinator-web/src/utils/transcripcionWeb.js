@@ -48,8 +48,9 @@ export function descargarTxt(nombre, texto) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export function crearColaWeb(base = "") {
-  const api = `${base}/api/transcripcion`;
+export function crearColaWeb(base = "", remoto = false) {
+  const api = `${base}/api/transcripcion${remoto ? "-red" : ""}`;
+  const clave = remoto ? `${CLAVE}_red` : CLAVE;
   const puedeElegirCarpeta = typeof globalThis.showDirectoryPicker === "function";
   const archivos = new Map();
   const oyentes = new Set();
@@ -61,7 +62,7 @@ export function crearColaWeb(base = "") {
 
   function leer() {
     try {
-      return JSON.parse(globalThis.localStorage?.getItem(CLAVE) || "[]").map((trabajo) =>
+      return JSON.parse(globalThis.localStorage?.getItem(clave) || "[]").map((trabajo) =>
         !trabajo.remoto && !ESTADOS_FINALES.has(trabajo.estado)
           ? { ...trabajo, estado: "error", error: "La página se cerró durante la subida. Vuelve a elegir el archivo." }
           : trabajo);
@@ -73,7 +74,7 @@ export function crearColaWeb(base = "") {
   function publicar(cambios) {
     estado = { ...estado, ...cambios };
     try {
-      globalThis.localStorage?.setItem(CLAVE, JSON.stringify(estado.trabajos));
+      globalThis.localStorage?.setItem(clave, JSON.stringify(estado.trabajos));
     } catch {
       // Sin espacio en el navegador: la cola sigue en memoria.
     }
@@ -167,7 +168,7 @@ export function crearColaWeb(base = "") {
         if (datos.estado === "listo") await guardar(trabajo.id, false);
       } catch (error) {
         // Un corte de red es temporal: la PC sigue transcribiendo.
-        if (error.estado === 404) cambiar(trabajo.id, { estado: "error", error: error.message });
+        if (error.estado === 404 || error.estado === 409) cambiar(trabajo.id, { estado: "error", error: error.message });
       }
     }
     programar();
@@ -184,7 +185,7 @@ export function crearColaWeb(base = "") {
       publicar({ modelos, aviso: "" });
     } catch (error) {
       publicar({
-        aviso: error.estado === 401 ? error.message : "No se pudo conectar con la PC de transcripción.",
+        aviso: error instanceof TypeError ? "No se pudo conectar con la PC de transcripción." : error.message,
       });
     }
   }

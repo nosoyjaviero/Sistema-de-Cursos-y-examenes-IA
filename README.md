@@ -74,9 +74,11 @@ cierra otros programas o modelos y prueba un modelo más pequeño, como Small.
 2. En **Configuración → Modelos de Whisper**, descarga los modelos deseados.
    También se descargan la primera vez que se usan; `large-v3-turbo` es el
    recomendado. Las descargas de la PC continúan mientras Examinator siga abierto.
-3. Al abrir **Transcripciones** desde la PC, Examinator intenta iniciar el
-   servidor de red si no está activo ni pausado. Si tiene una ventana, mantenla
-   abierta para compartirlo.
+3. En **Transcripciones**, si esta PC tiene configurado un servidor de IA de la
+   red, la pestaña lo usa por defecto para transcribir; también permite elegir
+   esta PC. Al elegir esta PC, Examinator intenta iniciar su servidor de red si
+   no está activo ni pausado. Si tiene una ventana, mantenla abierta para compartirlo.
+   Instala Whisper y descarga el modelo en la PC que hará la transcripción.
 
 **Desde otros equipos de la red:** compila la web (`npm run build` en
 `examinator-web`), abre Transcripciones en la PC o ejecuta

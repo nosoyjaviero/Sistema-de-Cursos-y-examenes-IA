@@ -75,6 +75,7 @@ MOBILE_PAIRING_STORE = None
 ACCOUNT_STORE = None
 MOBILE_DISCOVERY = ExaminatorDiscovery()
 app.include_router(transcripcion.crear_router(transcripcion.GestorTranscripciones()))
+app.include_router(transcripcion.crear_router_red(url_ollama))
 IMAGE_FILE_EXTENSIONS = {
     ".png",
     ".jpg",
@@ -313,6 +314,12 @@ def comprobar_conexion_ia(request: Request):
     except (requests.RequestException, ValueError, KeyError, TypeError) as error:
         raise HTTPException(status_code=503, detail=f"No se pudo consultar la IA en {url}: {error}") from error
     return {"url": url, "modelos": len(modelos)}
+
+
+@app.get("/api/servidor-ia/destino-transcripcion")
+def destino_transcripcion():
+    url = url_ollama()
+    return {"remoto": url != ia_remota.OLLAMA_LOCAL, "url": url}
 
 
 @app.post("/api/servidor-ia/pausar")
@@ -743,6 +750,12 @@ def obtener_modelo_ollama_activo():
     
     return primer_modelo
 
+def _capas_gpu_para_motor(usar_ollama, ajustes):
+    if GPU_DISPONIBLE or (usar_ollama and url_ollama() != ia_remota.OLLAMA_LOCAL):
+        return ajustes.get('n_gpu_layers', 35)
+    return 0
+
+
 def inicializar_modelo():
     """Carga automáticamente el modelo configurado al iniciar el servidor"""
     global generador_actual, OLLAMA_DISPONIBLE, GPU_DISPONIBLE
@@ -760,7 +773,7 @@ def inicializar_modelo():
         
         # Determinar GPU layers según disponibilidad
         ajustes = config.get("ajustes_avanzados", {})
-        gpu_layers = ajustes.get('n_gpu_layers', 35) if GPU_DISPONIBLE else 0
+        gpu_layers = _capas_gpu_para_motor(usar_ollama, ajustes)
         
         # Intentar usar Ollama primero - SOLO si está disponible
         if usar_ollama and OLLAMA_DISPONIBLE:
@@ -1532,20 +1545,20 @@ async def chat_con_modelo(data: dict):
     if generador_actual.usar_ollama:
         try:
             # Verificar si Ollama está disponible
-            import requests
-            response = requests.get("http://localhost:11434/api/tags", timeout=2)
+            url = url_ollama()
+            response = requests.get(f"{url}/api/tags", timeout=2)
             if response.status_code == 200:
                 usar_ollama_exitoso = True
-                print("✅ Ollama disponible - usando Ollama")
+                print(f"✅ Ollama disponible en {url}")
             else:
                 print(f"⚠️ Ollama no responde (status {response.status_code}) - fallback a GGUF")
-        except Exception as e:
+        except requests.RequestException as e:
             print(f"⚠️ Ollama no disponible ({str(e)}) - fallback a GGUF")
     
     # Si no usa Ollama o falló, verificar GGUF
     if not usar_ollama_exitoso:
         if generador_actual.llm is None:
-            return {"respuesta": "❌ Ollama no está disponible y no hay modelo GGUF cargado. Por favor:\n\n1. Inicia Ollama con: ollama serve\n2. O carga un modelo GGUF desde Configuración"}
+            return {"respuesta": "❌ La IA configurada no está disponible y no hay modelo GGUF cargado. Comprueba la conexión al servidor de IA en Configuración o inicia Ollama en esta PC."}
         print(f"✅ LLM GGUF cargado correctamente - usando fallback")
     
     try:
@@ -3906,7 +3919,7 @@ async def generar_examen(datos: dict):
         modelo_ollama = obtener_modelo_ollama_activo()  # Dinámico
         usar_ollama = config.get("usar_ollama", True)
         modelo_path = config.get("modelo_path")
-        gpu_layers = ajustes.get('n_gpu_layers', 35) if GPU_DISPONIBLE else 0
+        gpu_layers = _capas_gpu_para_motor(usar_ollama, ajustes)
         
         print(f"📦 Configuración actual:")
         print(f"   • Usar Ollama: {usar_ollama}")
@@ -4318,7 +4331,7 @@ async def generar_practica(datos: dict):
         modelo_ollama = obtener_modelo_ollama_activo()  # Dinámico
         usar_ollama = config.get("usar_ollama", True)
         modelo_path = config.get("modelo_path")
-        gpu_layers = ajustes.get('n_gpu_layers', 35) if GPU_DISPONIBLE else 0
+        gpu_layers = _capas_gpu_para_motor(usar_ollama, ajustes)
         
         # Crear generador con la configuración actual
         if usar_ollama:

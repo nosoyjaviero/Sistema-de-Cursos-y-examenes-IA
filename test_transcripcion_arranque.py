@@ -1,3 +1,5 @@
+import asyncio
+import json
 import os
 import tempfile
 import unittest
@@ -143,6 +145,85 @@ class ArranqueServidorTests(unittest.TestCase):
             self.assertEqual(api_server.comprobar_conexion_ia(solicitud)["modelos"], 2)
             self.assertTrue(api_server.verificar_y_arrancar_ollama())
             self.assertEqual(api_server.obtener_modelos_ollama(), ["nomic-embed-text:latest", "llama3:8b"])
+
+    def test_chat_usa_servidor_configurado_en_vez_de_ollama_local(self):
+        from test_servidor_ia import OllamaFalso, _servir
+
+        servidor, url = _servir(OllamaFalso)
+        self.addCleanup(servidor.server_close)
+        self.addCleanup(servidor.shutdown)
+        with tempfile.TemporaryDirectory() as carpeta, \
+             patch.object(api_server.ia_remota, "CONFIGURACION_CLIENTE", Path(carpeta) / "cliente.json"), \
+             patch.dict(os.environ, {"EXAMINATOR_IA_URL": ""}):
+            api_server.ia_remota.guardar_configuracion("manual", url)
+            generador = api_server.GeneradorUnificado(usar_ollama=True, modelo_ollama="llama3:8b")
+            with patch.object(api_server, "generador_actual", generador):
+                resultado = asyncio.run(api_server.chat_con_modelo({"mensaje": "hola"}))
+            self.assertEqual(resultado["respuesta"], "llama3:8b")
+
+    def test_chat_informa_si_ia_configurada_no_responde(self):
+        generador = Mock(usar_ollama=True, llm=None)
+        with patch.object(api_server, "generador_actual", generador), \
+             patch.object(api_server, "url_ollama", return_value="http://192.168.1.9:11500"), \
+             patch.object(api_server.requests, "get", side_effect=api_server.requests.ConnectionError):
+            resultado = asyncio.run(api_server.chat_con_modelo({"mensaje": "hola"}))
+        self.assertIn("Comprueba la conexión", resultado["respuesta"])
+        generador._generar_ollama_chat.assert_not_called()
+
+    def test_practica_y_evaluacion_usan_la_ia_remota(self):
+        from test_servidor_ia import OllamaFalso, _servir
+        import servidor_ia
+
+        pedidos = []
+
+        class OllamaPractica(OllamaFalso):
+            def do_POST(self):
+                pedido = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                pedidos.append(pedido)
+                if "Eres un evaluador" in pedido["prompt"]:
+                    contenido = json.dumps({"puntuacion": 10, "feedback": "Correcta"})
+                else:
+                    contenido = json.dumps([{
+                        "tipo": "short_answer", "pregunta": "¿Cuánto es 2+2?",
+                        "respuesta_correcta": "4", "puntos": 3,
+                    }])
+                self._json({"response": contenido, "done": True})
+
+        ollama, url_ollama = _servir(OllamaPractica)
+
+        class Manejador(servidor_ia.ManejadorIA):
+            ollama = url_ollama
+
+        servidor, url = _servir(Manejador)
+        for servicio in (ollama, servidor):
+            self.addCleanup(servicio.server_close)
+            self.addCleanup(servicio.shutdown)
+        with tempfile.TemporaryDirectory() as carpeta, \
+             patch.object(api_server.ia_remota, "CONFIGURACION_CLIENTE", Path(carpeta) / "cliente.json"), \
+             patch.dict(os.environ, {"EXAMINATOR_IA_URL": ""}), \
+             patch.object(api_server, "cargar_config", return_value={"usar_ollama": True, "modelo_ollama_activo": "llama3:8b"}), \
+             patch.object(api_server, "generador_actual", None), \
+             patch.object(api_server, "GPU_DISPONIBLE", False):
+            api_server.ia_remota.guardar_configuracion("manual", url)
+            practica = asyncio.run(api_server.generar_practica({
+                "prompt": "Aritmética básica", "num_respuesta_corta": 1,
+            }))
+            self.assertEqual(len(practica["preguntas"]), 1)
+            self.assertNotEqual(pedidos[0]["options"].get("num_gpu"), 0)
+            resultado = asyncio.run(api_server.evaluar_respuesta_textual({
+                "pregunta": "¿Cuánto es 2+2?", "respuesta_usuario": "4", "modelo": "llama3:8b",
+            }))
+            self.assertEqual(resultado["evaluacion"]["puntuacion"], 10)
+
+    def test_cliente_sin_gpu_no_fuerza_cpu_en_la_ia_remota(self):
+        with patch.object(api_server, "GPU_DISPONIBLE", False), \
+             patch.object(api_server, "url_ollama", return_value="http://192.168.1.9:11500"):
+            self.assertEqual(api_server._capas_gpu_para_motor(True, {}), 35)
+            self.assertEqual(api_server._capas_gpu_para_motor(True, {"n_gpu_layers": 0}), 0)
+            self.assertEqual(api_server._capas_gpu_para_motor(False, {}), 0)
+        with patch.object(api_server, "GPU_DISPONIBLE", False), \
+             patch.object(api_server, "url_ollama", return_value=api_server.ia_remota.OLLAMA_LOCAL):
+            self.assertEqual(api_server._capas_gpu_para_motor(True, {}), 0)
 
     def test_estado_android_exige_https_y_anuncio_seguro(self):
         cabeceras = [(b"origin", b"http://localhost:5173"), (b"x-examinator-control", b"android")]

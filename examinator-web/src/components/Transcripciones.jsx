@@ -33,9 +33,9 @@ const ESTADOS = {
 
 // Una cola por servidor, fuera del componente: cambiar de pestaña no la detiene.
 const colas = new Map();
-function obtenerCola(base) {
-  const clave = ES_ANDROID ? "android" : base;
-  if (!colas.has(clave)) colas.set(clave, ES_ANDROID ? crearColaAndroid() : crearColaWeb(base));
+function obtenerCola(base, remoto) {
+  const clave = ES_ANDROID ? "android" : `${base}:${remoto ? "red" : "local"}`;
+  if (!colas.has(clave)) colas.set(clave, ES_ANDROID ? crearColaAndroid() : crearColaWeb(base, remoto));
   return colas.get(clave);
 }
 
@@ -108,7 +108,33 @@ function Trabajo({ trabajo, cola, carpeta }) {
 }
 
 export default function Transcripciones({ base = "", iniciarServidor = false }) {
-  const cola = obtenerCola(base);
+  const [destino, setDestino] = useState(null);
+  const [errorDestino, setErrorDestino] = useState("");
+
+  useEffect(() => {
+    if (!iniciarServidor || ES_ANDROID) return undefined;
+    let activo = true;
+    fetch(`${base}/api/servidor-ia/destino-transcripcion`, {
+      cache: "no-store",
+    })
+      .then(async (respuesta) => {
+        const datos = await respuesta.json();
+        if (!respuesta.ok) throw new Error(datos.detail || `Error ${respuesta.status}`);
+        if (activo) setDestino(datos);
+      })
+      .catch((error) => { if (activo) setErrorDestino(error.message); });
+    return () => { activo = false; };
+  }, [base, iniciarServidor]);
+
+  if (iniciarServidor && !ES_ANDROID && !destino) {
+    return <p role="status">{errorDestino ? `No se pudo consultar el servidor de transcripción: ${errorDestino}` : "Consultando servidor de transcripción…"}</p>;
+  }
+  return <ContenidoTranscripciones base={base} iniciarServidor={iniciarServidor} destino={destino} />;
+}
+
+function ContenidoTranscripciones({ base, iniciarServidor, destino }) {
+  const [remoto, setRemoto] = useState(Boolean(destino?.remoto));
+  const cola = obtenerCola(base, remoto);
   const { trabajos, carpeta, puedeElegirCarpeta, modelos, aviso } =
     useSyncExternalStore(cola.suscribir, cola.obtener);
   const [modelo, setModelo] = useGuardado("examinator_tr_modelo", "large-v3-turbo");
@@ -129,7 +155,7 @@ export default function Transcripciones({ base = "", iniciarServidor = false }) 
 
   useEffect(() => { cola.iniciar(); }, [cola]);
   useEffect(() => {
-    if (!iniciarServidor) return undefined;
+    if (!iniciarServidor || remoto) return undefined;
     let activo = true;
     fetch(`${base}/api/transcripcion/iniciar-servidor?automatico=true`, { method: "POST" })
       .then(async (respuesta) => {
@@ -143,7 +169,7 @@ export default function Transcripciones({ base = "", iniciarServidor = false }) 
         if (activo) setEstadoServidor(`No se pudo iniciar el servidor de red: ${error.message}`);
       });
     return () => { activo = false; };
-  }, [base, iniciarServidor]);
+  }, [base, iniciarServidor, remoto]);
 
   const falta = ES_ANDROID && !carpeta
     ? "Elige primero la carpeta donde se guardarán los .txt."
@@ -170,9 +196,18 @@ export default function Transcripciones({ base = "", iniciarServidor = false }) 
       </header>
 
       {aviso && <div className="tr-aviso" role="alert">{aviso}</div>}
-      {estadoServidor && <p className="tr-ayuda" role="status">{estadoServidor}</p>}
+      {!remoto && estadoServidor && <p className="tr-ayuda" role="status">{estadoServidor}</p>}
 
       <section className="tr-tarjeta">
+        {!ES_ANDROID && destino?.remoto && (
+          <label className="tr-campo">
+            <span>Dónde transcribir</span>
+            <select value={remoto ? "red" : "local"} onChange={(evento) => setRemoto(evento.target.value === "red")}>
+              <option value="red">Servidor de IA de la red ({destino.url})</option>
+              <option value="local">Esta PC</option>
+            </select>
+          </label>
+        )}
         {ES_ANDROID && (
           <>
             <div className="tr-segmentos" role="group" aria-label="Dónde transcribir">

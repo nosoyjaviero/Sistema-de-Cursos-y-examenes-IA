@@ -124,6 +124,9 @@ class MotorFalso:
     def liberar(self):
         pass
 
+    def modelos_descargados(self):
+        return set()
+
 
 class DescargaModeloTests(unittest.TestCase):
     def test_controlador_cuda_incompatible_usa_cpu(self):
@@ -272,6 +275,46 @@ class TranscripcionTests(unittest.TestCase):
 
     def test_salud_identifica_servidor_de_red(self):
         self.assertEqual(self._pedir("/salud"), {"servicio": "examinator-ia"})
+
+    def test_pestana_pc_transcribe_en_servidor_remoto(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        destino = [self.url]
+        app = FastAPI()
+        app.include_router(transcripcion.crear_router_red(lambda: destino[0]))
+        with TestClient(app) as cliente:
+            self.assertEqual(len(cliente.get("/api/transcripcion-red/modelos").json()["modelos"]), 6)
+            respuesta = cliente.post(
+                "/api/transcripcion-red?nombre=nota.m4a&modelo=tiny&idioma=es",
+                content=b"hola",
+            )
+            self.assertEqual(respuesta.status_code, 200, respuesta.text)
+            identificador = respuesta.json()["id"]
+            self.motor.soltar.set()
+            for _ in range(100):
+                resultado = cliente.get(f"/api/transcripcion-red/{identificador}")
+                if resultado.json()["estado"] == "listo":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(resultado.json()["texto"], "hola")
+            self.assertTrue(cliente.delete(f"/api/transcripcion-red/{identificador}").json()["ok"])
+            self.assertEqual(cliente.get(f"/api/transcripcion-red/{identificador}").status_code, 404)
+            destino[0] = "http://192.168.1.99:11500"
+            self.assertEqual(cliente.get(f"/api/transcripcion-red/{identificador}").status_code, 409)
+
+    def test_proxy_rechaza_destino_y_audio_invalidos(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        app = FastAPI()
+        app.include_router(transcripcion.crear_router_red(lambda: self.url))
+        with TestClient(app) as cliente:
+            self.assertEqual(cliente.post("/api/transcripcion-red", content=b"").status_code, 413)
+            self.assertEqual(cliente.get("/api/transcripcion-red/invalido").status_code, 400)
+            self.assertEqual(cliente.post(
+                "/api/transcripcion-red?nombre=x.mp3&modelo=incorrecto", content=b"audio",
+            ).status_code, 400)
 
 
 class IARemotaTests(unittest.TestCase):

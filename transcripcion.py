@@ -5,6 +5,7 @@ equipos de la red). El audio recibido se borra al terminar: solo se conserva el 
 """
 
 import gc
+import base64
 import os
 import queue
 import re
@@ -380,5 +381,89 @@ def crear_router(gestor):
     @router.delete("/{identificador}")
     async def cancelar(identificador: str):
         return {"ok": gestor.cancelar(identificador)}
+
+    return router
+
+
+def crear_router_red(resolver_url):
+    """Reenvía la transcripción al servidor de IA configurado, sin almacenar el audio."""
+    import httpx
+    from fastapi import APIRouter, HTTPException, Request
+    from ia_remota import OLLAMA_LOCAL
+
+    router = APIRouter(prefix="/api/transcripcion-red")
+
+    def destino():
+        url = resolver_url()
+        if url == OLLAMA_LOCAL:
+            raise HTTPException(status_code=503, detail="No hay un servidor de IA de la red disponible.")
+        return url
+
+    def codificar(url, identificador):
+        origen = base64.urlsafe_b64encode(url.encode()).decode().rstrip("=")
+        return f"{origen}.{identificador}"
+
+    def trabajo(identificador):
+        try:
+            origen, remoto = identificador.split(".", 1)
+            url = base64.b64decode(origen + "=" * (-len(origen) % 4), altchars=b"-_", validate=True).decode()
+            if uuid.UUID(hex=remoto).hex != remoto:
+                raise ValueError
+        except (ValueError, UnicodeError):
+            raise HTTPException(status_code=400, detail="Identificador de transcripción inválido.")
+        if url != destino():
+            raise HTTPException(status_code=409, detail="Cambió el servidor de IA de esta transcripción.")
+        return url, remoto
+
+    async def reenviar(metodo, url, **opciones):
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=5), trust_env=False) as cliente:
+                respuesta = await cliente.request(metodo, url, **opciones)
+            try:
+                datos = respuesta.json()
+            except ValueError as error:
+                raise HTTPException(status_code=502, detail="El servidor de transcripción devolvió una respuesta inválida.") from error
+            if not isinstance(datos, dict):
+                raise HTTPException(status_code=502, detail="El servidor de transcripción devolvió una respuesta inválida.")
+            if not respuesta.is_success:
+                raise HTTPException(status_code=respuesta.status_code, detail=datos.get("error", "Error del servidor de transcripción."))
+            return datos
+        except httpx.RequestError as error:
+            raise HTTPException(status_code=503, detail=f"No se pudo conectar al servidor de transcripción: {error}") from error
+
+    @router.get("/modelos")
+    async def modelos_red():
+        return await reenviar("GET", f"{destino()}/api/transcripcion/modelos")
+
+    @router.post("")
+    async def crear_red(request: Request):
+        try:
+            longitud = int(request.headers.get("content-length", "0"))
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail="Tamaño de audio inválido.") from error
+        if not 0 < longitud <= MAXIMO_ARCHIVO:
+            raise HTTPException(status_code=413, detail="El archivo está vacío o supera los 4 GB.")
+        url = destino()
+        datos = await reenviar(
+            "POST", f"{url}/api/transcripcion", params=request.query_params,
+            content=request.stream(), headers={"Content-Length": str(longitud), "Content-Type": "application/octet-stream"},
+        )
+        try:
+            if uuid.UUID(hex=datos["id"]).hex != datos["id"]:
+                raise ValueError
+        except (KeyError, ValueError, TypeError, AttributeError) as error:
+            raise HTTPException(status_code=502, detail="El servidor de transcripción devolvió un identificador inválido.") from error
+        datos["id"] = codificar(url, datos["id"])
+        return datos
+
+    @router.get("/{identificador}")
+    async def estado_red(identificador: str):
+        url, remoto = trabajo(identificador)
+        return await reenviar("GET", f"{url}/api/transcripcion/{remoto}")
+
+    @router.delete("/{identificador}")
+    async def cancelar_red(identificador: str):
+        url, remoto = trabajo(identificador)
+        return await reenviar("DELETE", f"{url}/api/transcripcion/{remoto}")
 
     return router
