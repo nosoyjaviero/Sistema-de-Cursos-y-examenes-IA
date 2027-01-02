@@ -35,6 +35,7 @@ logs_practicas_detallado/*.json
 !requirements.txt
 !README.md
 !CMakeLists.txt
+!DIAGNOSTICO_REPARACION_BACKEND.txt
 
 # Archivos temporales y de prueba
 *.log

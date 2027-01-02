@@ -57,25 +57,7 @@ if not exist "venv\Scripts\activate.bat" (
     goto :check_instalacion
 )
 
-REM Caso 2: El venv es de otra PC (verificar que contiene el usuario actual)
-echo [2.5/7]  Verificando entorno virtual...
-findstr /C:"%USERNAME%" "venv\pyvenv.cfg" >nul 2>&1
-if !errorlevel! neq 0 (
-    echo.
-    echo ================================================================================
-    echo    ADVERTENCIA:  ENTORNO VIRTUAL DE OTRA PC DETECTADO
-    echo ================================================================================
-    echo.
-    echo    El entorno virtual fue creado en otra computadora.
-    echo    Los entornos virtuales de Python NO son portables entre maquinas.
-    echo.
-    echo    Eliminando venv antiguo...
-    rmdir /s /q venv 2>nul
-    set NECESITA_INSTALACION=1
-    goto :check_instalacion
-)
-
-REM Caso 3: El venv existe pero las dependencias no estan instaladas
+REM Caso 2: El venv existe pero las dependencias no estan instaladas
 echo [2.6/7]  Verificando dependencias instaladas...
 call "venv\Scripts\python.exe" -c "import fastapi" >nul 2>&1
 if !errorlevel! neq 0 (

@@ -1,0 +1,84 @@
+DIAGNOSTICO Y REPARACION DEL BACKEND
+Fecha: 2 de enero de 2027
+Proyecto: Sistema de Cursos y Examenes IA (Examinator)
+
+RESUMEN
+--------
+El backend no podia terminar de iniciar porque el entorno virtual del proyecto
+no tenia instalado el paquete de Python "httpx". Al importar la API, el servidor
+fallaba antes de abrir el puerto 8000:
+
+    ModuleNotFoundError: No module named 'httpx'
+
+El fallo aparecia al construir el router de transcripcion en transcripcion.py.
+api_server.py importa ese router durante el inicio, por lo que la ausencia de
+httpx impedia que cargara toda la aplicacion, no solamente la transcripcion.
+
+CAUSA RAIZ
+-----------
+El iniciador principal (iniciar.bat) intentaba detectar un entorno virtual de
+otra computadora buscando el nombre del usuario de Windows dentro de
+venv\pyvenv.cfg. Ese archivo de configuracion normalmente guarda la ubicacion
+de Python, pero no garantiza que contenga el nombre del usuario. En este equipo
+no aparecia "Vielka" en ese archivo.
+
+Por eso el iniciador podia clasificar un entorno valido como ajeno y borrarlo
+antes de volver a instalar dependencias. La reinstalacion completa puede fallar
+o quedar incompleta, y el backend termina sin algun modulo obligatorio.
+iniciar_simple.bat tenia la misma deteccion incorrecta.
+
+La dependencia httpx ya estaba declarada en requirements.txt y el iniciador
+principal tambien tenia un verificador para instalarla si faltaba. Sin embargo,
+el comando directo "python api_server.py" no ejecuta ese verificador y utiliza
+el Python que se le indique; en el entorno inspeccionado, httpx no estaba
+instalado. El inventario mostraba httpx2, que no satisface el import "httpx".
+
+CAMBIOS Y REPARACION APLICADOS
+------------------------------
+1. Se elimino de iniciar.bat la regla que buscaba el nombre del usuario dentro
+   de pyvenv.cfg y que podia borrar venv. El iniciador sigue verificando que
+   FastAPI este disponible y conserva la comprobacion/reparacion de httpx.
+2. Se retiro la misma regla de iniciar_simple.bat para evitar que ese iniciador
+   alternativo tambien elimine un entorno valido.
+3. Se agrego una prueba de regresion para impedir que ambos iniciadores vuelvan
+   a identificar el entorno por el nombre del usuario.
+4. Se instalo httpx en el entorno virtual existente del proyecto. La version
+   instalada fue 0.29.0; requirements.txt ya contenia la dependencia, asi que
+   no fue necesario modificar ese archivo.
+
+COMPROBACIONES
+--------------
+- Antes de reparar: importar api_server fallaba con
+  "ModuleNotFoundError: No module named 'httpx'".
+- Despues de reparar: httpx 0.29.0 se importa y api_server.app carga como
+  "Examinator API".
+- La ruta /api/health respondio HTTP 200 con {"status": "ok"}.
+- El puerto 8000 estaba disponible durante la comprobacion.
+- Las 5 pruebas focalizadas del iniciador y del verificador de httpx pasaron.
+- git diff --check no reporto errores de formato.
+
+COMO INICIARLO
+--------------
+Recomendado: ejecutar iniciar.bat desde la carpeta del proyecto. Ese iniciador
+usa el Python del entorno virtual del proyecto y comprueba httpx antes de
+arrancar la API. Si falta httpx en el futuro, el verificador intentara
+instalarlo y detendra el inicio con un error visible si no puede hacerlo.
+
+Para iniciar solo el backend manualmente desde PowerShell, en la carpeta del
+proyecto, usar:
+
+    .\venv\Scripts\python.exe api_server.py
+
+Cuando inicie correctamente, la API debe responder en:
+
+    http://localhost:8000/api/health
+
+La documentacion de la API se encuentra en:
+
+    http://localhost:8000/api/docs
+
+NOTA
+----
+La reparacion evita que los iniciadores borren un entorno valido por una
+suposicion incorrecta sobre el nombre de usuario y restaura la dependencia que
+faltaba. No se modificaron los datos de cursos, examenes ni archivos de usuario.

@@ -132,6 +132,15 @@ class IniciarBatHttpsTests(unittest.TestCase):
         self.assertIn("La sincronizacion puede no funcionar", self.run_https_section(1))
 
 
+class IniciarBatVenvTests(unittest.TestCase):
+    def test_launchers_do_not_identify_venv_by_username(self):
+        root = Path(__file__).resolve().parent
+        for launcher_name in ("iniciar.bat", "iniciar_simple.bat"):
+            with self.subTest(launcher=launcher_name):
+                source = (root / launcher_name).read_text(encoding="utf-8")
+                self.assertNotIn('findstr /C:"%USERNAME%" "venv\\pyvenv.cfg"', source)
+
+
 @unittest.skipUnless(
     os.name == "nt" and shutil.which("git") and shutil.which("powershell"),
     "La actualizacion requiere Windows, Git y PowerShell.",
