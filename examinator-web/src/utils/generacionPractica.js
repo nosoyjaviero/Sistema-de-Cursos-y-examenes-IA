@@ -18,25 +18,25 @@ const configuracionTipos = {
     api: "short_answer",
     nombre: "respuesta corta",
     formato:
-      'Cada pregunta debe tener "tipo": "short_answer", "respuesta_esperada" y una explicación breve.',
+      'Cada pregunta debe tener "tipo": "short_answer", "respuesta_esperada", "palabras_clave" y una explicación breve.',
   },
   open_question: {
     api: "open_question",
     nombre: "pregunta abierta",
     formato:
-      'Cada pregunta debe tener "tipo": "open_question", criterios o puntos clave para evaluar y una respuesta esperada.',
+      'Cada pregunta debe tener "tipo": "open_question", "metadata.key_points" con criterios para evaluar, "respuesta_esperada" y una explicación.',
   },
   cloze: {
     api: "cloze",
     nombre: "completar espacios",
     formato:
-      'Cada pregunta debe tener "tipo": "cloze", un enunciado con un espacio en blanco y su respuesta correcta.',
+      'Cada pregunta debe tener "tipo": "cloze", "metadata.text_with_gaps" con los huecos y "metadata.answers" con una respuesta por cada hueco.',
   },
   caso_estudio: {
     api: "case_study",
     nombre: "caso de estudio",
     formato:
-      'Cada pregunta debe tener "tipo": "case_study", un escenario basado en el material, una tarea de análisis y criterios de respuesta.',
+      'Cada pregunta debe tener "tipo": "case_study", "pregunta", "metadata.titulo", "metadata.contexto", "metadata.descripcion", "metadata.scenario", "metadata.datos_clave" y "respuesta_esperada".',
   },
 };
 
@@ -112,30 +112,59 @@ export function crearSolicitudPractica({
   tipo,
   dificultad,
   numeroPreguntas,
+  cantidadesPorTipo,
+  nombre,
   material,
 }) {
-  const configuracion = configuracionTipos[tipo];
-  if (!configuracion) throw new Error("El tipo de práctica no es válido.");
-  if (!Number.isInteger(numeroPreguntas) || numeroPreguntas < 1) {
-    throw new Error("El número de preguntas no es válido.");
-  }
   if (typeof material !== "string" || !material.trim()) {
     throw new Error("No se pudo cargar el contenido del material seleccionado.");
   }
 
+  const solicitadas = cantidadesPorTipo || { [tipo]: numeroPreguntas };
+  const cantidades = {};
+  for (const [tipoSolicitado, valor] of Object.entries(solicitadas)) {
+    const cantidad = Number(valor);
+    if (!Number.isInteger(cantidad) || cantidad < 0) {
+      throw new Error(`La cantidad de ${tipoSolicitado} no es válida.`);
+    }
+    if (cantidad === 0) continue;
+    const clave = tipoSolicitado === "case_study" ? "caso_estudio" : tipoSolicitado;
+    const configuracion = configuracionTipos[clave];
+    if (!configuracion) throw new Error(`El tipo de práctica "${tipoSolicitado}" no es válido.`);
+    cantidades[configuracion.api] = (cantidades[configuracion.api] || 0) + cantidad;
+  }
+  const totalPreguntas = Object.values(cantidades).reduce((total, cantidad) => total + cantidad, 0);
+  if (!totalPreguntas) throw new Error("Selecciona al menos una pregunta para generar.");
+
+  const tiposSolicitados = Object.entries(cantidades)
+    .map(([tipoApi, cantidad]) => {
+      const configuracion = Object.values(configuracionTipos).find((item) => item.api === tipoApi);
+      return { tipoApi, cantidad, configuracion };
+    });
+  const distribucion = tiposSolicitados
+    .map(({ cantidad, configuracion }) => `${cantidad} de ${configuracion.nombre}`)
+    .join(", ");
+  const formatos = tiposSolicitados
+    .map(({ configuracion }) => configuracion.formato)
+    .join("\n");
+  const nombreInstruccion = nombre?.trim()
+    ? `Usa "${nombre.trim()}" como nombre de la práctica.`
+    : 'Incluye en el primer objeto "nombre_practica" con un título breve y específico.';
+
   return {
     material: material.trim(),
     dificultad,
-    prompt: `Genera exactamente ${numeroPreguntas} preguntas de ${configuracion.nombre}, dificultad ${dificultad}.
-Usa únicamente el material de estudio incluido abajo. Cada pregunta debe evaluar conceptos concretos del material, ser distinta de las demás y no usar enunciados genéricos ni marcadores de posición.
-${configuracion.formato}
-Devuelve preguntas en español y no incluyas texto ajeno al JSON.
+    prompt: `Genera exactamente ${totalPreguntas} preguntas, dificultad ${dificultad}, con esta distribución exacta: ${distribucion}.
+Usa únicamente el material de estudio incluido abajo. Organiza las preguntas en una progresión coherente, cubre conceptos diferentes del material y no repitas ni reformules una pregunta anterior. Evita enunciados genéricos y marcadores de posición.
+Respeta estos formatos de salida:
+${formatos}
+Devuelve un único array JSON válido, sin explicaciones ni markdown. ${nombreInstruccion}
 
 MATERIAL DE ESTUDIO:
 """
 ${material.trim()}
 """`,
-    total_preguntas: numeroPreguntas,
-    cantidades_por_tipo: { [configuracion.api]: numeroPreguntas },
+    total_preguntas: totalPreguntas,
+    cantidades_por_tipo: cantidades,
   };
 }

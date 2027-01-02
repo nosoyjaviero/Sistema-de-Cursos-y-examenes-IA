@@ -31,6 +31,35 @@ test("mapea los casos de estudio al tipo que espera el generador", () => {
   assert.match(solicitud.prompt, /"tipo": "case_study"/);
 });
 
+test("genera un prompt por bloques con una distribución mixta y sin repeticiones", () => {
+  const solicitud = crearSolicitudPractica({
+    dificultad: "media",
+    cantidadesPorTipo: {
+      mcq: 2,
+      true_false: 1,
+      cloze: 1,
+      short_answer: 0,
+      open_question: 1,
+      caso_estudio: 1,
+    },
+    nombre: "Biología celular",
+    material: "La fotosíntesis ocurre en los cloroplastos.",
+  });
+
+  assert.equal(solicitud.total_preguntas, 6);
+  assert.deepEqual(solicitud.cantidades_por_tipo, {
+    mcq: 2,
+    true_false: 1,
+    cloze: 1,
+    open_question: 1,
+    case_study: 1,
+  });
+  assert.match(solicitud.prompt, /progresión coherente/);
+  assert.match(solicitud.prompt, /no repitas ni reformules/);
+  assert.match(solicitud.prompt, /Biología celular/);
+  assert.match(solicitud.prompt, /Respeta estos formatos de salida/);
+});
+
 test("rechaza material vacío en lugar de generar ejercicios genéricos", () => {
   assert.throws(
     () =>

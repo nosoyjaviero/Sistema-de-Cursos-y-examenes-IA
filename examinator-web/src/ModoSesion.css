@@ -10036,6 +10036,49 @@
   text-align: center;
 }
 
+.config-cantidades-tipos {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.75rem;
+}
+
+.config-cantidad-tipo {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.85rem;
+  border-radius: 10px;
+  color: #e2e8f0;
+}
+
+.config-cantidad-tipo strong {
+  font-size: 0.85rem;
+}
+
+.config-cantidad-tipo span {
+  color: #94a3b8;
+  font-size: 0.75rem;
+}
+
+.config-cantidad-tipo input[type="number"] {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0.5rem;
+  border: 1px solid #374151;
+  border-radius: 6px;
+  background: #1f2937;
+  color: #e2e8f0;
+  font-size: 1rem;
+}
+
+.config-bloques-ayuda {
+  margin: 0.75rem 0 0;
+  color: #94a3b8;
+  font-size: 0.85rem;
+  line-height: 1.5;
+}
+
 .dificultad-selector,
 .num-preguntas-selector {
   display: flex;

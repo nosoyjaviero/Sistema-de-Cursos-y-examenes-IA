@@ -34,6 +34,54 @@ class GeneracionBloquesTest(unittest.TestCase):
         self.assertEqual(resultado["nombre_practica"], "Biología")
         self.assertNotIn("nombre_practica", resultado["preguntas"][0])
         self.assertIn("no las repitas", prompts[1])
+        self.assertEqual(resultado["pendientes"], {})
+
+    def test_incluye_las_instrucciones_de_examinator_en_cada_bloque(self):
+        prompts = []
+
+        def llamar(prompt, _tokens):
+            prompts.append(prompt)
+            return json.dumps([{"tipo": "mcq", "pregunta": f"Concepto {len(prompts)}"}])
+
+        resultado = generar_por_bloques(
+            "Material de estudio",
+            {"mcq": 2},
+            llamar,
+            json.loads,
+            instrucciones='Formato personalizado: "opciones" y "respuesta_correcta".',
+        )
+
+        self.assertEqual(len(resultado["preguntas"]), 2)
+        self.assertTrue(all("Formato personalizado" in prompt for prompt in prompts))
+
+    def test_informa_las_cantidades_que_no_pudo_completar(self):
+        resultado = generar_por_bloques(
+            "Material de estudio",
+            {"mcq": 2},
+            lambda _prompt, _tokens: json.dumps([
+                {"tipo": "mcq", "pregunta": "La misma pregunta"}
+            ]),
+            json.loads,
+        )
+        self.assertEqual(resultado["pendientes"], {"mcq": 1})
+
+    def test_sigue_generando_mas_de_tres_rondas_hasta_completar(self):
+        llamadas = []
+
+        def llamar(_prompt, _tokens):
+            llamadas.append(len(llamadas) + 1)
+            return json.dumps([{"tipo": "mcq", "pregunta": f"Concepto único {len(llamadas)}"}])
+
+        resultado = generar_por_bloques(
+            "Un único fragmento de material.",
+            {"mcq": 4},
+            llamar,
+            json.loads,
+        )
+
+        self.assertEqual(len(resultado["preguntas"]), 4)
+        self.assertEqual(len(llamadas), 4)
+        self.assertEqual(resultado["pendientes"], {})
 
 
 if __name__ == "__main__":

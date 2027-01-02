@@ -30,7 +30,7 @@ Al mover una nota en Android, usa **Ir a la raíz** o **Carpeta anterior** y sel
 
 ## Generar prácticas con la IA de la PC
 
-En **Haz tus propias preguntas** puedes generar la práctica con un modelo de Ollama, que usa la GPU de la PC. Indica cuántas preguntas quieres de cada tipo y elige archivos o notas de Examinator, adjunta PDF, TXT o MD, o pega el texto. El material largo se divide en bloques, las preguntas se reparten entre ellos y se descartan las repetidas. La IA propone el nombre de la práctica si no escribes uno.
+En **Haz tus propias preguntas** puedes generar la práctica con un modelo de Ollama, que usa la GPU de la PC. Indica cuántas preguntas quieres de cada tipo y elige archivos de texto o notas de Examinator, adjunta PDF, TXT o MD, o pega el texto. El selector abre la carpeta de la práctica y permite navegar hasta otras carpetas sin perder la selección. El material largo se divide en bloques, las preguntas se reparten entre ellos y se descartan las repetidas. La IA propone el nombre de la práctica si no escribes uno.
 
 En Android el teléfono debe estar en la misma red que la PC, sincronizado con ella y con la cuenta iniciada. En **Motor para el chat y la calificación** selecciona **PC autorizada** para usar su modelo. Los chats se guardan en el teléfono separados por cuenta; los resultados se guardan allí y se sincronizan con la PC. Para evaluar respuestas abiertas se necesita un modelo de Ollama cargado en la PC. Las preguntas con claves compatibles se califican sin IA; la evaluación por IA en Android admite texto breve, no respuestas estructuradas ni multimedia, y debe revisarse.
 

@@ -2,10 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { cantidadesGenerables, serializarPreguntasGeneradas } from "./materialPractica.js";
 
-test("solo envía tipos generables con cantidad positiva", () => {
+test("envía todos los tipos seleccionados y combina alias del mismo tipo", () => {
   assert.deepEqual(
-    cantidadesGenerables({ mcq: 3, true_false: 0, cloze: "2", reading_cloze: 4 }),
-    { mcq: 3, cloze: 2 },
+    cantidadesGenerables({
+      mcq: 3,
+      true_false: 0,
+      cloze: "2",
+      reading_cloze: 4,
+      case_study: 1,
+      experimental_caso_descriptivo: 2,
+      codigo_mcq: 1,
+    }),
+    { mcq: 3, cloze: 2, reading_cloze: 4, case_study: 3, code_mcq: 1 },
   );
 });
 

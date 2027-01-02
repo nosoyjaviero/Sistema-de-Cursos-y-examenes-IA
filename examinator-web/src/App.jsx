@@ -278,6 +278,14 @@ const TIPOS_PRACTICA_IMAGEN_CONFIG = [
   { tipo: "code_industria", etiqueta: "Programación: industria", claves: ["codigo_industria"] },
   { tipo: "code_error_industria", etiqueta: "Programación: error en industria", claves: ["codigo_error_industria"] },
 ];
+const TIPOS_SESION_GENERACION = [
+  { tipo: "mcq", etiqueta: "Opción múltiple", icono: "🔘", detalle: "4 opciones, 1 correcta", max: 20, color: "59, 130, 246" },
+  { tipo: "true_false", etiqueta: "Verdadero/Falso", icono: "✓✗", detalle: "Afirmaciones a evaluar", max: 20, color: "16, 185, 129" },
+  { tipo: "cloze", etiqueta: "Relleno de huecos", icono: "📝", detalle: "Texto con respuestas por hueco", max: 20, color: "168, 85, 247" },
+  { tipo: "short_answer", etiqueta: "Respuesta corta", icono: "✍️", detalle: "Respuesta breve con criterios", max: 15, color: "251, 191, 36" },
+  { tipo: "open_question", etiqueta: "Explicación detallada", icono: "📖", detalle: "Desarrollo con puntos clave", max: 10, color: "244, 114, 182" },
+  { tipo: "caso_estudio", etiqueta: "Caso de estudio", icono: "🎯", detalle: "Escenario para analizar", max: 5, color: "239, 68, 68" },
+];
 
 const obtenerTiposPracticaImagenConfigurables = (config) => {
   const tipos = TIPOS_PRACTICA_IMAGEN_CONFIG.filter(({ claves }) =>
@@ -1885,9 +1893,20 @@ function App() {
 
   const [practicaGenerada, setPracticaGenerada] = useState(null);
   const [generandoPractica, setGenerandoPractica] = useState(false);
-  const [tipoPractica, setTipoPractica] = useState("mcq"); // mcq, short_answer, open_question
+  const tipoPractica = "mcq";
   const [dificultadPractica, setDificultadPractica] = useState("media"); // facil, media, dificil
-  const [numPreguntasPractica, setNumPreguntasPractica] = useState(3);
+  const numPreguntasPractica = 3;
+  const [cantidadesPracticaSesion, setCantidadesPracticaSesion] = useState({
+    mcq: 3,
+    true_false: 0,
+    cloze: 0,
+    short_answer: 0,
+    open_question: 0,
+    caso_estudio: 0,
+  });
+  const [nombrePracticaSesion, setNombrePracticaSesion] = useState("");
+  const [respuestaLibrePractica, setRespuestaLibrePractica] = useState("");
+  const [evaluandoRespuestaPractica, setEvaluandoRespuestaPractica] = useState(false);
   const [preguntaActualPractica, setPreguntaActualPractica] = useState(0);
   const [respuestasPractica, setRespuestasPractica] = useState([]);
   const [mostrandoFeedback, setMostrandoFeedback] = useState(false);
@@ -13925,33 +13944,63 @@ Califica ahora:`;
     }
   };
 
-  const responderPreguntaPractica = (respuesta) => {
+  const responderPreguntaPractica = async (respuesta) => {
     const preguntaActual = practicaGenerada.preguntas[preguntaActualPractica];
-    const evaluacion = preguntaActual.tipo === "mcq"
-      ? calificarRespuestaMCQ(preguntaActual, respuesta)
-      : preguntaActual.tipo === "true_false"
-        ? evaluarVerdaderoFalso(preguntaActual, respuesta)
-        : null;
-    if (!evaluacion) {
-      setMensaje({ tipo: "error", texto: "La pregunta no tiene una respuesta válida para calificar." });
-      return;
+    try {
+      let correcta;
+      let puntaje;
+      let feedback = "";
+      if (preguntaActual.tipo === "mcq") {
+        const evaluacion = calificarRespuestaMCQ(preguntaActual, respuesta);
+        if (!evaluacion) throw new Error("La pregunta no tiene opciones o una respuesta correcta válida.");
+        correcta = evaluacion.correcta;
+        puntaje = correcta ? 100 : 0;
+      } else if (preguntaActual.tipo === "true_false") {
+        const evaluacion = evaluarVerdaderoFalso(preguntaActual, respuesta);
+        if (!evaluacion) throw new Error("La pregunta no tiene una respuesta de verdadero/falso válida.");
+        correcta = evaluacion.correcta;
+        puntaje = evaluacion.puntosMaximos
+          ? evaluacion.puntos / evaluacion.puntosMaximos * 100
+          : 0;
+      } else if (preguntaActual.tipo === "cloze") {
+        const evaluacion = evaluarCloze(preguntaActual, respuesta);
+        if (!evaluacion) throw new Error("La pregunta no tiene una clave de respuestas Cloze válida.");
+        correcta = evaluacion.porcentaje >= PORCENTAJE_MINIMO_ACIERTO;
+        puntaje = evaluacion.porcentaje;
+        const esperadas = preguntaActual.metadata?.answers || preguntaActual.answers || [];
+        feedback = `${evaluacion.correctas} de ${evaluacion.total} huecos correctos (${evaluacion.puntos}/${evaluacion.puntosMaximos} puntos).${correcta ? "" : ` Respuestas esperadas: ${esperadas.join(", ")}.`}`;
+      } else if (["short_answer", "open_question", "case_study"].includes(preguntaActual.tipo)) {
+        if (!String(respuesta || "").trim()) throw new Error("Escribe una respuesta antes de continuar.");
+        setEvaluandoRespuestaPractica(true);
+        const evaluacion = await evaluarRespuestaAbierta(preguntaActual, respuesta, []);
+        correcta = evaluacion.aprobada;
+        puntaje = evaluacion.puntaje;
+        feedback = formatearRetroalimentacion(evaluacion, preguntaActual);
+      } else {
+        throw new Error(`No se puede resolver el tipo "${preguntaActual.tipo}" en esta sesión.`);
+      }
+
+      setRespuestasPractica((anteriores) => [
+        ...anteriores,
+        {
+          pregunta_id: preguntaActual.id,
+          respuesta,
+          correcta,
+          puntaje,
+          feedback,
+        },
+      ]);
+      setMostrandoFeedback(true);
+    } catch (error) {
+      setMensaje({ tipo: "error", texto: `No se pudo calificar la respuesta: ${error.message}` });
+    } finally {
+      setEvaluandoRespuestaPractica(false);
     }
-    const esCorrecta = evaluacion.correcta;
-
-    setRespuestasPractica([
-      ...respuestasPractica,
-      {
-        pregunta_id: preguntaActual.id,
-        respuesta: respuesta,
-        correcta: esCorrecta,
-      },
-    ]);
-
-    setMostrandoFeedback(true);
   };
 
   const siguientePreguntaPractica = () => {
     setMostrandoFeedback(false);
+    setRespuestaLibrePractica("");
 
     if (preguntaActualPractica < practicaGenerada.preguntas.length - 1) {
       setPreguntaActualPractica(preguntaActualPractica + 1);
@@ -13964,7 +14013,14 @@ Califica ahora:`;
   const finalizarPractica = () => {
     const correctas = respuestasPractica.filter((r) => r.correcta).length;
     const total = respuestasPractica.length;
-    const porcentaje = Math.round((correctas / total) * 100);
+    const porcentaje = total
+      ? Math.round(
+          respuestasPractica.reduce(
+            (suma, respuesta) => suma + (Number(respuesta.puntaje) || 0),
+            0,
+          ) / total,
+        )
+      : 0;
 
     setResultadoPractica({
       correctas,
@@ -13983,7 +14039,7 @@ Califica ahora:`;
     // Agregar al historial local
     const nuevaPractica = {
       id: practicaGenerada.id,
-      tipo: tipoPractica,
+      tipo: practicaGenerada.tipo || tipoPractica,
       resultado: resultadoPractica,
       fecha: new Date().toISOString(),
       // Repetición espaciada
@@ -21325,7 +21381,7 @@ JSON:`;
   };
 
   // 🎯 Generar instrucciones para ChatGPT
-  const generarInstruccionesChatGPT = () => {
+  const generarInstruccionesChatGPT = (generacionLocalPorBloques = false) => {
     const {
       mcq,
       true_false,
@@ -23922,7 +23978,9 @@ REGLAS:
 9. Para case_study: incluye un escenario detallado con contexto realista${reglasAdicionales}
 
 ${
-  oraciones_propias > 0
+  generacionLocalPorBloques
+    ? `El material de estudio se proporcionará por separado en bloques. Usa únicamente ese material como fuente y sigue los formatos y cantidades configurados arriba.`
+    : oraciones_propias > 0
     ? `═══════════════════════════════════════════════════════════════
 📚 PEGA AQUÍ TUS NOTAS DE ESTUDIO o apuntes (reemplaza este texto):
 → ChatGPT extraerá el tema, vocabulario y estructuras de estas notas para crear el ejercicio.
@@ -23940,15 +23998,19 @@ ${
 ═══════════════════════════════════════════════════════════════`
 }
 
-⚠️ INSTRUCCIÓN FINAL IMPORTANTE:
+${generacionLocalPorBloques ? "" : `⚠️ INSTRUCCIÓN FINAL IMPORTANTE:
 Para cualquier campo que diga "Extrae del texto pegado" o "⚠️ EXTRAE el tema DIRECTAMENTE":
   → Analiza el contenido pegado ARRIBA y extrae la información de AHÍ.
   → "titulo_tema" debe reflejar el concepto EXACTO del texto (ej: si el texto es sobre el verbo auxiliar "do", el titulo_tema debe ser algo como "The auxiliary verb do in questions and negations", NO "Daily routines").
   → "vocabulario_sugerido" → lista de palabras/términos clave del concepto estudiado (NO palabras genéricas).
   → "estructuras_sugeridas" → patrones gramaticales o estructuras del concepto estudiado.
-Si el texto pegado no tiene contenido claro, usa el tema más relacionado al nivel de dificultad indicado.
+Si el texto pegado no tiene contenido claro, usa el tema más relacionado al nivel de dificultad indicado.`}
 
-Ahora convierte SOLO el contenido de arriba a JSON:`;
+${
+  generacionLocalPorBloques
+    ? `En cada bloque, genera únicamente los tipos y cantidades que se soliciten. No repitas ni reformules preguntas de bloques anteriores.`
+    : `Ahora convierte SOLO el contenido de arriba a JSON:`
+}`;
 
     instrucciones += '\nIncluye en el primer objeto del array el campo "nombre_practica" con un título breve y específico para toda la práctica.';
     if (graficasDesdeImagen) instrucciones += `\n\n${instruccionesGraficaImagen()}`;
@@ -65138,181 +65200,87 @@ Devuelve SOLO este JSON:
                             {ES_APP_ANDROID && modeloChatLocal !== "pc" && (
                               <p>{modeloChatLocal === SERVIDOR_IA ? "El servidor de IA" : "La IA del teléfono"} genera opción múltiple y verdadero/falso en esta pantalla. Revisa las preguntas y respuestas generadas.</p>
                             )}
-                            <div className="config-practica-grid">
-                              {/* Tipo de preguntas */}
-                              <div className="config-seccion">
-                                <h4>📝 Tipo de Preguntas</h4>
-                                <div className="tipos-pregunta-grid">
-                                  <label
-                                    className={`tipo-pregunta-card ${tipoPractica === "mcq" ? "seleccionado" : ""}`}
-                                  >
-                                    <input
-                                      type="radio"
-                                      name="tipoPractica"
-                                      value="mcq"
-                                      checked={tipoPractica === "mcq"}
-                                      onChange={(e) =>
-                                        setTipoPractica(e.target.value)
-                                      }
-                                    />
-                                    <span className="tipo-icon">🔘</span>
-                                    <span className="tipo-nombre">
-                                      Opción Múltiple
-                                    </span>
-                                    <span className="tipo-desc">
-                                      4 opciones, 1 correcta
-                                    </span>
-                                  </label>
-                                  <label
-                                    className={`tipo-pregunta-card ${tipoPractica === "true_false" ? "seleccionado" : ""}`}
-                                  >
-                                    <input
-                                      type="radio"
-                                      name="tipoPractica"
-                                      value="true_false"
-                                      checked={tipoPractica === "true_false"}
-                                      onChange={(e) =>
-                                        setTipoPractica(e.target.value)
-                                      }
-                                    />
-                                    <span className="tipo-icon">✓✗</span>
-                                    <span className="tipo-nombre">
-                                      Verdadero/Falso
-                                    </span>
-                                    <span className="tipo-desc">
-                                      Afirmaciones a evaluar
-                                    </span>
-                                  </label>
-                                  <label
-                                    className={`tipo-pregunta-card ${tipoPractica === "short_answer" ? "seleccionado" : ""}`}
-                                  >
-                                    <input
-                                      type="radio"
-                                      name="tipoPractica"
-                                      value="short_answer"
-                                      checked={tipoPractica === "short_answer"}
-                                      onChange={(e) =>
-                                        setTipoPractica(e.target.value)
-                                      }
-                                    />
-                                    <span className="tipo-icon">✏️</span>
-                                    <span className="tipo-nombre">
-                                      Respuesta Corta
-                                    </span>
-                                    <span className="tipo-desc">
-                                      Escribir respuesta breve
-                                    </span>
-                                  </label>
-                                  <label
-                                    className={`tipo-pregunta-card ${tipoPractica === "open_question" ? "seleccionado" : ""}`}
-                                  >
-                                    <input
-                                      type="radio"
-                                      name="tipoPractica"
-                                      value="open_question"
-                                      checked={tipoPractica === "open_question"}
-                                      onChange={(e) =>
-                                        setTipoPractica(e.target.value)
-                                      }
-                                    />
-                                    <span className="tipo-icon">📝</span>
-                                    <span className="tipo-nombre">
-                                      Pregunta Abierta
-                                    </span>
-                                    <span className="tipo-desc">
-                                      Desarrollo completo
-                                    </span>
-                                  </label>
-                                  <label
-                                    className={`tipo-pregunta-card ${tipoPractica === "cloze" ? "seleccionado" : ""}`}
-                                  >
-                                    <input
-                                      type="radio"
-                                      name="tipoPractica"
-                                      value="cloze"
-                                      checked={tipoPractica === "cloze"}
-                                      onChange={(e) =>
-                                        setTipoPractica(e.target.value)
-                                      }
-                                    />
-                                    <span className="tipo-icon">📋</span>
-                                    <span className="tipo-nombre">
-                                      Completar Espacios
-                                    </span>
-                                    <span className="tipo-desc">
-                                      Llenar huecos en texto
-                                    </span>
-                                  </label>
-                                  <label
-                                    className={`tipo-pregunta-card ${tipoPractica === "caso_estudio" ? "seleccionado" : ""}`}
-                                  >
-                                    <input
-                                      type="radio"
-                                      name="tipoPractica"
-                                      value="caso_estudio"
-                                      checked={tipoPractica === "caso_estudio"}
-                                      onChange={(e) =>
-                                        setTipoPractica(e.target.value)
-                                      }
-                                    />
-                                    <span className="tipo-icon">🎯</span>
-                                    <span className="tipo-nombre">
-                                      Caso de Estudio
-                                    </span>
-                                    <span className="tipo-desc">
-                                      Análisis de escenario
-                                    </span>
-                                  </label>
-                                </div>
-                              </div>
+                            <div className="config-section" style={{ marginBottom: "1rem" }}>
+                              <h4 style={{ color: "#e2e8f0", marginTop: 0 }}>
+                                🎯 Nombre de la práctica (opcional)
+                              </h4>
+                              <input
+                                type="text"
+                                value={nombrePracticaSesion}
+                                onChange={(event) => setNombrePracticaSesion(event.target.value)}
+                                placeholder="Ej. Anatomía del corazón"
+                                style={{ width: "100%", boxSizing: "border-box" }}
+                              />
+                            </div>
 
-                              {/* Dificultad */}
-                              <div className="config-seccion">
-                                <h4>📊 Dificultad</h4>
-                                <div className="dificultad-selector">
-                                  <button
-                                    className={`btn-dificultad ${dificultadPractica === "facil" ? "activo" : ""}`}
-                                    onClick={() =>
-                                      setDificultadPractica("facil")
-                                    }
-                                  >
-                                    🟢 Fácil
-                                  </button>
-                                  <button
-                                    className={`btn-dificultad ${dificultadPractica === "media" ? "activo" : ""}`}
-                                    onClick={() =>
-                                      setDificultadPractica("media")
-                                    }
-                                  >
-                                    🟡 Media
-                                  </button>
-                                  <button
-                                    className={`btn-dificultad ${dificultadPractica === "dificil" ? "activo" : ""}`}
-                                    onClick={() =>
-                                      setDificultadPractica("dificil")
-                                    }
-                                  >
-                                    🔴 Difícil
-                                  </button>
-                                </div>
-                              </div>
-
-                              {/* Número de preguntas */}
-                              <div className="config-seccion">
-                                <h4>🔢 Número de Preguntas</h4>
-                                <div className="num-preguntas-selector">
-                                  {[3, 5, 10, 15, 20].map((num) => (
-                                    <button
-                                      key={num}
-                                      className={`btn-num-preguntas ${numPreguntasPractica === num ? "activo" : ""}`}
-                                      onClick={() =>
-                                        setNumPreguntasPractica(num)
-                                      }
+                            <div className="config-seccion">
+                              <h4>📊 Paso 1: Configura las cantidades</h4>
+                              <p className="config-bloques-ayuda">
+                                Puedes combinar tipos. La IA usará los formatos de la pestaña de prácticas,
+                                analizará el material por bloques y evitará preguntas repetidas.
+                              </p>
+                              <div className="config-cantidades-tipos">
+                                {TIPOS_SESION_GENERACION.map((item) => {
+                                  const cantidad = cantidadesPracticaSesion[item.tipo] || 0;
+                                  const soloPC = ES_APP_ANDROID && modeloChatLocal !== "pc" &&
+                                    !["mcq", "true_false"].includes(item.tipo);
+                                  return (
+                                    <label
+                                      key={item.tipo}
+                                      className="config-cantidad-tipo"
+                                      style={{
+                                        background: `rgba(${item.color}, ${cantidad ? 0.16 : 0.08})`,
+                                        border: `1px solid rgba(${item.color}, ${cantidad ? 0.65 : 0.3})`,
+                                        opacity: soloPC ? 0.5 : 1,
+                                      }}
                                     >
-                                      {num}
-                                    </button>
-                                  ))}
-                                </div>
+                                      <strong>{item.icono} {item.etiqueta}</strong>
+                                      <span>{soloPC ? "Disponible al generar con la PC" : item.detalle}</span>
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        max={item.max}
+                                        value={cantidad}
+                                        disabled={soloPC}
+                                        aria-label={`Cantidad de ${item.etiqueta}`}
+                                        onChange={(event) => {
+                                          const nuevaCantidad = Math.max(
+                                            0,
+                                            Math.min(item.max, Number.parseInt(event.target.value, 10) || 0),
+                                          );
+                                          setCantidadesPracticaSesion((actuales) => ({
+                                            ...actuales,
+                                            [item.tipo]: nuevaCantidad,
+                                          }));
+                                        }}
+                                      />
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                            </div>
+
+                            <div className="config-seccion">
+                              <h4>📈 Paso 2: Dificultad</h4>
+                              <div className="dificultad-selector">
+                                <button
+                                  className={`btn-dificultad ${dificultadPractica === "facil" ? "activo" : ""}`}
+                                  onClick={() => setDificultadPractica("facil")}
+                                >
+                                  🟢 Fácil
+                                </button>
+                                <button
+                                  className={`btn-dificultad ${dificultadPractica === "media" ? "activo" : ""}`}
+                                  onClick={() => setDificultadPractica("media")}
+                                >
+                                  🟡 Media
+                                </button>
+                                <button
+                                  className={`btn-dificultad ${dificultadPractica === "dificil" ? "activo" : ""}`}
+                                  onClick={() => setDificultadPractica("dificil")}
+                                >
+                                  🔴 Difícil
+                                </button>
                               </div>
                             </div>
 
@@ -65320,19 +65288,11 @@ Devuelve SOLO este JSON:
                             <div className="config-resumen">
                               <p>
                                 <strong>Generarás:</strong>{" "}
-                                {numPreguntasPractica} preguntas de tipo{" "}
-                                {tipoPractica === "mcq"
-                                  ? "opción múltiple"
-                                  : tipoPractica === "true_false"
-                                    ? "verdadero/falso"
-                                    : tipoPractica === "short_answer"
-                                      ? "respuesta corta"
-                                      : tipoPractica === "open_question"
-                                        ? "pregunta abierta"
-                                        : tipoPractica === "cloze"
-                                          ? "completar espacios"
-                                          : "caso de estudio"}{" "}
-                                ({dificultadPractica}) basadas en{" "}
+                                {Object.values(cantidadesPracticaSesion).reduce((total, cantidad) => total + cantidad, 0)} preguntas{" "}
+                                ({TIPOS_SESION_GENERACION.filter(({ tipo }) => cantidadesPracticaSesion[tipo] > 0)
+                                  .map(({ tipo, etiqueta }) => `${cantidadesPracticaSesion[tipo]} ${etiqueta}`)
+                                  .join(", ") || "selecciona cantidades arriba"}){" "}
+                                de dificultad {dificultadPractica}, basadas en{" "}
                                 {archivosSeleccionados.length} archivos
                               </p>
                             </div>
@@ -65348,12 +65308,30 @@ Devuelve SOLO este JSON:
                               <button
                                 className="btn-generar-practica-principal"
                                 onClick={async () => {
+                                  const cantidades = Object.fromEntries(
+                                    Object.entries(cantidadesPracticaSesion)
+                                      .map(([tipo, cantidad]) => [tipo, Number(cantidad) || 0])
+                                      .filter(([, cantidad]) => cantidad > 0),
+                                  );
+                                  const totalSolicitado = Object.values(cantidades)
+                                    .reduce((total, cantidad) => total + cantidad, 0);
+                                  if (!totalSolicitado) {
+                                    setMensaje({ tipo: "warning", texto: "Indica al menos una pregunta en los tipos que quieres generar." });
+                                    return;
+                                  }
                                   setGenerandoPractica(true);
                                   setMensaje({
                                     tipo: "info",
-                                    texto: "⏳ Cargando el material y generando la práctica...",
+                                    texto: `⏳ Preparando el material para generar ${totalSolicitado} preguntas por bloques...`,
                                   });
                                   try {
+                                    if (
+                                      ES_APP_ANDROID &&
+                                      modeloChatLocal !== "pc" &&
+                                      Object.keys(cantidades).some((tipo) => !["mcq", "true_false"].includes(tipo))
+                                    ) {
+                                      throw new Error("La IA del teléfono solo admite opción múltiple y verdadero/falso. Para los demás tipos, selecciona la generación con la PC.");
+                                    }
                                     const { contenido, errores } =
                                       await cargarContenidoParaChatGPT(
                                         notasGuardadas,
@@ -65365,9 +65343,9 @@ Devuelve SOLO este JSON:
                                       );
                                     }
                                     const solicitud = crearSolicitudPractica({
-                                      tipo: tipoPractica,
                                       dificultad: dificultadPractica,
-                                      numeroPreguntas: numPreguntasPractica,
+                                      cantidadesPorTipo: cantidades,
+                                      nombre: nombrePracticaSesion,
                                       material: contenido,
                                     });
                                     const docsParaPractica =
@@ -65388,18 +65366,30 @@ Devuelve SOLO este JSON:
                                       if (!await modeloDescargado(modeloChatLocal)) {
                                         throw new Error("El modelo elegido no está disponible. Descárgalo y selecciónalo en Configuración.");
                                       }
-                                      const preguntas = await generarPracticaLocal({
-                                        tipo: tipoPractica,
-                                        dificultad: dificultadPractica,
-                                        numeroPreguntas: numPreguntasPractica,
-                                        material: contenido,
-                                      }, (mensajes) => ejecutarModelo(modeloChatLocal, "generar", { mensajes }),
-                                      (actual, total) => setMensaje({
-                                        tipo: "info",
-                                        texto: `⏳ Generando pregunta ${actual} de ${total} en el teléfono...`,
-                                      }));
+                                      const preguntas = [];
+                                      let generadas = 0;
+                                      for (const item of TIPOS_SESION_GENERACION) {
+                                        const cantidad = cantidades[item.tipo] || 0;
+                                        if (!cantidad) continue;
+                                        const nuevas = await generarPracticaLocal({
+                                          tipo: item.tipo,
+                                          dificultad: dificultadPractica,
+                                          numeroPreguntas: cantidad,
+                                          material: contenido,
+                                        }, (mensajes) => ejecutarModelo(modeloChatLocal, "generar", { mensajes }),
+                                        (actual) => setMensaje({
+                                          tipo: "info",
+                                          texto: `⏳ Generando pregunta ${generadas + actual} de ${totalSolicitado} en el teléfono...`,
+                                        }));
+                                        preguntas.push(...nuevas);
+                                        generadas += nuevas.length;
+                                      }
                                       data = { preguntas };
                                     } else {
+                                      setMensaje({
+                                        tipo: "info",
+                                        texto: `⏳ Generando ${totalSolicitado} preguntas con Ollama por bloques. Puede tardar; no cierres esta ventana.`,
+                                      });
                                       const conexion = conexionIAPCConCuenta(ES_APP_ANDROID, API_URL, servidorIAPC, cuentaToken);
                                       let response;
                                       try {
@@ -65440,24 +65430,29 @@ Devuelve SOLO este JSON:
                                         "La IA no devolvió preguntas válidas. Intenta de nuevo o selecciona menos material.",
                                       );
                                     }
+                                    if (preguntasGeneradas.length !== totalSolicitado) {
+                                      throw new Error(`La IA generó ${preguntasGeneradas.length} de ${totalSolicitado} preguntas. No se abrirá una práctica incompleta.`);
+                                    }
+                                    const tiposSeleccionados = TIPOS_SESION_GENERACION
+                                      .filter(({ tipo }) => cantidades[tipo] > 0);
                                     setPracticaGenerada({
                                       id: `practica_${Date.now()}`,
-                                      tipo: tipoPractica,
+                                      tipo: tiposSeleccionados.length === 1
+                                        ? tiposSeleccionados[0].tipo
+                                        : "mixta",
+                                      nombre: nombrePracticaSesion.trim() || data.nombre_practica || "",
                                       dificultad: dificultadPractica,
                                       preguntas: preguntasGeneradas,
                                       archivos: archivosSeleccionados,
                                     });
                                     setPreguntaActualPractica(0);
                                     setRespuestasPractica([]);
+                                    setRespuestaLibrePractica("");
                                     setMostrandoFeedback(false);
                                     setResultadoPractica(null);
                                     setMensaje({
-                                      tipo:
-                                        preguntasGeneradas.length ===
-                                        numPreguntasPractica
-                                          ? "success"
-                                          : "warning",
-                                      texto: `Práctica generada: ${preguntasGeneradas.length} de ${numPreguntasPractica} preguntas solicitadas.`,
+                                      tipo: "success",
+                                      texto: `Práctica generada: ${preguntasGeneradas.length} preguntas en bloques.`,
                                     });
                                     setTabPracticasActivo(2);
                                   } catch (error) {
@@ -65475,7 +65470,8 @@ Devuelve SOLO este JSON:
                                 }}
                                 disabled={
                                   generandoPractica ||
-                                  archivosSeleccionados.length === 0
+                                  archivosSeleccionados.length === 0 ||
+                                  Object.values(cantidadesPracticaSesion).every((cantidad) => !Number(cantidad))
                                 }
                               >
                                 {generandoPractica
@@ -69883,6 +69879,36 @@ Devuelve SOLO este JSON:
 
                             {/* Pregunta actual */}
                             <div className="pregunta-container">
+                              {practicaGenerada.nombre && (
+                                <h3 style={{ color: "#e2e8f0", marginTop: 0 }}>
+                                  {practicaGenerada.nombre}
+                                </h3>
+                              )}
+                              {practicaGenerada.preguntas[preguntaActualPractica]?.tipo === "case_study" && (
+                                <div className="config-seccion">
+                                  {practicaGenerada.preguntas[preguntaActualPractica]?.metadata?.titulo && (
+                                    <h4>{practicaGenerada.preguntas[preguntaActualPractica].metadata.titulo}</h4>
+                                  )}
+                                  {[
+                                    ["Contexto", practicaGenerada.preguntas[preguntaActualPractica]?.metadata?.contexto],
+                                    ["Descripción", practicaGenerada.preguntas[preguntaActualPractica]?.metadata?.descripcion],
+                                    ["Escenario", practicaGenerada.preguntas[preguntaActualPractica]?.metadata?.scenario],
+                                  ].filter(([, texto]) => texto).map(([etiqueta, texto]) => (
+                                    <p key={etiqueta}><strong>{etiqueta}:</strong> {renderMixedContent(texto)}</p>
+                                  ))}
+                                  {Array.isArray(practicaGenerada.preguntas[preguntaActualPractica]?.metadata?.datos_clave) &&
+                                    practicaGenerada.preguntas[preguntaActualPractica].metadata.datos_clave.length > 0 && (
+                                    <div>
+                                      <strong>Datos clave</strong>
+                                      <ul>
+                                        {practicaGenerada.preguntas[preguntaActualPractica].metadata.datos_clave.map((dato, indice) => (
+                                          <li key={`${indice}-${dato}`}>{renderMixedContent(dato)}</li>
+                                        ))}
+                                      </ul>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
                               <div className="pregunta-texto">
                                 {renderMixedContent(
                                   practicaGenerada.preguntas[
@@ -69980,6 +70006,32 @@ Devuelve SOLO este JSON:
                                 </div>
                               )}
 
+                              {["cloze", "short_answer", "open_question", "case_study"].includes(
+                                practicaGenerada.preguntas[preguntaActualPractica]?.tipo,
+                              ) && !mostrandoFeedback && (
+                                <div style={{ marginTop: "1rem" }}>
+                                  <textarea
+                                    rows={practicaGenerada.preguntas[preguntaActualPractica]?.tipo === "short_answer" ? 2 : 5}
+                                    value={respuestaLibrePractica}
+                                    onChange={(event) => setRespuestaLibrePractica(event.target.value)}
+                                    placeholder={practicaGenerada.preguntas[preguntaActualPractica]?.tipo === "cloze"
+                                      ? "Completa los huecos en orden; separa las respuestas con |||."
+                                      : "Escribe tu respuesta aquí..."}
+                                    disabled={evaluandoRespuestaPractica}
+                                    aria-label="Tu respuesta"
+                                    style={{ width: "100%", boxSizing: "border-box" }}
+                                  />
+                                  <button
+                                    type="button"
+                                    className="btn-generar-practica-principal"
+                                    onClick={() => responderPreguntaPractica(respuestaLibrePractica)}
+                                    disabled={evaluandoRespuestaPractica || !respuestaLibrePractica.trim()}
+                                  >
+                                    {evaluandoRespuestaPractica ? "⏳ Evaluando respuesta..." : "Comprobar respuesta"}
+                                  </button>
+                                </div>
+                              )}
+
                               {/* Feedback */}
                               {mostrandoFeedback && (
                                 <div
@@ -69992,10 +70044,10 @@ Devuelve SOLO este JSON:
                                       : "❌"}
                                   </div>
                                   <div className="feedback-texto">
-                                    {respuestasPractica[preguntaActualPractica]
-                                      ?.correcta
-                                      ? "¡Correcto!"
-                                      : `Incorrecto. La respuesta correcta es: ${practicaGenerada.preguntas[preguntaActualPractica].respuesta_correcta}`}
+                                    {respuestasPractica[preguntaActualPractica]?.feedback ||
+                                      (respuestasPractica[preguntaActualPractica]?.correcta
+                                        ? "¡Correcto!"
+                                        : `Incorrecto. La respuesta correcta es: ${practicaGenerada.preguntas[preguntaActualPractica].respuesta_correcta}`)}
                                   </div>
                                   {practicaGenerada.preguntas[
                                     preguntaActualPractica
@@ -106645,16 +106697,33 @@ Devuelve SOLO este JSON:
                     servidorIAPC={servidorIAPC}
                     tokenCuenta={cuentaToken}
                     config={preguntasPropiasConfig}
+                    generarInstrucciones={generarInstruccionesChatGPT}
                     nombre={nombrePracticaPropia}
                     notas={notasGuardadas}
-                    listarDocumentos={async () => {
+                    carpetaInicial={carpetaPractica}
+                    listarCarpeta={async (ruta) => {
                       if (USAR_DATOS_OFFLINE) {
-                        return leerDatoOffline("archivos:locales", []);
+                        const [estructura, archivos] = await Promise.all([
+                          cargarEstructuraOffline(ruta),
+                          leerDatoOffline("archivos:locales", []),
+                        ]);
+                        const carpetasArchivos = listarSubcarpetasOffline(
+                          archivos.map((archivo) => ({
+                            ruta: archivo.carpeta || String(archivo.ruta || archivo.path || "")
+                              .replace(/\\/g, "/").split("/").slice(0, -1).join("/"),
+                          })),
+                          ruta,
+                        );
+                        const rutas = new Set(estructura.carpetas.map((carpeta) => carpeta.ruta.replace(/\\/g, "/")));
+                        return {
+                          ...estructura,
+                          carpetas: [...estructura.carpetas, ...carpetasArchivos.filter((carpeta) => !rutas.has(carpeta.ruta))],
+                        };
                       }
-                      const respuesta = await fetch(`${API_URL}/api/archivos/listar_documentos?recursivo=true`);
+                      const respuesta = await fetch(`${API_URL}/api/carpetas?ruta=${encodeURIComponent(ruta)}`);
                       const datos = await respuesta.json();
                       if (!respuesta.ok) throw new Error(datos.detail || `Error HTTP ${respuesta.status}`);
-                      return datos.documentos;
+                      return datos;
                     }}
                     leerMaterial={(rutas) => cargarContenidoParaChatGPT(notasGuardadas, rutas)}
                     onGenerado={cargarPreguntasPropias}

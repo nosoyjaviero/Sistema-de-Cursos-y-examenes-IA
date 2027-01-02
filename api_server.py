@@ -4543,7 +4543,17 @@ async def generar_con_prompt_chatgpt(datos: dict):
                 llamar,
                 _extraer_json_robusto,
                 datos.get("dificultad") or "media",
+                datos.get("prompt") or "",
             )
+            if resultado["pendientes"]:
+                faltantes = ", ".join(
+                    f'{cantidad} de tipo {tipo}'
+                    for tipo, cantidad in resultado["pendientes"].items()
+                )
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Ollama no completó la práctica tras varios bloques. Faltan: {faltantes}. No se guardó una práctica incompleta.",
+                )
             if not resultado["preguntas"]:
                 raise HTTPException(status_code=500, detail="No se pudo generar JSON válido. Prueba otro modelo.")
             preguntas = [normalizar_pregunta_spaced_repetition(p) for p in resultado["preguntas"]]

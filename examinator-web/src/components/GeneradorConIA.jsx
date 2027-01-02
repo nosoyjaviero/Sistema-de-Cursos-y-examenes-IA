@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { conexionIAPC } from "../utils/conexionIAPC.js";
 import { cantidadesGenerables, serializarPreguntasGeneradas } from "../utils/materialPractica.js";
 import { conSegundoPlano } from "../utils/segundoPlano.js";
+import SelectorMaterialPractica from "./SelectorMaterialPractica.jsx";
 
 const estiloCampo = {
   width: "100%",
@@ -19,9 +20,11 @@ export default function GeneradorConIA({
   servidorIAPC,
   tokenCuenta,
   config,
+  generarInstrucciones,
   nombre,
   notas,
-  listarDocumentos,
+  carpetaInicial,
+  listarCarpeta,
   leerMaterial,
   onGenerado,
   onConfigurar,
@@ -29,8 +32,8 @@ export default function GeneradorConIA({
   const [conexion, setConexion] = useState({ estado: "probando", detalle: "" });
   const [modelos, setModelos] = useState([]);
   const [modelo, setModelo] = useState("");
-  const [documentos, setDocumentos] = useState([]);
   const [rutas, setRutas] = useState([]);
+  const [selectorAbierto, setSelectorAbierto] = useState(false);
   const [adjuntos, setAdjuntos] = useState([]);
   const [textoPegado, setTextoPegado] = useState("");
   const [dificultad, setDificultad] = useState("media");
@@ -74,13 +77,6 @@ export default function GeneradorConIA({
   useEffect(() => {
     probarConexion();
   }, [probarConexion]);
-
-  useEffect(() => {
-    listarDocumentos()
-      .then(setDocumentos)
-      .catch((error) => setEstado(`No se pudo listar los archivos: ${error.message}`));
-    // Solo al abrir el modal.
-  }, []);
 
   const elegirArchivos = async (event) => {
     const archivos = Array.from(event.target.files || []);
@@ -141,7 +137,7 @@ export default function GeneradorConIA({
         .join("\n\n");
       if (!material) throw new Error("Adjunta un archivo, elige uno de Examinator o pega el texto.");
 
-      setEstado(`Generando ${total} preguntas en la PC. Puede tardar unos minutos; no cierres esta ventana.`);
+      setEstado(`Generando ${total} preguntas por bloques en la PC. Puede tardar bastante; no cierres esta ventana.`);
       const { url, headers } = conectar();
       const respuesta = await conSegundoPlano(() => fetch(`${url}/api/generar_con_prompt_chatgpt`, {
         method: "POST",
@@ -152,11 +148,15 @@ export default function GeneradorConIA({
           modelo: modelo || undefined,
           cantidades_por_tipo: cantidades,
           total_preguntas: total,
+          prompt: generarInstrucciones(true),
         }),
       }));
       const datos = await respuesta.json();
       if (!respuesta.ok) throw new Error(datos.detail || `Error HTTP ${respuesta.status}`);
       if (!datos.preguntas?.length) throw new Error("La IA no devolvió preguntas válidas.");
+      if (datos.preguntas.length !== total) {
+        throw new Error(`La IA generó ${datos.preguntas.length} de ${total} preguntas. No se guardó una práctica incompleta; revisa el material o intenta con otro modelo.`);
+      }
       setEstado(`Guardando ${datos.preguntas.length} de ${total} preguntas...`);
       await onGenerado(
         serializarPreguntasGeneradas(datos.preguntas, nombre.trim() || datos.nombre_practica),
@@ -172,11 +172,6 @@ export default function GeneradorConIA({
       setOcupado(false);
     }
   };
-
-  const opciones = [
-    ...notas.map((nota) => ({ ruta: `nota:${nota.id}`, etiqueta: `📝 ${nota.titulo || "Nota"}` })),
-    ...documentos.map((doc) => ({ ruta: doc.ruta, etiqueta: `📄 ${doc.ruta}` })),
-  ];
 
   return (
     <div className="config-section" style={{ marginBottom: "1.5rem" }}>
@@ -206,18 +201,23 @@ export default function GeneradorConIA({
         </label>
       )}
 
-      <label style={{ display: "block", marginTop: "0.75rem" }}>
-        Archivos y notas de Examinator (Ctrl o toque para elegir varios)
-        <select
-          multiple
-          size={Math.min(6, Math.max(3, opciones.length))}
-          value={rutas}
-          onChange={(e) => setRutas(Array.from(e.target.selectedOptions, (o) => o.value))}
-          style={estiloCampo}
-        >
-          {opciones.map((o) => <option key={o.ruta} value={o.ruta}>{o.etiqueta}</option>)}
-        </select>
-      </label>
+      <div style={{ marginTop: "0.75rem" }}>
+        <div>Archivos y notas de Examinator</div>
+        <button type="button" className="btn-secondary" onClick={() => setSelectorAbierto(true)}>
+          📁 Seleccionar archivos y notas
+        </button>{" "}
+        <span aria-live="polite">{rutas.length} seleccionados</span>
+      </div>
+      {selectorAbierto && (
+        <SelectorMaterialPractica
+          carpetaInicial={carpetaInicial}
+          listarCarpeta={listarCarpeta}
+          notas={notas}
+          seleccionados={rutas}
+          onChange={setRutas}
+          onClose={() => setSelectorAbierto(false)}
+        />
+      )}
 
       <label style={{ display: "block", marginTop: "0.75rem" }}>
         Adjuntar desde este dispositivo (PDF, TXT, MD)
@@ -252,6 +252,10 @@ export default function GeneradorConIA({
         </select>
       </label>
 
+      <p className="config-hint">
+        Se respetan los tipos, cantidades y formatos elegidos arriba. La IA analiza el material por bloques
+        y evita preguntas repetidas; una práctica solo se guarda cuando completa todas las cantidades.
+      </p>
       {estado && <p role="status" className="config-hint">{estado}</p>}
       <button
         type="button"
