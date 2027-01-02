@@ -1,5 +1,6 @@
 import { consultarIASistema, generarConIASistema } from "./iaSistema.js";
 import { estadoIANativa, ejecutarIANativa, IANativa } from "./iaNativa.js";
+import { SERVIDOR_IA, generarEnServidorIA, servidorIA } from "./servidorIA.js";
 
 export const MODELOS_LOCALES = {
   npu: {
@@ -117,6 +118,8 @@ export function detenerModelo(clave) {
 }
 
 export function ejecutarModelo(clave, accion, datos = {}, { signal, progreso, alResponder } = {}) {
+  // No usa el motor del teléfono, así que no compite con los modelos locales.
+  if (clave === SERVIDOR_IA && accion === "generar") return generarEnServidorIA(datos.mensajes, { signal });
   if (!MODELOS_LOCALES[clave] && clave !== "sistema") return Promise.reject(new Error("Modelo desconocido."));
   if (signal?.aborted) return Promise.reject(new DOMException("Operación cancelada.", "AbortError"));
   // Una descarga nativa dura mucho y no ocupa el motor: no bloquea a los demás modelos.
@@ -198,6 +201,7 @@ export async function eliminarModelo(clave) {
 }
 
 export async function modeloDescargado(clave) {
+  if (clave === SERVIDOR_IA) return Boolean(servidorIA());
   if (clave === "sistema") return await consultarIASistema() === "available";
   if (MODELOS_LOCALES[clave]?.nativo) return Boolean((await estadoIANativa())[clave]?.available);
   if (!globalThis.caches) return false;

@@ -25,27 +25,30 @@ class ExaminatorDiscovery:
         self._zeroconf = None
         self._service_info = None
 
-    def start(self, server_id, scheme="https"):
+    def start(self, server_id, scheme="https", port=SERVICE_PORT, rol=None):
         if self._zeroconf:
             return
         if scheme not in ("http", "https"):
             raise ValueError("El protocolo anunciado no es válido.")
 
         address = _lan_ipv4_address()
-        instance = f"Examinator-{server_id[:8]}.{SERVICE_TYPE}"
+        instance = f"Examinator-{server_id[:11 if rol else 8]}.{SERVICE_TYPE}"
         server = f"examinator-{server_id}.local."
+        properties = {
+            "serverId": server_id.encode("ascii"),
+            "protocol": b"1",
+            "scheme": scheme.encode("ascii"),
+            # Nombre del equipo para distinguir varias PC en el teléfono.
+            "equipo": socket.gethostname()[:63].encode("utf-8"),
+        }
+        if rol:
+            properties["rol"] = rol.encode("ascii")
         service_info = ServiceInfo(
             SERVICE_TYPE,
             instance,
             addresses=[address],
-            port=SERVICE_PORT,
-            properties={
-                "serverId": server_id.encode("ascii"),
-                "protocol": b"1",
-                "scheme": scheme.encode("ascii"),
-                # Nombre del equipo para distinguir varias PC en el teléfono.
-                "equipo": socket.gethostname()[:63].encode("utf-8"),
-            },
+            port=port,
+            properties=properties,
             server=server,
         )
         zeroconf = Zeroconf(

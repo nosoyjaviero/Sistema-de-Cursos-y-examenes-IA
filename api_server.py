@@ -56,6 +56,7 @@ from fastapi.staticfiles import StaticFiles
 from zeroconf import EventLoopBlocked
 from starlette.concurrency import run_in_threadpool
 from generacion_bloques import OLLAMA_NUM_CTX, generar_por_bloques
+from ia_remota import url_ollama
 
 # ============================================================
 # CONFIGURACIÓN DE TIMEOUTS PARA GENERACIÓN CON IA
@@ -527,7 +528,7 @@ def obtener_modelos_ollama():
     """Obtiene la lista de modelos instalados en Ollama"""
     global MODELOS_OLLAMA_DISPONIBLES
     try:
-        response = requests.get("http://localhost:11434/api/tags", timeout=3)
+        response = requests.get(f"{url_ollama()}/api/tags", timeout=3)
         if response.status_code == 200:
             data = response.json()
             modelos = [m.get("name", "") for m in data.get("models", [])]
@@ -1212,7 +1213,7 @@ async def actualizar_auto_inicio(config: dict):
 async def diagnostico_ollama():
     """Verifica el estado de Ollama y devuelve información de diagnóstico"""
     try:
-        response = requests.get("http://localhost:11434/api/tags", timeout=2)
+        response = requests.get(f"{url_ollama()}/api/tags", timeout=2)
         if response.status_code == 200:
             modelos = response.json()
             return {
@@ -4324,7 +4325,7 @@ async def generar_con_prompt_chatgpt(datos: dict):
         if material and cantidades_por_tipo:
             def llamar(prompt_bloque, num_predict):
                 respuesta = requests.post(
-                    "http://localhost:11434/api/generate",
+                    f"{url_ollama()}/api/generate",
                     json={
                         "model": modelo_ollama,
                         "prompt": prompt_bloque,
@@ -4391,7 +4392,7 @@ GENERA EL JSON SEGÚN LOS TIPOS SOLICITADOS EN EL PROMPT ANTERIOR.
 RESPONDE ÚNICAMENTE EL JSON (un array que empieza con [ y termina con ]):"""
 
         response = requests.post(
-            "http://localhost:11434/api/generate",
+            f"{url_ollama()}/api/generate",
             json={
                 "model": modelo_ollama,
                 "prompt": prompt_sistema,
@@ -4632,7 +4633,7 @@ IMPORTANTE: Tu respuesta debe ser SOLO el array JSON, sin texto adicional."""
 
     try:
         response = requests.post(
-            "http://localhost:11434/api/generate",
+            f"{url_ollama()}/api/generate",
             json={
                 "model": modelo,
                 "prompt": prompt_final,
@@ -5003,8 +5004,8 @@ async def evaluar_respuesta_textual(datos: dict):
         respuesta_correcta = datos.get("respuesta_correcta", "")
         respuesta_esperada = datos.get("respuesta_esperada", "") or respuesta_correcta
         palabras_clave = datos.get("palabras_clave", []) or []
+        contexto_y_criterios = datos.get("contexto_y_criterios", {}) or {}
         tipo_pregunta = datos.get("tipo_pregunta", "")
-        intentos_previos = datos.get("intentos_previos", [])
         modelo = datos.get("modelo")  # Modelo seleccionado por el usuario
         
         if not modelo:
@@ -5017,15 +5018,9 @@ async def evaluar_respuesta_textual(datos: dict):
         print(f"   📝 Pregunta: {pregunta[:100]}...")
         print(f"   💭 Respuesta usuario: {respuesta_usuario[:100]}...")
         
-        # Construir prompt de evaluación
-        historial_intentos = "\n".join([
-            f"Intento {i+1} (puntuación {intento.get('puntuacion', 0)}/10): {intento.get('respuesta', '')}\nFeedback: {intento.get('feedback', '')}"
-            for i, intento in enumerate(intentos_previos)
-        ]) if intentos_previos else "Primer intento"
-        
         seccion_palabras_clave = ""
         if palabras_clave:
-            seccion_palabras_clave = f"\nPALABRAS CLAVE QUE DEBE INCLUIR:\n{', '.join(str(kw) for kw in palabras_clave)}\n"
+            seccion_palabras_clave = f"\nIDEAS DE REFERENCIA:\n{', '.join(str(kw) for kw in palabras_clave)}\n"
         
         respuesta_ref = respuesta_esperada or respuesta_correcta
         
@@ -5037,19 +5032,21 @@ PREGUNTA:
 RESPUESTA ESPERADA:
 {respuesta_ref}
 {seccion_palabras_clave}
+CONTEXTO Y CRITERIOS:
+{json.dumps(contexto_y_criterios, ensure_ascii=False)}
+
 RESPUESTA DEL ESTUDIANTE:
 {respuesta_usuario}
-
-HISTORIAL DE INTENTOS PREVIOS:
-{historial_intentos}
 
 Evalúa la respuesta actual según las instrucciones y criterios explícitos de la pregunta:
 1. Compara el significado y acepta sinónimos, paráfrasis y diferencias de acentos o mayúsculas que no cambien el sentido.
 2. Exige solo los puntos necesarios para cumplir la pregunta. Una respuesta breve puede ser completa; no inventes requisitos de longitud, contexto o generalidad. Un ejemplo específico es válido si cumple la instrucción y esta no exige generalidad.
-3. La respuesta esperada es una referencia, no la única respuesta válida cuando la pregunta admite alternativas.{' Verifica las ideas de las palabras clave indicadas, aunque use otras palabras.' if palabras_clave else ''}
+3. La respuesta esperada y las ideas clave son referencias, no plantillas obligatorias. Acepta ejemplos y alternativas que cumplan la consigna aunque traten de otro objeto o tema.
 4. Juzga el intento actual por sí mismo: los fallos o comentarios anteriores no justifican reducir su puntuación.
+5. En ejercicios de idiomas comprueba la estructura y gramática solicitadas. Un sustantivo concreto no es un error y no hay que repetir el ejemplo. No ignores errores reales ni requisitos explícitos; respeta acentos y mayúsculas cuando sean parte de lo evaluado.
+6. Ejemplo orientativo: si se pide una oración negativa con there aren't, any y un plural, "There aren't any cars" cumple; "There are any cars" no cumple la negación.
 
-Puntúa 10 si cumple todos los requisitos, aunque sea breve o distinta del ejemplo. Si es menor que 10, "sugerencias" debe identificar el requisito concreto incumplido.
+Puntúa 10 si cumple todos los requisitos, aunque sea breve o distinta del ejemplo. Si es menor que 10, identifica en el feedback y en "sugerencias" el requisito concreto incumplido y el error de la respuesta.
 
 IMPORTANTE: Responde ÚNICAMENTE con un JSON válido en este formato exacto:
 {{
@@ -5066,7 +5063,7 @@ NO incluyas texto adicional fuera del JSON. NO uses markdown. Solo el JSON puro.
             import httpx
             async with httpx.AsyncClient(timeout=float(TIMEOUT_EVALUACION)) as client:  # Timeout configurable
                 response = await client.post(
-                    'http://localhost:11434/api/generate',
+                    f'{url_ollama()}/api/generate',
                     json={
                         'model': modelo,
                         'prompt': prompt,
@@ -5250,7 +5247,7 @@ Respond ONLY with the JSON, no additional text."""
         import httpx
         async with httpx.AsyncClient(timeout=float(TIMEOUT_GENERACION_RAPIDA)) as client:  # Timeout configurable para PCs lentas
             response = await client.post(
-                'http://localhost:11434/api/generate',
+                f'{url_ollama()}/api/generate',
                 json={
                     'model': modelo,
                     'prompt': prompt,
@@ -5474,7 +5471,7 @@ Respond ONLY with valid JSON:
         import httpx
         async with httpx.AsyncClient(timeout=float(TIMEOUT_EVALUACION)) as client:  # Timeout configurable
             response = await client.post(
-                'http://localhost:11434/api/generate',
+                f'{url_ollama()}/api/generate',
                 json={
                     'model': modelo,
                     'prompt': prompt_analisis,
@@ -9670,7 +9667,7 @@ async def cambiar_modelo_ollama(data: dict):
 
     nombre_modelo = nombre_modelo.strip()
     try:
-        response = requests.get("http://localhost:11434/api/tags", timeout=5)
+        response = requests.get(f"{url_ollama()}/api/tags", timeout=5)
         response.raise_for_status()
         modelos_instalados = [
             modelo.get("name", "")
@@ -9719,7 +9716,7 @@ async def cambiar_modelo_ollama(data: dict):
 async def listar_modelos_ollama():
     """Lista todos los modelos disponibles en Ollama"""
     try:
-        response = requests.get("http://localhost:11434/api/tags", timeout=5)
+        response = requests.get(f"{url_ollama()}/api/tags", timeout=5)
         if response.status_code == 200:
             data = response.json()
             modelos = []

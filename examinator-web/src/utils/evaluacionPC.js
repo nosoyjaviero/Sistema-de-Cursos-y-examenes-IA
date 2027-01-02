@@ -1,11 +1,12 @@
 import { obtenerModeloIAPC } from "./conexionIAPC.js";
 import { normalizarEvaluacion, obtenerRespuestaEsperada } from "./evaluacionAbierta.js";
 import { calificarExamenLocal } from "./evaluacionLocal.js";
+import { conSegundoPlano } from "./segundoPlano.js";
 
 export async function evaluarRespuestaConPC(conexion, pregunta, respuesta, intentosPrevios, modelo) {
   if (!modelo) throw new Error("No hay un modelo seleccionado. Activa un modelo en la configuración.");
   const esperada = obtenerRespuestaEsperada(pregunta);
-  const response = await fetch(`${conexion.url}/api/evaluar-respuesta-textual`, {
+  const response = await conSegundoPlano(() => fetch(`${conexion.url}/api/evaluar-respuesta-textual`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...conexion.headers },
     body: JSON.stringify({
@@ -14,11 +15,12 @@ export async function evaluarRespuestaConPC(conexion, pregunta, respuesta, inten
       respuesta_correcta: pregunta.respuesta_correcta || esperada,
       respuesta_esperada: esperada,
       palabras_clave: pregunta.palabras_clave || [],
+      contexto_y_criterios: pregunta.metadata || {},
       tipo_pregunta: pregunta.tipo || "short_answer",
       intentos_previos: intentosPrevios,
       modelo,
     }),
-  });
+  }));
   if (!response.ok) {
     let detalle;
     try {

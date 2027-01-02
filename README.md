@@ -2,6 +2,44 @@
 
 Guía rápida para configurar el superusuario, respaldar/restaurar datos (por usuario o globales) y restablecer contraseñas olvidadas.
 
+### Calificación de respuestas abiertas
+
+Las preguntas de respuesta corta, preguntas abiertas y ejercicios de escritura
+se evalúan con IA usando la consigna y sus criterios; la respuesta modelo es
+una referencia, no una frase obligatoria. En la PC requieren un modelo activo; en Android se utiliza el
+modelo seleccionado para la calificación. La nota es una estimación y debe
+revisarse, especialmente con modelos pequeños. Las respuestas y notas ya
+guardadas no se recalifican automáticamente.
+
+Para llevar cambios de la aplicación al teléfono hay que compilar e instalar
+una versión nueva del APK; actualizar solo el servidor no cambia el modelo local.
+
+### Servidor de IA para toda la red
+
+Una PC puede prestar sus modelos de Ollama a las demás PC y a los teléfonos,
+aunque cada uno sincronice con una PC distinta.
+
+1. En la PC con los modelos, ejecuta **`iniciar_servidor_ia.bat`** (requiere
+   Python y Ollama). Permite el acceso en redes privadas si lo pide el firewall.
+2. Las demás PC lo detectan solas y generan y califican con él cuando usan el
+   motor Ollama. Deben tener esta versión del código; si no está disponible,
+   vuelven a su Ollama local.
+3. En el teléfono (con un APK nuevo), elige **Servidor de IA de la red** en los
+   modelos locales.
+
+Si el modelo solicitado no está en el servidor, se usa otro instalado; para
+fijar cuál: `iniciar_servidor_ia.bat --modelo NOMBRE`. En una PC cliente, la
+variable `EXAMINATOR_IA_URL` fija la dirección (por ejemplo
+`http://192.168.1.35:11500`) o, con el valor `local`, desactiva la detección.
+
+> **Seguridad:** no pide contraseña y usa HTTP sin cifrar. Cualquier equipo de
+> la red puede usar los modelos y alguien en ella podría leer las consultas.
+> Úsalo solo en una red de confianza.
+
+Las respuestas de la IA pueden tardar hasta 15 minutos. En Android aparece la
+notificación «Esperando respuesta de la IA» para que la espera continúe aunque
+se apague la pantalla.
+
 ---
 
 ## 1. Primera configuración (automática)

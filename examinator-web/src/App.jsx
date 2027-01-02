@@ -99,13 +99,14 @@ import { prepararPreguntasPractica } from "./utils/prepararPractica";
 import { conexionIAPCConCuenta, obtenerModeloIAPC } from "./utils/conexionIAPC";
 import { calificarExamenConPC, evaluarRespuestaConPC } from "./utils/evaluacionPC";
 import { detenerModelo, ejecutarModelo, modeloDescargado } from "./utils/modelosLocales";
+import { SERVIDOR_IA, limpiarServidoresIA, quitarServidorIA, registrarServidorIA } from "./utils/servidorIA";
 import { contenidoDocumentoPractica, crearSolicitudPractica, generarPracticaLocal } from "./utils/generacionPractica";
 import GeneradorConIA from "./components/GeneradorConIA";
 import { recortarHistorial } from "./utils/iaSistema";
 import PrimeraInstalacion from "./components/PrimeraInstalacion";
 import BarraSincronizacion, { SelectorServidor } from "./components/BarraSincronizacion";
 import { agregarServidor, elegirServidor, explicarErrorSincronizacion } from "./utils/servidoresPC";
-import { mostrarTarea, terminarTarea } from "./utils/segundoPlano";
+import { conSegundoPlano, mostrarTarea, terminarTarea } from "./utils/segundoPlano";
 import { calificarExamenLocal, todasPreguntasConCalificacionLocal } from "./utils/evaluacionLocal";
 import { solicitarChatLocal } from "./utils/chatsLocales";
 import { buscarSemanticoLocal } from "./utils/busquedaSemanticaLocal";
@@ -1089,6 +1090,10 @@ function App() {
               );
               return;
             }
+            if (info.rol === "ia") {
+              registrarServidorIA(info);
+              return;
+            }
             if (info.scheme !== "https") {
               setEstadoSincronizacion("La PC encontrada no anuncia HTTPS. Actualiza e inicia el servidor seguro antes de sincronizar.");
               return;
@@ -1109,6 +1114,7 @@ function App() {
         );
         listeners.push(
           await DescubrimientoServidor.addListener("serverLost", (info) => {
+            quitarServidorIA(info?.name);
             setServidoresPC((lista) => lista.filter((servidor) => servidor.name !== info?.name));
           }),
         );
@@ -1160,6 +1166,7 @@ function App() {
 
   const buscarServidores = async () => {
     setServidoresPC([]);
+    limpiarServidoresIA();
     setEsperaServidores(false);
     setEstadoSincronizacion("Buscando Examinator en la red local…");
     setFaseSincronizacion({ tipo: "buscando" });
@@ -16733,7 +16740,7 @@ Califica ahora:`;
         if (!await modeloDescargado(modeloChatLocal)) {
           throw new Error("El modelo de chat elegido no está disponible. Compruébalo en Configuración.");
         }
-        if ((contextoFinal?.length || 0) > 6000) {
+        if (modeloChatLocal !== SERVIDOR_IA && (contextoFinal?.length || 0) > 6000) {
           throw new Error("El contexto es demasiado largo para el chat local (máximo 6000 caracteres).");
         }
         const mensajes = [
@@ -16743,7 +16750,7 @@ Califica ahora:`;
             content: entrada.texto,
           }))),
         ];
-        if (mensajes.some((entrada) => entrada.content.length > 7000)) {
+        if (modeloChatLocal !== SERVIDOR_IA && mensajes.some((entrada) => entrada.content.length > 7000)) {
           throw new Error("Un mensaje es demasiado largo para el chat local (máximo 6000 caracteres).");
         }
         data = { respuesta: await ejecutarModelo(modeloChatLocal, "generar", { mensajes }, {
@@ -16751,7 +16758,7 @@ Califica ahora:`;
         }) };
       } else {
         const conexion = conexionIAPCConCuenta(ES_APP_ANDROID, API_URL, servidorIAPC, cuentaToken);
-        const response = await fetch(`${conexion.url}/api/chat`, {
+        const response = await conSegundoPlano(() => fetch(`${conexion.url}/api/chat`, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...conexion.headers },
           body: JSON.stringify({
@@ -16762,7 +16769,7 @@ Califica ahora:`;
             ajustes: ajustesAvanzados,
           }),
           signal: controller.signal,
-        });
+        }));
         data = await response.json();
         if (!response.ok) {
           throw new Error(data?.detail || "El servidor no pudo generar una respuesta.");
@@ -16881,7 +16888,7 @@ Califica ahora:`;
     setCargandoChat(true);
     try {
       const conexion = conexionIAPCConCuenta(ES_APP_ANDROID, API_URL, servidorIAPC, cuentaToken);
-      const response = await fetch(`${conexion.url}/api/chat`, {
+      const response = await conSegundoPlano(() => fetch(`${conexion.url}/api/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...conexion.headers },
         body: JSON.stringify({
@@ -16889,7 +16896,7 @@ Califica ahora:`;
           historial: mensajesHastaEditado, // Enviar historial actualizado
         }),
         signal: controller.signal,
-      });
+      }));
 
       const data = await response.json();
       if (!response.ok || !data?.respuesta) {
@@ -19590,7 +19597,7 @@ JSON:`;
           throw new Error("El modelo de chat elegido no está disponible. Compruébalo en Configuración.");
         }
         if (!window.confirm(
-          "La IA del teléfono puede dar notas incorrectas. El resultado se guardará para tus repasos. ¿Quieres continuar y revisarlo?",
+          "La IA local puede dar notas incorrectas. El resultado se guardará para tus repasos. ¿Quieres continuar y revisarlo?",
         )) return;
         data = await calificarExamenLocal(preguntasExamen, respuestasUsuario, (mensajes) =>
           ejecutarModelo(modeloChatLocal, "generar", { mensajes }),
@@ -19603,7 +19610,7 @@ JSON:`;
         data = await calificarExamenConPC(conexion, preguntasExamen, respuestasUsuario);
       } else {
         const conexion = conexionIAPCConCuenta(ES_APP_ANDROID, API_URL, servidorIAPC, cuentaToken);
-        const response = await fetch(`${conexion.url}/api/evaluar-examen`, {
+        const response = await conSegundoPlano(() => fetch(`${conexion.url}/api/evaluar-examen`, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...conexion.headers },
           body: JSON.stringify({
@@ -19612,7 +19619,7 @@ JSON:`;
             carpeta_path: carpetaRuta,
             es_practica: esPractica,
           }),
-        });
+        }));
         data = await response.json();
         if (!response.ok) {
           throw new Error(data.detail || data.message || "Error al evaluar");
@@ -65038,7 +65045,7 @@ Devuelve SOLO este JSON:
                             }}
                           >
                             {ES_APP_ANDROID && modeloChatLocal !== "pc"
-                              ? "🤖 Generar con IA del teléfono"
+                              ? `🤖 Generar con ${modeloChatLocal === SERVIDOR_IA ? "el servidor de IA" : "IA del teléfono"}`
                               : "🤖 Generar con Ollama (PC)"}
                           </button>
                           <button
@@ -65069,7 +65076,7 @@ Devuelve SOLO este JSON:
                         {!modoChatGPTActivo && (
                           <>
                             {ES_APP_ANDROID && modeloChatLocal !== "pc" && (
-                              <p>La IA del teléfono genera opción múltiple y verdadero/falso en esta pantalla. Revisa las preguntas y respuestas generadas.</p>
+                              <p>{modeloChatLocal === SERVIDOR_IA ? "El servidor de IA" : "La IA del teléfono"} genera opción múltiple y verdadero/falso en esta pantalla. Revisa las preguntas y respuestas generadas.</p>
                             )}
                             <div className="config-practica-grid">
                               {/* Tipo de preguntas */}
@@ -82632,10 +82639,11 @@ Devuelve SOLO este JSON:
 
         {/* Modal de Examen */}
         {modalExamenAbierto && (
-          <div className="modal-overlay" onClick={cerrarExamen}>
-            <div className="modal-examen" onClick={(e) => e.stopPropagation()}>
-              <div className="modal-header">
+          <div className="modal-overlay examen-activo-overlay" onClick={cerrarExamen}>
+            <div className="modal-examen examen-activo" onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header examen-activo-header">
                 <div
+                  className="examen-activo-titulos"
                   style={{
                     display: "flex",
                     flexDirection: "column",
@@ -82644,6 +82652,7 @@ Devuelve SOLO este JSON:
                   }}
                 >
                   <div
+                    className="examen-activo-titulo"
                     style={{
                       display: "flex",
                       alignItems: "center",
@@ -82663,6 +82672,7 @@ Devuelve SOLO este JSON:
                   </div>
                   {carpetaExamen?.ruta && (
                     <div
+                      className="examen-activo-ruta"
                       style={{
                         fontSize: "0.85rem",
                         color: "#94a3b8",
@@ -94197,7 +94207,7 @@ Devuelve SOLO este JSON:
                               : "✅ Calificar examen"
                             : ES_APP_ANDROID && modeloChatLocal !== "pc" &&
                                 !todasPreguntasConCalificacionLocal(preguntasExamen)
-                              ? "✅ Calificar con IA del teléfono"
+                              ? `✅ Calificar con ${modeloChatLocal === SERVIDOR_IA ? "el servidor de IA" : "IA del teléfono"}`
                               : "✅ Enviar Examen"}
                       </button>
                         <button

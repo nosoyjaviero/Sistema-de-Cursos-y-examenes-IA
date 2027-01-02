@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { conexionIAPC } from "../utils/conexionIAPC.js";
 import { cantidadesGenerables, serializarPreguntasGeneradas } from "../utils/materialPractica.js";
+import { conSegundoPlano } from "../utils/segundoPlano.js";
 
 const estiloCampo = {
   width: "100%",
@@ -142,7 +143,7 @@ export default function GeneradorConIA({
 
       setEstado(`Generando ${total} preguntas en la PC. Puede tardar unos minutos; no cierres esta ventana.`);
       const { url, headers } = conectar();
-      const respuesta = await fetch(`${url}/api/generar_con_prompt_chatgpt`, {
+      const respuesta = await conSegundoPlano(() => fetch(`${url}/api/generar_con_prompt_chatgpt`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...headers },
         body: JSON.stringify({
@@ -152,7 +153,7 @@ export default function GeneradorConIA({
           cantidades_por_tipo: cantidades,
           total_preguntas: total,
         }),
-      });
+      }));
       const datos = await respuesta.json();
       if (!respuesta.ok) throw new Error(datos.detail || `Error HTTP ${respuesta.status}`);
       if (!datos.preguntas?.length) throw new Error("La IA no devolvió preguntas válidas.");

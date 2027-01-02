@@ -15,6 +15,8 @@ test("califica una práctica mixta con claves y respuestas estimadas por IA", as
     return '```json\n{"puntos": 3, "feedback": "Está parcialmente correcta."}\n```';
   });
   assert.equal(mensajes.length, 1);
+  assert.match(mensajes[0][0].content, /aunque hablen de otro objeto o tema/);
+  assert.match(mensajes[0][0].content, /No ignores errores reales ni requisitos explícitos/);
   assert.deepEqual(resultado.resultados.map((item) => item.puntos), [2, 0, 3, 0]);
   assert.equal(resultado.resultados[0].correcto, true);
   assert.match(resultado.resultados[2].feedback, /estimada por IA local/);

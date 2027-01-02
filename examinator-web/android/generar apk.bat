@@ -65,7 +65,7 @@ if not exist "%CA_ORIGEN%" (
     (
         echo ^<?xml version="1.0" encoding="utf-8"?^>
         echo ^<network-security-config^>
-        echo     ^<base-config cleartextTrafficPermitted="false"^>
+        echo     ^<base-config cleartextTrafficPermitted="true"^>
         echo         ^<trust-anchors^>
         echo             ^<certificates src="system" /^>
         echo             ^<certificates src="@raw/autoridad_publica" /^>

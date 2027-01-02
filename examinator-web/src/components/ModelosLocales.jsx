@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { SERVIDOR_IA, servidorIA, suscribirServidorIA } from "../utils/servidorIA";
 import {
   MODELOS_LOCALES,
   descargarModelo,
@@ -66,6 +67,7 @@ const descargarWeb = async (clave) => {
 };
 
 export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
+  const servidorRed = useSyncExternalStore(suscribirServidorIA, servidorIA);
   const [disponibles, setDisponibles] = useState({});
   const [ocupado, setOcupado] = useState("");
   const [estado, setEstado] = useState("");
@@ -381,6 +383,9 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
           Motor para el chat y la calificación
           <select value={modeloChat} onChange={(event) => cambiarModeloChat(event.target.value)}>
             <option value="pc">PC autorizada</option>
+            <option value={SERVIDOR_IA} disabled={!servidorRed}>
+              Servidor de IA de la red · {servidorRed?.equipo || "no detectado"}
+            </option>
             <option value="sistema" disabled={estadoSistema !== "available"}>Teléfono: IA del sistema</option>
             <option value="npu" disabled={!nativo.npu?.supported}>
               Teléfono: NPU · {nativo.npu?.nombre || "modelo según el chip"}{estadoDescarga("npu")}

@@ -23,7 +23,7 @@ class EvaluacionRespuestaTextualTests(unittest.TestCase):
         os.chdir(cls.original_directory)
         cls.temporary.cleanup()
 
-    def evaluar(self, salida):
+    def evaluar(self, salida, datos=None):
         respuesta = MagicMock(status_code=200)
         respuesta.json.return_value = {"response": salida}
         cliente = MagicMock()
@@ -35,11 +35,13 @@ class EvaluacionRespuestaTextualTests(unittest.TestCase):
         httpx.AsyncClient = MagicMock(return_value=contexto)
         httpx.RequestError = type("RequestError", (Exception,), {})
         with patch.dict(sys.modules, {"httpx": httpx}):
-            resultado = asyncio.run(self.api.evaluar_respuesta_textual({
+            solicitud = {
                 "pregunta": "Pregunta",
                 "respuesta_usuario": "Respuesta",
                 "modelo": "modelo",
-            }))
+            }
+            solicitud.update(datos or {})
+            resultado = asyncio.run(self.api.evaluar_respuesta_textual(solicitud))
         self.prompt = cliente.post.await_args.kwargs["json"]["prompt"]
         return resultado
 
@@ -48,6 +50,21 @@ class EvaluacionRespuestaTextualTests(unittest.TestCase):
         self.assertIn("Una respuesta breve puede ser completa", self.prompt)
         self.assertIn("Un ejemplo específico es válido", self.prompt)
         self.assertIn("Juzga el intento actual por sí mismo", self.prompt)
+
+    def test_referencias_y_retroalimentacion_anterior_no_son_requisitos(self):
+        self.evaluar('{"puntuacion": 10, "feedback": "Correcta"}', {
+            "pregunta": "Escribe una oración negativa con any y un plural",
+            "respuesta_usuario": "There aren't any cars",
+            "respuesta_esperada": "There aren't any books",
+            "palabras_clave": ["books"],
+            "contexto_y_criterios": {"criterio": "usar any"},
+            "intentos_previos": [{"respuesta": "OLD_ATTEMPT", "feedback": "OLD_FEEDBACK"}],
+        })
+        self.assertIn("no plantillas obligatorias", self.prompt)
+        self.assertIn("aunque traten de otro objeto o tema", self.prompt)
+        self.assertIn("usar any", self.prompt)
+        self.assertNotIn("OLD_ATTEMPT", self.prompt)
+        self.assertNotIn("OLD_FEEDBACK", self.prompt)
 
     def test_respeta_puntuacion_y_umbral(self):
         evaluacion = self.evaluar(

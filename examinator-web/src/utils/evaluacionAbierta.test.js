@@ -11,13 +11,16 @@ import {
 } from "./evaluacionAbierta.js";
 import { contarFallosPorHuecoCloze } from "./evaluacionCloze.js";
 
-test("local grading instructions accept brief and specific valid answers", () => {
-  const [sistema] = crearMensajesEvaluacionAbierta(
-    { pregunta: "Forma una oración negativa en plural." },
+test("local grading instructions allow alternative grammar examples and retain criteria", () => {
+  const [sistema, usuario] = crearMensajesEvaluacionAbierta(
+    { pregunta: "Forma una oración negativa en plural.", metadata: { criterio: "Usa any" } },
     "There aren't any cars",
   );
-  assert.match(sistema.content, /una respuesta breve puede estar completa/);
-  assert.match(sistema.content, /un ejemplo específico es válido/);
+  assert.match(sistema.content, /Una respuesta breve puede estar completa/);
+  assert.match(sistema.content, /referencias, no plantillas obligatorias/);
+  assert.match(sistema.content, /Detecta negaciones, números y signos/);
+  assert.match(usuario.content, /Usa any/);
+  assert.match(usuario.content, /There aren't any cars/);
 });
 
 test("approval depends on the score, not on the model's verdict", () => {
@@ -33,16 +36,15 @@ test("approval depends on the score, not on the model's verdict", () => {
   );
 });
 
-test("an answer matching the expected one does not need the model", async () => {
+test("an answer matching an example still needs evaluation against the instructions", async () => {
   const evaluacion = await evaluarConModeloLocal(
-    { respuesta_correcta: "La célula" },
-    "La célula",
-    () => assert.fail("no debe llamar al modelo"),
+    { pregunta: "Da un ejemplo distinto del modelo", respuesta_correcta: "La célula" },
+    "La célula", async () => '{"puntuacion": 0, "feedback": "Repite el ejemplo."}',
   );
-  assert.equal(evaluacion.puntaje, 100);
+  assert.equal(evaluacion.puntaje, 0);
 });
 
-test("meaningful punctuation, signs and accents are not ignored by the exact-match shortcut", async () => {
+test("meaningful punctuation, signs and accents are evaluated by the model", async () => {
   for (const [esperada, respuesta] of [
     ["-5", "5"],
     ["2+3", "2-3"],

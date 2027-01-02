@@ -8,7 +8,7 @@ test("califica una práctica mixta con la cuenta y sin guardar en el servidor", 
   const conexion = { url: "https://pc:8000", headers: { Authorization: "Bearer cuenta" } };
   const preguntas = [
     { tipo: "true_false", respuesta_correcta: true, puntos: 1 },
-    { tipo: "short_answer", pregunta: "¿Cuánto es 2+2?", respuesta_esperada: "4", puntos: 2 },
+    { tipo: "short_answer", pregunta: "¿Cuánto es 2+2?", respuesta_esperada: "4", puntos: 2, metadata: { criterio: "expresar el resultado" } },
   ];
   try {
     globalThis.fetch = async (url, opciones) => {
@@ -20,6 +20,7 @@ test("califica una práctica mixta con la cuenta y sin guardar en el servidor", 
       assert.equal(url, "https://pc:8000/api/evaluar-respuesta-textual");
       const cuerpo = JSON.parse(opciones.body);
       assert.equal(cuerpo.modelo, "modelo");
+      assert.deepEqual(cuerpo.contexto_y_criterios, preguntas[1].metadata);
       assert.deepEqual(JSON.parse(cuerpo.pregunta), preguntas[1]);
       assert.equal(cuerpo.respuesta_usuario, "cuatro");
       return Response.json({ evaluacion: { puntuacion: 9, feedback: "Correcto" } });

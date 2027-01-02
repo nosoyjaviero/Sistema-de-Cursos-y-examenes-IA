@@ -7,7 +7,7 @@ export default function CalificacionVerdaderoFalso({
   onCalificar,
 }) {
   const resultado =
-    calificacion?.respuestaUsuario === respuestaUsuario
+    calificacion && calificacion.respuestaUsuario === respuestaUsuario
       ? calificacion.resultado
       : null;
 

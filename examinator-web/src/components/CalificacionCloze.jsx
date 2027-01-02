@@ -16,7 +16,7 @@ export default function CalificacionCloze({
   const diagnostico = diagnosticarClaveCloze(pregunta);
   const respuestaActual = calificacion?.respuestaUsuario;
   const resultadoActual =
-    respuestaActual === respuestaUsuario ? calificacion.resultado : null;
+    calificacion && respuestaActual === respuestaUsuario ? calificacion.resultado : null;
   const [mensajePrompt, setMensajePrompt] = useState("");
   const [promptManual, setPromptManual] = useState("");
   const [mostrarPromptManual, setMostrarPromptManual] = useState(false);
