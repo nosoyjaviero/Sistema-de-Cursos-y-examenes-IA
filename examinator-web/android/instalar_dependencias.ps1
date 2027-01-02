@@ -86,6 +86,43 @@ function Es-Node-Valido($exe) {
 }
 
 try {
+    Write-Host '  - Archivos del proyecto'
+    $web = Split-Path $ProyectoAndroid
+    $ausentes = @()
+    foreach ($archivo in 'package.json', 'package-lock.json', 'capacitor.config.json',
+                         'android\gradlew.bat', 'android\gradle\wrapper\gradle-wrapper.jar',
+                         'android\gradle\wrapper\gradle-wrapper.properties', 'android\variables.gradle',
+                         'android\app\build.gradle', 'android\app\src\main\AndroidManifest.xml',
+                         'android\app\src\main\cpp\CMakeLists.txt', 'android\app\src\main\cpp\transcripcion.cpp',
+                         'android\npu\compilar-npu-samsung.ps1') {
+        if (Test-Path "$web\$archivo") { Write-Host "    [OK] $archivo" }
+        else {
+            Write-Host "    [FALTA] $archivo" -ForegroundColor Red
+            $ausentes += $archivo
+        }
+    }
+    if ($ausentes.Count) {
+        Write-Host "[ERROR] Faltan $($ausentes.Count) archivos del proyecto. Descarga de nuevo el repositorio o copialos desde la PC original." -ForegroundColor Red
+        exit 1
+    }
+
+    # Lo que solo existe en este disco (sin subir o tapado por .gitignore) faltara en otra PC
+    if ((Get-Command git.exe -ErrorAction SilentlyContinue) -and (Test-Path "$web\..\.git")) {
+        $sinSubir = @(& git.exe -C $ProyectoAndroid ls-files --others -- app/src/main/cpp app/src/main/java app/src/moderno/java app/src/legacy/java npu)
+        foreach ($archivo in $sinSubir) {
+            Write-Host "    [AVISO] Solo esta en esta PC (no esta en git): $archivo" -ForegroundColor Yellow
+        }
+    }
+
+    Write-Host '  - NPU de Samsung (opcional)'
+    if (Test-Path "$ProyectoAndroid\app\src\moderno\jniLibs\arm64-v8a\libLiteRtDispatch_Samsung.so") {
+        Write-Host '    [OK] libLiteRtDispatch_Samsung.so'
+    } else {
+        & $env:ComSpec /d /c 'docker info >nul 2>&1'
+        if ($LASTEXITCODE -eq 0) { Write-Host '    [OK] Docker activo: la libreria se compilara con Gradle.' }
+        else { Write-Host '    [AVISO] Falta la libreria y Docker no esta activo: Exynos usara la GPU.' -ForegroundColor Yellow }
+    }
+
     Write-Host '  - Java (buscando JDK 17 y 21)'
     $jdks = @(Buscar-Jdks)
     foreach ($version in 17, 21) {
@@ -148,9 +185,12 @@ try {
     if (-not $sdk) { $sdk = $candidatos | Select-Object -First 1 }
     if (-not $sdk) { $sdk = $predeterminado }
 
+    foreach ($paquete in $paquetes.Keys) {
+        if (Test-Path (Join-Path $sdk $paquetes[$paquete])) { Write-Host "    [OK] $paquete" }
+        else { Write-Host "    [FALTA] $paquete" -ForegroundColor Yellow }
+    }
     $faltan = @($paquetes.Keys | Where-Object { -not (Test-Path (Join-Path $sdk $paquetes[$_])) })
     if ($faltan.Count) {
-        Write-Host "    Faltan: $($faltan -join ', ')"
         $sdkmanager = Get-Item "$sdk\cmdline-tools\*\bin\sdkmanager.bat" -ErrorAction SilentlyContinue |
             Sort-Object { $_.FullName -notlike '*\latest\*' } | Select-Object -First 1 -ExpandProperty FullName
         if (-not $sdkmanager) {
@@ -166,7 +206,10 @@ try {
         Remove-Item $respuestas
 
         Write-Host '    Instalando paquetes (puede tardar varios minutos)...'
-        & $sdkmanager "--sdk_root=$sdk" @faltan
+        # Desde cmdline-tools 24, sdkmanager.bat parte "ndk;x" en dos si llega sin comillas
+        # (y PowerShell no las pone cuando el argumento no tiene espacios).
+        $argumentos = (@("--sdk_root=$sdk") + $faltan | ForEach-Object { "`"$_`"" }) -join ' '
+        & $env:ComSpec /d /c "`"`"$sdkmanager`" $argumentos`""
         $faltan = @($paquetes.Keys | Where-Object { -not (Test-Path (Join-Path $sdk $paquetes[$_])) })
         if ($faltan.Count) { throw "No se pudieron instalar: $($faltan -join ', ')" }
     }
@@ -180,16 +223,14 @@ try {
     Set-Content -Path $propiedades -Value ($lineas + "sdk.dir=$rutaSdk") -Encoding ASCII
 
     Write-Host '  - Dependencias web (npm)'
-    $web = Split-Path $ProyectoAndroid
-    if (-not (Test-Path "$web\node_modules\.bin\vite.cmd") -or -not (Test-Path "$web\node_modules\.bin\cap.cmd")) {
-        $npm = Join-Path (Split-Path $node) 'npm.cmd'
-        Push-Location $web
-        try {
-            & $npm ci
-            if ($LASTEXITCODE -ne 0) { & $npm install }
-            if ($LASTEXITCODE -ne 0) { throw 'Fallo npm install.' }
-        } finally { Pop-Location }
-    }
+    # Siempre: que exista node_modules no garantiza que esten las dependencias nuevas.
+    # --no-save evita modificar package.json y package-lock.json.
+    $npm = Join-Path (Split-Path $node) 'npm.cmd'
+    Push-Location $web
+    try {
+        & $npm install --no-save --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw 'Fallo npm install.' }
+    } finally { Pop-Location }
     Write-Host '    [OK] node_modules'
 
     $entorno = @(

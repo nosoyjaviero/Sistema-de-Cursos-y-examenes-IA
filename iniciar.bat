@@ -333,17 +333,12 @@ node --version >nul 2>&1
 if not errorlevel 1 set TIENE_NODE=1
 
 if "!TIENE_NODE!"=="1" (
-    if not exist "examinator-web\node_modules\.bin\vite.cmd" (
-        echo ADVERTENCIA: Dependencias frontend no encontradas - Instalando...
-        call npm --prefix "%CD%\examinator-web" install
-        if errorlevel 1 (
-            echo ADVERTENCIA: npm install fallo. Reintentando...
-            call npm --prefix "%CD%\examinator-web" install --force
-        )
-        if errorlevel 1 (
-            echo ADVERTENCIA: No se pudieron instalar las dependencias frontend.
-            set TIENE_NODE=0
-        )
+    REM Siempre: asi se instalan las dependencias nuevas sin modificar package-lock.json
+    echo Verificando dependencias del frontend con npm install...
+    call npm --prefix "%CD%\examinator-web" install --no-save --no-audit --no-fund
+    if errorlevel 1 (
+        echo ADVERTENCIA: npm install fallo. Revisa tu conexion a internet.
+        if not exist "examinator-web\node_modules\.bin\vite.cmd" set TIENE_NODE=0
     )
 )
 
