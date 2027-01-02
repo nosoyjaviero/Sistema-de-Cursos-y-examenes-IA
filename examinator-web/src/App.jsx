@@ -100,6 +100,7 @@ import { conexionIAPCConCuenta, obtenerModeloIAPC } from "./utils/conexionIAPC";
 import { calificarExamenConPC, evaluarRespuestaConPC } from "./utils/evaluacionPC";
 import { detenerModelo, ejecutarModelo, modeloDescargado } from "./utils/modelosLocales";
 import { SERVIDOR_IA, limpiarServidoresIA, quitarServidorIA, registrarServidorIA } from "./utils/servidorIA";
+import Transcripciones from "./components/Transcripciones";
 import { contenidoDocumentoPractica, crearSolicitudPractica, generarPracticaLocal } from "./utils/generacionPractica";
 import GeneradorConIA from "./components/GeneradorConIA";
 import { recortarHistorial } from "./utils/iaSistema";
@@ -32040,6 +32041,16 @@ Generate an educational reading passage about this topic that would be suitable 
             <span>Calendario</span>
           </button>
           <button
+            className={`nav-item ${selectedMenu === "transcripciones" ? "active" : ""}`}
+            onClick={() => {
+              setSelectedMenu("transcripciones");
+              setMenuMovilAbierto(false);
+            }}
+          >
+            <span className="icon">🎙️</span>
+            <span>Transcripciones</span>
+          </button>
+          <button
             className={`nav-item ${selectedMenu === "chat" ? "active" : ""}`}
             onClick={() => {
               setSelectedMenu("chat");
@@ -32075,6 +32086,10 @@ Generate an educational reading passage about this topic that would be suitable 
             {...barraSincronizacion}
             verConexion={() => setSelectedMenu("configuracion")}
           />
+        )}
+
+        {selectedMenu === "transcripciones" && (
+          <Transcripciones base={ES_APP_ANDROID ? "" : getApiBaseUrl()} />
         )}
 
         {selectedMenu === "inicio" && (

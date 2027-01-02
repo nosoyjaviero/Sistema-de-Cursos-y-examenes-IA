@@ -130,8 +130,12 @@ try {
     Write-Host '  - Android SDK'
     $variables = Get-Content "$ProyectoAndroid\variables.gradle" -Raw
     $api = [regex]::Match($variables, 'compileSdkVersion\s*=\s*(\d+)').Groups[1].Value
+    $ndk = [regex]::Match($variables, "ndkVersion\s*=\s*'([\d.]+)'").Groups[1].Value
     # build-tools 34.0.0 es la version por defecto del plugin de Android 8.7
+    # NDK y CMake compilan whisper.cpp (transcripciones)
     $paquetes = [ordered]@{
+        "ndk;$ndk"             = "ndk\$ndk\source.properties"
+        'cmake;3.22.1'         = 'cmake\3.22.1\bin\cmake.exe'
         'platform-tools'       = 'platform-tools\adb.exe'
         "platforms;android-$api" = "platforms\android-$api\android.jar"
         'build-tools;34.0.0'   = 'build-tools\34.0.0\aapt2.exe'

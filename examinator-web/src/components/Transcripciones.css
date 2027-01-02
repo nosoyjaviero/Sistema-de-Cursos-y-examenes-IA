@@ -1,0 +1,264 @@
+.tr-contenedor {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 1rem;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  text-align: left;
+  color: #f1f5f9;
+}
+
+.tr-contenedor * {
+  box-sizing: border-box;
+}
+
+.tr-cabecera h1 {
+  margin: 0;
+  font-size: clamp(1.5rem, 6vw, 2.1rem);
+}
+
+.tr-cabecera p,
+.tr-ayuda {
+  margin: 0.25rem 0 0;
+  color: #94a3b8;
+}
+
+.tr-tarjeta,
+.tr-trabajo {
+  background: #161b26;
+  border: 1px solid #2a3346;
+  border-radius: 16px;
+  padding: 1rem;
+}
+
+.tr-tarjeta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.tr-contenedor button {
+  min-height: 44px;
+  padding: 0.5rem 1rem;
+  border-radius: 10px;
+  border: 1px solid #334155;
+  background: #1e293b;
+  color: #f1f5f9;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+.tr-contenedor button:disabled {
+  cursor: not-allowed;
+}
+
+.tr-contenedor button.tr-principal,
+.tr-contenedor .tr-segmentos button[aria-pressed="true"] {
+  background: #2563eb;
+  border-color: #3b82f6;
+}
+
+.tr-segmentos,
+.tr-ajustes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+
+.tr-campo {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  font-size: 0.85rem;
+  color: #94a3b8;
+}
+
+.tr-campo select,
+.tr-campo input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 0.75rem;
+  border-radius: 10px;
+  border: 1px solid #334155;
+  background: #0f172a;
+  color: #f1f5f9;
+  font-size: 16px; /* Evita el zoom automático en iPhone. */
+}
+
+.tr-carpeta,
+.tr-modelos li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.tr-carpeta div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: 0.85rem;
+  color: #94a3b8;
+}
+
+.tr-carpeta strong {
+  color: #f1f5f9;
+  font-size: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.tr-contenedor button.tr-soltar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 1.75rem 1rem;
+  border: 2px dashed #3b82f6;
+  border-radius: 16px;
+  background: rgba(37, 99, 235, 0.12);
+}
+
+.tr-contenedor button.tr-soltar:disabled {
+  border-color: #475569;
+  background: transparent;
+}
+
+.tr-contenedor button.tr-arrastrando {
+  background: rgba(37, 99, 235, 0.3);
+}
+
+.tr-soltar-icono {
+  font-size: 2rem;
+}
+
+.tr-soltar small {
+  color: #94a3b8;
+}
+
+.tr-lista,
+.tr-modelos ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.tr-trabajo-cabecera {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.tr-trabajo-cabecera strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tr-estado {
+  flex-shrink: 0;
+  padding: 0.2rem 0.65rem;
+  border-radius: 999px;
+  background: #1e3a8a;
+  font-size: 0.8rem;
+}
+
+.tr-listo .tr-estado {
+  background: #14532d;
+}
+
+.tr-error .tr-estado {
+  background: #7f1d1d;
+}
+
+.tr-cancelado .tr-estado {
+  background: #334155;
+}
+
+.tr-barra {
+  height: 8px;
+  margin-top: 0.75rem;
+  border-radius: 999px;
+  overflow: hidden;
+  background: #0f172a;
+}
+
+.tr-barra span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #2563eb, #38bdf8);
+  transition: width 0.4s;
+}
+
+.tr-indeterminada span {
+  width: 35%;
+  animation: tr-avance 1.2s ease-in-out infinite;
+}
+
+@keyframes tr-avance {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(300%); }
+}
+
+.tr-acciones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+
+.tr-texto {
+  width: 100%;
+  min-height: 12rem;
+  margin-top: 0.75rem;
+  padding: 0.75rem;
+  border-radius: 10px;
+  border: 1px solid #334155;
+  background: #0f172a;
+  color: #f1f5f9;
+  font: inherit;
+  resize: vertical;
+}
+
+.tr-aviso,
+.tr-error-texto {
+  color: #fca5a5;
+}
+
+.tr-aviso {
+  padding: 0.75rem 1rem;
+  border: 1px solid #7f1d1d;
+  border-radius: 12px;
+}
+
+.tr-guardado {
+  color: #86efac;
+  overflow-wrap: anywhere;
+}
+
+.tr-modelos summary {
+  min-height: 32px;
+  cursor: pointer;
+}
+
+@media (max-width: 420px) {
+  .tr-contenedor {
+    padding: 0.5rem;
+  }
+
+  .tr-ajustes {
+    grid-template-columns: 1fr;
+  }
+
+  .tr-acciones button {
+    flex: 1;
+  }
+}

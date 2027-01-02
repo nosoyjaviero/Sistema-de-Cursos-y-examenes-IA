@@ -40,6 +40,35 @@ Las respuestas de la IA pueden tardar hasta 15 minutos. En Android aparece la
 notificación «Esperando respuesta de la IA» para que la espera continúe aunque
 se apague la pantalla.
 
+### Transcripciones de audio y video (Whisper)
+
+La pestaña **🎙️ Transcripciones** convierte audio o video en texto y guarda
+solo el `.txt`.
+
+**En la PC**
+
+1. Ejecuta **`instalar_transcripcion.bat`** una vez (con GPU NVIDIA descarga
+   además las librerías CUDA, más de 1 GB).
+2. Usa la pestaña de Examinator. Cada modelo se descarga la primera vez que se
+   usa; `large-v3-turbo` es el recomendado.
+
+**Desde otros equipos de la red:** compila la web (`npm run build` en
+`examinator-web`), abre `iniciar_servidor_ia.bat` y entra en
+`http://IP-DE-LA-PC:11500`. La PC transcribe y devuelve el texto. Esta página no
+pide contraseña: úsala solo en una red de confianza. Fuera de `localhost`, el
+navegador descarga el `.txt` en lugar de guardarlo en una carpeta elegida.
+
+**En Android** (requiere un APK nuevo)
+
+- **En este teléfono:** usa whisper.cpp con modelos cuantizados (turbo ≈ 574 MB,
+  medium ≈ 515 MB, large-v3 ≈ 1.1 GB). Los formatos disponibles dependen de los
+  códecs del teléfono.
+- **En la PC de la red:** para teléfonos de pocos recursos. La PC se detecta
+  sola o se escribe su IP.
+
+La transcripción continúa al salir de la aplicación. No fuerces su cierre desde
+los ajustes, y mantén abierta la ventana del servidor en la PC.
+
 ---
 
 ## 1. Primera configuración (automática)

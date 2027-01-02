@@ -25,6 +25,11 @@ if errorlevel 1 (
     )
 )
 
+"%PY%" -c "import faster_whisper" >nul 2>&1
+if errorlevel 1 (
+    echo AVISO: para transcribir audio ejecuta antes instalar_transcripcion.bat
+)
+
 echo Si Windows pregunta por el firewall, permite el acceso en redes privadas.
 "%PY%" servidor_ia.py %*
 pause

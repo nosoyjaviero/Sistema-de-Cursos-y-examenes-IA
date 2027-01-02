@@ -12,6 +12,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SystemAiPlugin.class);
         registerPlugin(NativeModelPlugin.class);
         registerPlugin(SegundoPlanoPlugin.class);
+        registerPlugin(TranscripcionPlugin.class);
         super.onCreate(savedInstanceState);
         getBridge().getWebView().getSettings().setSupportZoom(true);
         getBridge().getWebView().getSettings().setBuiltInZoomControls(true);

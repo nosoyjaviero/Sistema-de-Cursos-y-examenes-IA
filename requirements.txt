@@ -20,6 +20,8 @@ requests>=2.31.0
 httpx>=0.24.0
 beautifulsoup4>=4.12.0
 ddgs>=9.0.0
+faster-whisper>=1.2  # Transcripciones (GPU NVIDIA: instalar_transcripcion.bat)
+av<19  # PyAV 19 rompe la lectura de audio de faster-whisper 1.2
 
 # Para usar Ollama (alternativa con GPU automática)
 # No requiere pip install, solo tener Ollama instalado

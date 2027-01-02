@@ -57,6 +57,7 @@ from zeroconf import EventLoopBlocked
 from starlette.concurrency import run_in_threadpool
 from generacion_bloques import OLLAMA_NUM_CTX, generar_por_bloques
 from ia_remota import url_ollama
+import transcripcion
 
 # ============================================================
 # CONFIGURACIÓN DE TIMEOUTS PARA GENERACIÓN CON IA
@@ -72,6 +73,7 @@ app = FastAPI(title="Examinator API", docs_url="/api/docs", openapi_url="/api/op
 MOBILE_PAIRING_STORE = None
 ACCOUNT_STORE = None
 MOBILE_DISCOVERY = ExaminatorDiscovery()
+app.include_router(transcripcion.crear_router(transcripcion.GestorTranscripciones()))
 IMAGE_FILE_EXTENSIONS = {
     ".png",
     ".jpg",

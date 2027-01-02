@@ -1,14 +1,17 @@
 import json
+import tempfile
 import threading
 import time
 import unittest
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from unittest.mock import patch
 
 import ia_remota
 import servidor_ia
+import transcripcion
 
 
 class OllamaFalso(BaseHTTPRequestHandler):
@@ -82,6 +85,77 @@ class ServidorIATests(unittest.TestCase):
     def test_solo_admite_direcciones_de_red_local(self):
         self.assertTrue(servidor_ia.cliente_permitido("192.168.1.20"))
         self.assertFalse(servidor_ia.cliente_permitido("8.8.8.8"))
+
+
+class MotorFalso:
+    def __init__(self):
+        self.soltar = threading.Event()
+
+    def transcribir(self, ruta, modelo, idioma, avisar, progreso, cancelado):
+        avisar("transcribiendo")
+        self.soltar.wait(5)
+        return ruta.read_bytes().decode()
+
+    def liberar(self):
+        pass
+
+
+class TranscripcionTests(unittest.TestCase):
+    def setUp(self):
+        carpeta = tempfile.TemporaryDirectory()
+        self.addCleanup(carpeta.cleanup)
+        self.carpeta = Path(carpeta.name)
+        self.motor = MotorFalso()
+        gestor_falso = transcripcion.GestorTranscripciones(self.motor, self.carpeta)
+
+        class Manejador(servidor_ia.ManejadorIA):
+            gestor = gestor_falso
+
+            def log_message(self, *argumentos):
+                pass
+
+        self.servidor, self.url = _servir(Manejador)
+        self.addCleanup(self.servidor.server_close)
+        self.addCleanup(self.servidor.shutdown)
+        self.addCleanup(self.motor.soltar.set)
+
+    def _pedir(self, ruta, metodo="GET", datos=None, origen=None):
+        peticion = urllib.request.Request(
+            self.url + "/api/transcripcion" + ruta, data=datos, method=metodo,
+            headers={"Origin": origen} if origen else {},
+        )
+        with urllib.request.urlopen(peticion, timeout=5) as respuesta:
+            return json.loads(respuesta.read())
+
+    def _esperar(self, identificador, estado):
+        for _ in range(200):
+            trabajo = self._pedir(f"/{identificador}")
+            if trabajo["estado"] == estado:
+                return trabajo
+            time.sleep(0.02)
+        self.fail(f"El trabajo no llegó a {estado}")
+
+    def test_transcribe_sin_cliente_conectado_y_borra_el_audio(self):
+        trabajo = self._pedir("?nombre=nota.m4a", "POST", b"hola", self.url)
+        self._esperar(trabajo["id"], "transcribiendo")
+        self.motor.soltar.set()
+        self.assertEqual(self._esperar(trabajo["id"], "listo")["texto"], "hola")
+        self.assertEqual(list(self.carpeta.iterdir()), [])
+
+    def test_cancela_un_trabajo_en_cola(self):
+        self._pedir("?nombre=a.mp3", "POST", b"a")
+        segundo = self._pedir("?nombre=b.mp3", "POST", b"b")
+        self._pedir(f"/{segundo['id']}", "DELETE")
+        self.assertEqual(self._pedir(f"/{segundo['id']}")["estado"], "cancelado")
+
+    def test_rechaza_webs_ajenas_y_modelos_desconocidos(self):
+        for ruta, origen, estado in (("?nombre=a.mp3", "https://web.example", 403),
+                                     ("?nombre=a.mp3&modelo=..%2Fotro", None, 400)):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self._pedir(ruta, "POST", b"a", origen)
+            self.assertEqual(error.exception.code, estado)
+            error.exception.close()
+        self.assertEqual(list(self.carpeta.iterdir()), [])
 
 
 class IARemotaTests(unittest.TestCase):
