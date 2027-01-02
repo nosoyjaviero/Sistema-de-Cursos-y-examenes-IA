@@ -35,11 +35,19 @@ class EvaluacionRespuestaTextualTests(unittest.TestCase):
         httpx.AsyncClient = MagicMock(return_value=contexto)
         httpx.RequestError = type("RequestError", (Exception,), {})
         with patch.dict(sys.modules, {"httpx": httpx}):
-            return asyncio.run(self.api.evaluar_respuesta_textual({
+            resultado = asyncio.run(self.api.evaluar_respuesta_textual({
                 "pregunta": "Pregunta",
                 "respuesta_usuario": "Respuesta",
                 "modelo": "modelo",
             }))
+        self.prompt = cliente.post.await_args.kwargs["json"]["prompt"]
+        return resultado
+
+    def test_prompt_no_exige_contexto_ni_penaliza_intentos_anteriores(self):
+        self.evaluar('{"puntuacion": 10, "feedback": "Correcta"}')
+        self.assertIn("Una respuesta breve puede ser completa", self.prompt)
+        self.assertIn("Un ejemplo específico es válido", self.prompt)
+        self.assertIn("Juzga el intento actual por sí mismo", self.prompt)
 
     def test_respeta_puntuacion_y_umbral(self):
         evaluacion = self.evaluar(

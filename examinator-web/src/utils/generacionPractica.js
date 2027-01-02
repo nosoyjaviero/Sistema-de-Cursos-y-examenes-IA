@@ -124,6 +124,8 @@ export function crearSolicitudPractica({
   }
 
   return {
+    material: material.trim(),
+    dificultad,
     prompt: `Genera exactamente ${numeroPreguntas} preguntas de ${configuracion.nombre}, dificultad ${dificultad}.
 Usa únicamente el material de estudio incluido abajo. Cada pregunta debe evaluar conceptos concretos del material, ser distinta de las demás y no usar enunciados genéricos ni marcadores de posición.
 ${configuracion.formato}

@@ -63,3 +63,31 @@ test("rechaza respuestas estructuradas que no tienen evaluador local", async () 
     () => { throw new Error("No debe usarse IA"); },
   ), /respuesta estructurada/);
 });
+
+test("usa la evaluación de la PC para texto y conserva las claves locales", async () => {
+  const preguntas = [
+    { tipo: "true_false", respuesta_correcta: true, puntos: 1 },
+    { tipo: "short_answer", pregunta: "Explica", puntos: 4 },
+  ];
+  const llamadas = [];
+  const resultado = await calificarExamenLocal(preguntas, { 0: "true", 1: "respuesta" }, null, {
+    origenIA: "de la PC",
+    evaluarRespuesta: async (...argumentos) => {
+      llamadas.push(argumentos);
+      return { puntos: 3.6, feedback: "Correcta" };
+    },
+  });
+  assert.deepEqual(llamadas, [[preguntas[1], "respuesta", 4]]);
+  assert.equal(resultado.resultados[1].correcto, true);
+  assert.match(resultado.resultados[1].feedback, /IA de la PC/);
+  assert.equal(resultado.puntos_obtenidos, 4.6);
+});
+
+test("no acepta una calificación inválida de la PC", async () => {
+  await assert.rejects(calificarExamenLocal(
+    [{ tipo: "short_answer", pregunta: "Explica", puntos: 2 }],
+    { 0: "respuesta" },
+    null,
+    { evaluarRespuesta: async () => ({ puntos: 3, feedback: "bien" }) },
+  ), /Pregunta 1.*fuera de rango/);
+});

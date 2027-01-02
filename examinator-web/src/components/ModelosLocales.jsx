@@ -10,6 +10,14 @@ import {
 import { consultarIASistema, IASistema } from "../utils/iaSistema";
 import { estadoIANativa, IANativa } from "../utils/iaNativa";
 import { actualizarDescargas } from "../utils/panelDescargas";
+import {
+  descargasPausadas,
+  escucharPausas,
+  marcarPausada,
+  quitarPausa,
+  registrarAvance,
+  textoVelocidad,
+} from "../utils/controlDescargas";
 import { bytesModelo, ordenarModelos, ORDENES } from "../utils/ordenModelos";
 import { mostrarTarea, terminarTarea } from "../utils/segundoPlano";
 import "./ModelosLocales.css";
@@ -17,6 +25,7 @@ import "./ModelosLocales.css";
 const CLAVE_ORDEN = "examinator_orden_modelos";
 // Las descargas del navegador siguen aunque se cierre esta pantalla.
 const descargasWeb = new Map();
+const bytesWeb = new Map();
 let avisarWeb = () => {};
 
 const descargarWeb = async (clave) => {
@@ -26,15 +35,31 @@ const descargarWeb = async (clave) => {
     avisarWeb();
     mostrarTarea(`descarga:${clave}`, `Descargando ${nombre}`, porcentaje);
   };
+  const archivos = new Map();
   avanzar(0);
   try {
     const persistente = await navigator.storage?.persist?.();
     await descargarModelo(clave, {
-      progreso: ({ porcentaje }) => avanzar(Math.floor(porcentaje || 0)),
+      progreso: ({ porcentaje, archivo, bytes, total }) => {
+        if (total) {
+          archivos.set(archivo, { bytes, total });
+          const suma = [...archivos.values()].reduce(
+            (acumulado, item) => ({
+              bytes: acumulado.bytes + item.bytes,
+              total: acumulado.total + item.total,
+            }),
+            { bytes: 0, total: 0 },
+          );
+          bytesWeb.set(clave, suma);
+          registrarAvance(clave, suma.bytes);
+        }
+        avanzar(Math.floor(porcentaje || 0));
+      },
     });
     return persistente;
   } finally {
     descargasWeb.delete(clave);
+    bytesWeb.delete(clave);
     terminarTarea(`descarga:${clave}`);
     avisarWeb();
   }
@@ -50,6 +75,17 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
   const [descargas, setDescargas] = useState([]);
   const [web, setWeb] = useState(() => Object.fromEntries(descargasWeb));
   const [orden, setOrden] = useState(() => localStorage.getItem(CLAVE_ORDEN) || "recomendados");
+  const [pausadas, setPausadas] = useState(descargasPausadas);
+  const [, setReloj] = useState(0);
+  const hayDescargas = descargas.length > 0 || Object.keys(web).length > 0;
+
+  useEffect(() => escucharPausas(setPausadas), []);
+  // El tiempo restante se recalcula aunque no lleguen avisos nuevos.
+  useEffect(() => {
+    if (!hayDescargas) return undefined;
+    const reloj = setInterval(() => setReloj((valor) => valor + 1), 1000);
+    return () => clearInterval(reloj);
+  }, [hayDescargas]);
   const soporteNativo = Boolean(nativo.supported);
   const admiteModelos = typeof globalThis.Worker === "function" &&
     typeof globalThis.WebAssembly === "object" && Boolean(globalThis.caches);
@@ -89,6 +125,7 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
     });
     Promise.resolve(IANativa.addListener("downloadProgress", (evento) => {
       setDescargas((lista) => actualizarDescargas(lista, evento));
+      if (!evento.terminado) registrarAvance(evento.variante, evento.bytes);
       if (evento.terminado) void consultarModelos();
     })).then((valor) => {
       if (activo) listener = valor;
@@ -166,12 +203,18 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
   };
 
   const descargar = async (clave) => {
-    const modelo = MODELOS_LOCALES[clave];
     const { nombre, tamano } = describir(clave);
     if (!window.confirm(
       `¿Descargar ${nombre} (${tamano})? Se recomienda usar Wi-Fi. ` +
       "Necesitarás espacio adicional y memoria libre; el rendimiento depende del teléfono.",
     )) return;
+    await iniciarDescarga(clave);
+  };
+
+  const iniciarDescarga = async (clave) => {
+    const modelo = MODELOS_LOCALES[clave];
+    const { nombre } = describir(clave);
+    quitarPausa(clave);
     setEstado(`Descargando ${nombre}. Puedes salir de la app; la descarga continúa.`);
     try {
       let persistente = true;
@@ -181,7 +224,8 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
         ? `${nombre}: descargado.`
         : `${nombre}: descargado. Android podría borrar esta caché si necesita espacio.`);
     } catch (error) {
-      setEstado(error.name === "AbortError" ? "Descarga cancelada." : `No se pudo descargar: ${error.message}`);
+      if (descargasPausadas()[clave]) setEstado(`${nombre}: descarga en pausa.`);
+      else setEstado(error.name === "AbortError" ? "Descarga cancelada." : `No se pudo descargar: ${error.message}`);
     }
   };
 
@@ -190,11 +234,18 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
     else detenerModelo(clave);
   };
 
+  const pausarDescarga = (clave, porcentaje) => {
+    const nombre = MODELOS_LOCALES[clave].nativo ? describir(clave).nombre : "";
+    marcarPausada(clave, { porcentaje, nombre });
+    cancelarDescarga(clave);
+  };
+
   const eliminar = async (clave) => {
     if (!window.confirm(`¿Eliminar ${MODELOS_LOCALES[clave].nombre}?`)) return;
     setOcupado(clave);
     try {
       await eliminarModelo(clave);
+      quitarPausa(clave);
       if (MODELOS_LOCALES[clave].nativo) setNativo(await estadoIANativa());
       setDisponibles((actual) => ({ ...actual, [clave]: false }));
       setEstado("Modelo eliminado. Tus documentos no se modificaron.");
@@ -222,11 +273,13 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
     ["Para descargar", ordenadas.filter((clave) => !disponibles[clave] && compatible(clave))],
     ["No compatibles con este teléfono", ordenadas.filter((clave) => !disponibles[clave] && !compatible(clave))],
   ];
+  const estadoDescarga = (clave) => disponibles[clave] === false ? " · no descargado" : "";
 
   const tarjeta = (clave) => {
     const modelo = MODELOS_LOCALES[clave];
     const { nombre, tamano } = describir(clave);
     const descarga = descargas.find(({ variante }) => variante === clave);
+    const pausa = pausadas[clave];
     const enCurso = modelo.nativo ? descarga && !descarga.error : clave in web;
     const porcentaje = modelo.nativo
       ? enCurso ? Math.floor(descarga.bytes * 100 / descarga.total) : 0
@@ -248,15 +301,45 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
         {enCurso && (
           <>
             <progress max="100" value={porcentaje} aria-label={`Descarga de ${nombre}`} />
-            <small>{modelo.nativo && !descarga.activa ? "En cola" : `Descargando ${porcentaje} %`}</small>
+            <small>
+              {modelo.nativo && !descarga.activa
+                ? "En cola"
+                : `Descargando ${porcentaje} % · ${textoVelocidad(
+                  clave,
+                  modelo.nativo ? descarga.bytes : bytesWeb.get(clave)?.bytes,
+                  modelo.nativo ? descarga.total : bytesWeb.get(clave)?.total,
+                )}`}
+            </small>
           </>
+        )}
+        {!enCurso && pausa && (
+          <small>
+            ⏸ En pausa ({pausa.porcentaje} %)
+            {!modelo.nativo && " · el archivo que estaba a medias volverá a empezar"}
+          </small>
         )}
         {descarga?.error && <small className="modelo-error">{descarga.error}</small>}
         <div className="modelo-acciones">
           {enCurso ? (
-            <button type="button" className="btn-secondary" onClick={() => cancelarDescarga(clave)}>
-              Cancelar
-            </button>
+            <>
+              <button type="button" className="btn-secondary"
+                onClick={() => pausarDescarga(clave, porcentaje)}>
+                Pausar
+              </button>
+              <button type="button" className="btn-secondary" onClick={() => cancelarDescarga(clave)}>
+                Cancelar
+              </button>
+            </>
+          ) : pausa ? (
+            <>
+              <button type="button" className="btn-secondary" disabled={!descargable}
+                onClick={() => iniciarDescarga(clave)}>
+                Reanudar
+              </button>
+              <button type="button" className="btn-secondary" onClick={() => quitarPausa(clave)}>
+                Cancelar
+              </button>
+            </>
           ) : (
             <>
               <button type="button" className="btn-secondary" disabled={!descargable}
@@ -299,12 +382,14 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
           <select value={modeloChat} onChange={(event) => cambiarModeloChat(event.target.value)}>
             <option value="pc">PC autorizada</option>
             <option value="sistema" disabled={estadoSistema !== "available"}>Teléfono: IA del sistema</option>
-            <option value="npu" disabled={!nativo.npu?.supported}>Teléfono: NPU</option>
-            <option value="potente" disabled={!soporteNativo}>Teléfono: Gemma 4 E4B, más preciso (GPU)</option>
-            <option value="gpu" disabled={!soporteNativo}>Teléfono: Gemma 4 E2B (GPU)</option>
-            <option value="ligero" disabled={!soporteNativo}>Teléfono: Qwen3 0.6B ligero (GPU)</option>
-            <option value="chat">Teléfono: Qwen 0.5B</option>
-            <option value="chatGrande">Teléfono: Qwen 1.5B</option>
+            <option value="npu" disabled={!nativo.npu?.supported}>
+              Teléfono: NPU · {nativo.npu?.nombre || "modelo según el chip"}{estadoDescarga("npu")}
+            </option>
+            <option value="potente" disabled={!soporteNativo}>Teléfono: Gemma 4 E4B (GPU){estadoDescarga("potente")}</option>
+            <option value="gpu" disabled={!soporteNativo}>Teléfono: Gemma 4 E2B (GPU){estadoDescarga("gpu")}</option>
+            <option value="ligero" disabled={!soporteNativo}>Teléfono: Qwen3 0.6B ligero (GPU){estadoDescarga("ligero")}</option>
+            <option value="chat">Teléfono: Qwen 0.5B{estadoDescarga("chat")}</option>
+            <option value="chatGrande">Teléfono: Qwen 1.5B{estadoDescarga("chatGrande")}</option>
           </select>
         </label>
         <label>
@@ -319,6 +404,9 @@ export default function ModelosLocales({ modeloChat, cambiarModeloChat }) {
           </select>
         </label>
       </div>
+      {disponibles[modeloChat] === false && (
+        <p role="status">El modelo seleccionado no está descargado. Descárgalo o elige uno disponible en el teléfono.</p>
+      )}
       {estado && <p role="status">{estado}</p>}
       {!admiteModelos && <p role="status">
         Este entorno no ofrece las funciones necesarias para descargar y ejecutar modelos locales.

@@ -41,13 +41,14 @@ class GeneradorExamenesOllama:
                     "model": self.modelo,
                     "prompt": prompt,
                     "stream": False,
+                    "think": False,
                     "options": {
                         "temperature": temperature,
                         "num_predict": max_tokens,
                         "stop": ["<|eot_id|>", "<|end_of_text|>"]
                     }
                 },
-                timeout=120
+                timeout=600
             )
             
             if response.status_code == 200:

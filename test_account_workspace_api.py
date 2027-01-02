@@ -87,6 +87,7 @@ class AccountWorkspaceApiTests(unittest.TestCase):
 
     def test_account_isolation_migration_and_blocked_legacy_endpoints(self):
         original = Path("extracciones") / "notas.json"
+        original.parent.mkdir(parents=True, exist_ok=True)
         original.write_text('[{"id":"compartida","titulo":"Original"}]', encoding="utf-8")
         previous = Path("datos_persistentes") / "users" / "javier" / "extracciones"
         previous.mkdir(parents=True)
@@ -95,9 +96,9 @@ class AccountWorkspaceApiTests(unittest.TestCase):
         javier = self.register_and_login("javier")
         ana = self.register_and_login("ana")
         self.assertEqual(self.client.get("/api/mobile-sync/snapshot").status_code, 401)
-        self.assertEqual(self.client.get("/datos/notas", headers=javier).status_code, 423)
-        self.assertEqual(self.client.get("/extracciones/notas.json", headers=javier).status_code, 423)
-        self.assertEqual(self.client.get("/api/docs", headers=javier).status_code, 423)
+        self.assertEqual(self.client.get("/datos/notas", headers=javier).status_code, 409)
+        self.assertEqual(self.client.get("/extracciones/notas.json", headers=javier).status_code, 409)
+        self.assertEqual(self.client.get("/api/docs", headers=javier).status_code, 409)
         self.assertEqual(self.client.get("/api/mobile-sync/snapshot", headers=javier).status_code, 409)
 
         status = self.client.get("/api/accounts/workspace-status", headers=javier).json()

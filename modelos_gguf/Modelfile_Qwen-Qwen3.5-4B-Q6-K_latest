@@ -1,0 +1,7 @@
+FROM "C:\Users\Fela\Documents\Proyectos\Examinator\Sistema-de-Cursos-y-examenes-IA\modelos_gguf\Qwen_Qwen3.5-4B-Q6_K.gguf"
+
+PARAMETER temperature 0.7
+PARAMETER top_p 0.9
+PARAMETER num_ctx 4096
+
+SYSTEM """Eres un asistente de IA útil y preciso. Responde en español de manera clara y concisa."""

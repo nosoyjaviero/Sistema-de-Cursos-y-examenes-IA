@@ -105,7 +105,7 @@ function crearServidorFake() {
   }
 
   globalThis.fetch = async (url, options = {}) => {
-    requests.push({ url, headers: options.headers || {} });
+    requests.push({ url, headers: options.headers || {}, body: options.body });
     if (url.endsWith("/snapshot")) {
       const { knownFileVersions = {} } = JSON.parse(options.body || "{}");
       const responseFiles = [];
@@ -218,6 +218,77 @@ async function borrarBase() {
 }
 
 beforeEach(borrarBase);
+
+test("downloads each unchanged file only once and preserves empty files", async () => {
+  const server = crearServidorFake();
+  for (const [path, contentBase64] of [
+    ["Curso/guia.txt", btoa("contenido")],
+    ["Curso/vacio.txt", ""],
+  ]) {
+    server.files.set(path, {
+      path,
+      name: path.split("/").at(-1),
+      folder: "Curso",
+      contentType: "text/plain",
+      contentBase64,
+      version: await hashBase64(contentBase64),
+    });
+  }
+  await sincronizarDatosMoviles("http://pc:8000");
+  const snapshots = server.requests.filter(({ url }) => url.endsWith("/snapshot"));
+  const versions = JSON.parse(snapshots[1].body).knownFileVersions;
+  assert.equal(versions["Curso/guia.txt"], server.files.get("Curso/guia.txt").version);
+  assert.equal(versions["Curso/vacio.txt"], server.files.get("Curso/vacio.txt").version);
+  const archivos = await leerDatoOffline("archivos:locales", []);
+  assert.equal(archivos.find((file) => file.ruta === "Curso/guia.txt").contenido, "contenido");
+  assert.equal(archivos.find((file) => file.ruta === "Curso/vacio.txt").contenido, "");
+});
+
+test("preserves both versions when the PC changes during an upload", async () => {
+  const server = crearServidorFake();
+  await sincronizarDatosMoviles("http://pc:8000");
+  await guardarDatoOffline("datos:examenes", [{ id: "e1", titulo: "Teléfono" }]);
+  const fetchServidor = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith("/apply")) {
+      server.categories.examenes.e1 = {
+        id: "e1", value: { id: "e1", titulo: "PC concurrente" }, version: "concurrente",
+      };
+    }
+    return fetchServidor(url, options);
+  };
+  const resultado = await sincronizarDatosMoviles("http://pc:8000");
+  assert.equal(resultado.conflicts.length, 1);
+  assert.equal(resultado.conflicts[0].local.titulo, "Teléfono");
+  assert.equal(resultado.conflicts[0].remote.titulo, "PC concurrente");
+  assert.equal((await leerDatoOffline("datos:examenes", []))[0].titulo, "Teléfono");
+});
+
+test("reports a stalled confirmation without saving a completed baseline", async () => {
+  crearServidorFake();
+  const fetchServidor = globalThis.fetch;
+  const setTimeoutOriginal = globalThis.setTimeout;
+  let snapshots = 0;
+  globalThis.setTimeout = (callback, ms, ...args) =>
+    setTimeoutOriginal(callback, ms === 180000 ? 10 : ms, ...args);
+  globalThis.fetch = (url, options) => {
+    if (url.endsWith("/snapshot") && ++snapshots === 2) {
+      return new Promise((resolve, reject) => {
+        options.signal.addEventListener("abort", () => reject(new DOMException("Abortado", "AbortError")));
+      });
+    }
+    return fetchServidor(url, options);
+  };
+  try {
+    await assert.rejects(
+      sincronizarDatosMoviles("http://pc:8000"),
+      /tardó demasiado/,
+    );
+    assert.equal(await leerDatoOffline("sincronizacion:baseline", null), null);
+  } finally {
+    globalThis.setTimeout = setTimeoutOriginal;
+  }
+});
 
 test("reports exact category fields changed between mobile and PC versions", () => {
   const differences = diferenciasConflicto(

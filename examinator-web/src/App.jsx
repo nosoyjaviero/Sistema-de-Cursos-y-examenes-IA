@@ -37,6 +37,7 @@ import "./EditorNotion.css";
 import { InlineMath, BlockMath } from "react-katex";
 import "katex/dist/katex.min.css";
 import MathEditor from "./components/MathEditor";
+import MensajeChat from "./components/MensajeChat";
 import MathToolbar from "./components/MathToolbar";
 import EjercicioTimer from "./components/EjercicioTimer";
 import ResultadoOpcionesMCQ from "./components/ResultadoOpcionesMCQ";
@@ -56,6 +57,9 @@ import ModelosLocales from "./components/ModelosLocales";
 import CertificadoSincronizacion from "./components/CertificadoSincronizacion";
 import PreguntaLatexStudio from "./components/PreguntaLatexStudio";
 import VistaGraficasPractica from "./components/VistaGraficasPractica";
+import { ImagenesPorTipo, OpcionesExtraSesion } from "./components/OpcionesPractica";
+import { cantidadesParaFiltrar, contarPreguntas } from "./utils/totalPreguntas";
+import { nombreGeneradoPractica, nombreVisiblePractica } from "./utils/nombrePractica";
 import { detectarLatexCorrompido, instruccionesGraficaImagen } from "./utils/graficasPractica";
 import EnunciadoRepaso from "./components/EnunciadoRepaso";
 import CorreccionLatexRepaso from "./components/CorreccionLatexRepaso";
@@ -92,9 +96,11 @@ import ArtCanvas from "./components/ArtCanvas";
 import ArtToolbar from "./components/ArtToolbar";
 import { normalizarExamenes } from "./utils/normalizarExamenes";
 import { prepararPreguntasPractica } from "./utils/prepararPractica";
-import { conexionIAPC } from "./utils/conexionIAPC";
+import { conexionIAPCConCuenta, obtenerModeloIAPC } from "./utils/conexionIAPC";
+import { calificarExamenConPC, evaluarRespuestaConPC } from "./utils/evaluacionPC";
 import { detenerModelo, ejecutarModelo, modeloDescargado } from "./utils/modelosLocales";
 import { contenidoDocumentoPractica, crearSolicitudPractica, generarPracticaLocal } from "./utils/generacionPractica";
+import GeneradorConIA from "./components/GeneradorConIA";
 import { recortarHistorial } from "./utils/iaSistema";
 import PrimeraInstalacion from "./components/PrimeraInstalacion";
 import BarraSincronizacion, { SelectorServidor } from "./components/BarraSincronizacion";
@@ -121,8 +127,6 @@ import {
 import {
   evaluarConModeloLocal,
   formatearRetroalimentacion,
-  normalizarEvaluacion,
-  obtenerRespuestaEsperada,
   resultadoEvaluacionRespuesta,
 } from "./utils/evaluacionAbierta";
 import {
@@ -197,12 +201,13 @@ import {
   explorarArchivosChatOffline,
   leerArchivosChatOffline,
 } from "./utils/archivosChatOffline";
-import {
-  crearResumenNotificacionRepaso,
-  notaPendienteParaRepaso,
-} from "./utils/resumenNotificacionesRepaso";
+import { notaPendienteParaRepaso } from "./utils/resumenNotificacionesRepaso";
 import ImagenFlashcard from "./utils/FlashcardImage";
-import { crearCuerpoAvisoRepaso } from "./utils/notificacionRepaso";
+import {
+  crearAvisosRepaso,
+  programarAvisosAndroid,
+  revisarAvisosWeb,
+} from "./utils/avisosRepaso";
 import {
   combinarDatosLocalesPendientes,
   compararLineasArchivo,
@@ -502,6 +507,9 @@ async function setDatos(tipo, data) {
       return true;
     }
     return false;
+  } finally {
+    // Reprograma los avisos de repaso con las fechas recién guardadas.
+    window.dispatchEvent(new Event("examinator:datos-guardados"));
   }
 }
 
@@ -1218,7 +1226,7 @@ function App() {
     error: "",
   });
   const [guardandoAutoInicio, setGuardandoAutoInicio] = useState(false);
-  const notificacionRepasoEnviandose = useRef(false);
+  const colaAvisosRepaso = useRef(Promise.resolve());
 
   useEffect(() => {
     if (!ES_APP_ANDROID) return;
@@ -1243,6 +1251,7 @@ function App() {
   const [mostrarDescarga, setMostrarDescarga] = useState(false);
   const [mostrarModelos, setMostrarModelos] = useState(true);
   const [mensajesChat, setMensajesChat] = useState([]);
+  const [chatPantallaCompleta, setChatPantallaCompleta] = useState(false);
   const [inputChat, setInputChat] = useState("");
   const [cargandoChat, setCargandoChat] = useState(false);
   const [editandoMensaje, setEditandoMensaje] = useState(null);
@@ -9933,6 +9942,7 @@ Califica ahora:`;
     preguntaActual,
     respuesta,
     intentosPrevios,
+    modeloPC = null,
   ) => {
     if (ES_APP_ANDROID && modeloChatLocal && modeloChatLocal !== "pc") {
       if (!(await modeloDescargado(modeloChatLocal))) {
@@ -9945,39 +9955,16 @@ Califica ahora:`;
       );
     }
 
-    const modelo = configuracion?.modelo_ollama_activo || modeloSeleccionado;
+    const conexion = conexionIAPCConCuenta(ES_APP_ANDROID, API_URL, servidorIAPC, cuentaToken);
+    const modelo = ES_APP_ANDROID
+      ? modeloPC || await obtenerModeloIAPC(conexion)
+      : configuracion?.modelo_ollama_activo || modeloSeleccionado;
     if (!modelo) {
       throw new Error(
         "No hay un modelo seleccionado. Activa un modelo en la configuración.",
       );
     }
-    const esperada = obtenerRespuestaEsperada(preguntaActual);
-    const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
-    const response = await fetch(
-      `${conexion.url}/api/evaluar-respuesta-textual`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...conexion.headers },
-        body: JSON.stringify({
-          pregunta: preguntaActual.pregunta,
-          respuesta_usuario: respuesta,
-          respuesta_correcta: preguntaActual.respuesta_correcta || esperada,
-          respuesta_esperada: esperada,
-          palabras_clave: preguntaActual.palabras_clave || [],
-          tipo_pregunta: preguntaActual.tipo || "short_answer",
-          intentos_previos: intentosPrevios,
-          modelo,
-        }),
-      },
-    );
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      throw new Error(
-        errorData.detail || `Error del servidor: ${response.status}`,
-      );
-    }
-    const data = await response.json();
-    return normalizarEvaluacion(data.evaluacion);
+    return evaluarRespuestaConPC(conexion, preguntaActual, respuesta, intentosPrevios, modelo);
   };
 
   const evaluarRespuestaTextual = async () => {
@@ -11590,9 +11577,9 @@ Califica ahora:`;
 
         await LocalNotifications.createChannel({
           id: CANAL_NOTIFICACIONES_REPASO,
-          name: "Repaso diario",
+          name: "Repasos",
           description:
-            "Avisos de flashcards, notas, exámenes y prácticas pendientes",
+            "Avisos de cada flashcard, nota, examen y práctica por repasar",
           importance: 3,
         });
         await LocalNotifications.schedule({
@@ -11639,28 +11626,15 @@ Califica ahora:`;
     }
   };
 
-  const obtenerConteoPendientesRepaso = async () => {
-    const [flashcards, examenesSinNormalizar, practicas, notas] =
-      await Promise.all([
-        getDatos("flashcards"),
-        getDatos("examenes"),
-        getDatos("practicas"),
-        getDatos("notas"),
-      ]);
-    const flashcardsNormalizadas = flashcards.map((flashcard) => ({
-      ...flashcard,
-      fecha_creacion:
-        flashcard.fecha_creacion || flashcard.fechaCreacion || flashcard.fecha,
-      ultima_revision:
-        flashcard.ultima_revision || flashcard.ultimaRevision,
-      proximaRevision:
-        flashcard.proximaRevision || flashcard.proxima_revision,
-    }));
-    const examenes = normalizarExamenes(examenesSinNormalizar);
-    const incluirDesactivados =
-      preferenciasNotificacionesRepaso.incluirDesactivados;
+  const obtenerAvisosRepaso = async () => {
+    const [flashcards, examenes, practicas, notas] = await Promise.all([
+      getDatos("flashcards"),
+      getDatos("examenes"),
+      getDatos("practicas"),
+      getDatos("notas"),
+    ]);
     const filtrarPorCarpetasActivas = (items, tipo) =>
-      incluirDesactivados
+      preferenciasNotificacionesRepaso.incluirDesactivados
         ? items
         : items.filter(
             (item) =>
@@ -11670,186 +11644,91 @@ Califica ahora:`;
               ),
           );
 
-    const flashcardsPendientes = filtrarItemsParaRepasar(
-      filtrarPorCarpetasActivas(flashcardsNormalizadas, "flashcards"),
-    );
-    const notasPendientes = filtrarPorCarpetasActivas(notas, "notas").filter(
-      (nota) => notaPendienteParaRepaso(nota),
-    );
-    const itemsExamenes = filtrarPorCarpetasActivas(examenes, "examenes");
-    const itemsPracticas = filtrarPorCarpetasActivas(practicas, "practicas");
-    const itemsEvaluacion = [
-      ...itemsExamenes.map((item) => ({ ...item, es_practica: false })),
-      ...itemsPracticas.map((item) => ({ ...item, es_practica: true })),
-    ];
-    const erroresPendientes = extraerErroresDeExamenes(itemsEvaluacion);
-    const aciertosPendientes = extraerAciertosParaRepaso(itemsEvaluacion);
-
-    return crearResumenNotificacionRepaso({
-      flashcards: flashcardsPendientes.length,
-      errores: erroresPendientes,
-      aciertos: aciertosPendientes,
-      notas: notasPendientes.length,
+    return crearAvisosRepaso({
+      flashcards: filtrarPorCarpetasActivas(flashcards, "flashcards"),
+      examenes: filtrarPorCarpetasActivas(
+        normalizarExamenes(examenes),
+        "examenes",
+      ),
+      practicas: filtrarPorCarpetasActivas(practicas, "practicas"),
+      notas: filtrarPorCarpetasActivas(notas, "notas"),
+      hora: preferenciasNotificacionesRepaso.hora,
     });
   };
-  const obtenerConteoPendientesRepasoRef = useRef(
-    obtenerConteoPendientesRepaso,
-  );
-  obtenerConteoPendientesRepasoRef.current = obtenerConteoPendientesRepaso;
+  const obtenerAvisosRepasoRef = useRef(obtenerAvisosRepaso);
+  obtenerAvisosRepasoRef.current = obtenerAvisosRepaso;
 
   useEffect(() => {
-    if (ES_APP_ANDROID) {
-      let cancelado = false;
-
-      const sincronizarAvisoAndroid = async () => {
-        try {
-          if (
-            !preferenciasNotificacionesRepaso.habilitadas ||
-            permisoNotificaciones !== "granted"
-          ) {
-            await LocalNotifications.cancel({
-              notifications: [{ id: NOTIFICACION_REPASO_ANDROID_ID }],
-            });
-            return;
-          }
-
-          const pendientes =
-            await obtenerConteoPendientesRepasoRef.current();
-          if (cancelado) return;
-
-          const [hora, minuto] =
-            preferenciasNotificacionesRepaso.hora.split(":").map(Number);
-          if (
-            !Number.isInteger(hora) ||
-            hora < 0 ||
-            hora > 23 ||
-            !Number.isInteger(minuto) ||
-            minuto < 0 ||
-            minuto > 59
-          ) {
-            throw new Error("La hora del aviso diario no es válida.");
-          }
-          await LocalNotifications.createChannel({
-            id: CANAL_NOTIFICACIONES_REPASO,
-            name: "Repaso diario",
-            description:
-              "Avisos de flashcards, notas, exámenes y prácticas pendientes",
-            importance: 3,
-          });
-          await LocalNotifications.cancel({
-            notifications: [{ id: NOTIFICACION_REPASO_ANDROID_ID }],
-          });
-          await LocalNotifications.schedule({
-            notifications: [
-              {
-                id: NOTIFICACION_REPASO_ANDROID_ID,
-                title: "Repaso pendiente",
-                body: crearCuerpoAvisoRepaso(pendientes),
-                channelId: CANAL_NOTIFICACIONES_REPASO,
-                schedule: {
-                  on: { hour: hora, minute: minuto },
-                  allowWhileIdle: true,
-                },
-              },
-            ],
-          });
-        } catch (error) {
-          console.error("Error programando aviso de repaso en Android:", error);
-          setMensaje({
-            tipo: "error",
-            texto: `No se pudo programar el aviso diario: ${error.message}`,
-          });
-        }
-      };
-
-      void sincronizarAvisoAndroid();
-      const intervalo = window.setInterval(
-        () => void sincronizarAvisoAndroid(),
-        30 * 60_000,
-      );
-      return () => {
-        cancelado = true;
-        window.clearInterval(intervalo);
-      };
-    }
-
-    if (
-      !preferenciasNotificacionesRepaso.habilitadas ||
-      permisoNotificaciones !== "granted" ||
-      typeof Notification === "undefined"
-    ) {
+    const { habilitadas } = preferenciasNotificacionesRepaso;
+    if (habilitadas && permisoNotificaciones !== "granted") return undefined;
+    if (!ES_APP_ANDROID && (!habilitadas || typeof Notification === "undefined")) {
       return undefined;
     }
 
     let cancelado = false;
-    const revisarAvisoDiario = async () => {
-      const ahora = new Date();
-      const horaActual = `${String(ahora.getHours()).padStart(2, "0")}:${String(
-        ahora.getMinutes(),
-      ).padStart(2, "0")}`;
-      if (horaActual < preferenciasNotificacionesRepaso.hora) return;
+    let espera = 0;
+    const sincronizar = () => {
+      // En serie para que dos sincronizaciones no se pisen al cancelar y programar.
+      colaAvisosRepaso.current = colaAvisosRepaso.current
+        .then(async () => {
+          if (cancelado) return;
+          const avisos = habilitadas
+            ? await obtenerAvisosRepasoRef.current()
+            : [];
+          if (cancelado) return;
 
-      const fechaHoy = `${ahora.getFullYear()}-${String(
-        ahora.getMonth() + 1,
-      ).padStart(2, "0")}-${String(ahora.getDate()).padStart(2, "0")}`;
-      if (notificacionRepasoEnviandose.current) return;
+          if (!ES_APP_ANDROID) {
+            revisarAvisosWeb(avisos, (aviso) => {
+              const notificacion = new Notification(aviso.title, {
+                body: aviso.body,
+                tag: `examinator-repaso-${aviso.id}`,
+              });
+              notificacion.onclick = () => window.focus();
+            });
+            return;
+          }
 
-      notificacionRepasoEnviandose.current = true;
-      try {
-        const claveUltimaNotificacion = `${STORAGE_KEY_NOTIFICACIONES_REPASO}_ultima`;
-        const claveUltimaConsulta = `${STORAGE_KEY_NOTIFICACIONES_REPASO}_consulta`;
-        const claveUltimoIntento = `${STORAGE_KEY_NOTIFICACIONES_REPASO}_intento`;
-        const clavePreferencias = `${fechaHoy}:${preferenciasNotificacionesRepaso.hora}:${preferenciasNotificacionesRepaso.incluirDesactivados}`;
-        if (localStorage.getItem(claveUltimaNotificacion) === fechaHoy) return;
-        if (localStorage.getItem(claveUltimaConsulta) === clavePreferencias) {
-          return;
-        }
-        const ultimoIntento = Number(localStorage.getItem(claveUltimoIntento));
-        if (ultimoIntento && Date.now() - ultimoIntento < 5 * 60_000) return;
-        localStorage.setItem(claveUltimoIntento, String(Date.now()));
-
-        const pendientes =
-          await obtenerConteoPendientesRepasoRef.current();
-        if (cancelado) return;
-        if (pendientes.total === 0) {
-          localStorage.setItem(claveUltimaConsulta, clavePreferencias);
-          localStorage.removeItem(claveUltimoIntento);
-          return;
-        }
-
-        const notificacion = new Notification("Repaso de hoy", {
-          body: pendientes.body,
-          tag: `examinator-repaso-${fechaHoy}`,
+          // Aviso diario con conteos de versiones anteriores.
+          await LocalNotifications.cancel({
+            notifications: [{ id: NOTIFICACION_REPASO_ANDROID_ID }],
+          });
+          await LocalNotifications.createChannel({
+            id: CANAL_NOTIFICACIONES_REPASO,
+            name: "Repasos",
+            description:
+              "Avisos de cada flashcard, nota, examen y práctica por repasar",
+            importance: 3,
+          });
+          await programarAvisosAndroid(LocalNotifications, avisos, {
+            channelId: CANAL_NOTIFICACIONES_REPASO,
+          });
+        })
+        .catch((error) => {
+          console.error("Error programando avisos de repaso:", error);
+          setMensaje({
+            tipo: "error",
+            texto: `No se pudieron programar los avisos de repaso: ${error.message}`,
+          });
         });
-        notificacion.onclick = () => window.focus();
-        localStorage.setItem(claveUltimaNotificacion, fechaHoy);
-        localStorage.setItem(claveUltimaConsulta, clavePreferencias);
-        localStorage.removeItem(claveUltimoIntento);
-      } catch (error) {
-        console.error("Error preparando el aviso diario de repaso:", error);
-        try {
-          localStorage.setItem(
-            `${STORAGE_KEY_NOTIFICACIONES_REPASO}_intento`,
-            String(Date.now()),
-          );
-        } catch (errorAlGuardarIntento) {
-          console.error(
-            "Error guardando el siguiente intento de notificación:",
-            errorAlGuardarIntento,
-          );
-        }
-      } finally {
-        notificacionRepasoEnviandose.current = false;
-      }
+    };
+    const sincronizarPronto = () => {
+      window.clearTimeout(espera);
+      espera = window.setTimeout(sincronizar, 2000);
     };
 
-    void revisarAvisoDiario();
-    const intervalo = window.setInterval(() => {
-      void revisarAvisoDiario();
-    }, 60_000);
+    sincronizar();
+    const intervalo = window.setInterval(
+      sincronizar,
+      ES_APP_ANDROID ? 5 * 60_000 : 60_000,
+    );
+    window.addEventListener("examinator:datos-guardados", sincronizarPronto);
+    document.addEventListener("visibilitychange", sincronizar);
     return () => {
       cancelado = true;
+      window.clearTimeout(espera);
       window.clearInterval(intervalo);
+      window.removeEventListener("examinator:datos-guardados", sincronizarPronto);
+      document.removeEventListener("visibilitychange", sincronizar);
     };
   }, [
     preferenciasNotificacionesRepaso,
@@ -15649,6 +15528,26 @@ Califica ahora:`;
 
   // Eliminar examen individual
   // Eliminar práctica individual
+  const renombrarPractica = async (practica) => {
+    const nombre = window.prompt("Nombre de la práctica:", nombreVisiblePractica(practica));
+    if (nombre === null) return;
+    if (!nombre.trim()) {
+      setMensaje({ tipo: "error", texto: "El nombre de la práctica no puede estar vacío." });
+      return;
+    }
+    try {
+      const actualizada = { ...practica, titulo: nombre.trim(), nombre: nombre.trim() };
+      const resultado = await guardarPracticaEnCarpeta(actualizada, {});
+      const guardada = resultado.practica || actualizada;
+      setPracticas((actuales) => actuales.map((item) =>
+        String(item.id) === String(practica.id) ? guardada : item,
+      ));
+      setMensaje({ tipo: "success", texto: "Nombre de la práctica actualizado." });
+    } catch (error) {
+      setMensaje({ tipo: "error", texto: `No se pudo cambiar el nombre: ${error.message}` });
+    }
+  };
+
   const eliminarPractica = async (practica) => {
     const confirmMsg = `¿Eliminar la práctica "${practica.titulo || "Sin título"}"?`;
     if (!confirm(confirmMsg)) return;
@@ -16851,7 +16750,7 @@ Califica ahora:`;
           signal: controller.signal,
         }) };
       } else {
-        const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+        const conexion = conexionIAPCConCuenta(ES_APP_ANDROID, API_URL, servidorIAPC, cuentaToken);
         const response = await fetch(`${conexion.url}/api/chat`, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...conexion.headers },
@@ -16981,7 +16880,7 @@ Califica ahora:`;
     // Reenviar el mensaje editado al asistente
     setCargandoChat(true);
     try {
-      const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+      const conexion = conexionIAPCConCuenta(ES_APP_ANDROID, API_URL, servidorIAPC, cuentaToken);
       const response = await fetch(`${conexion.url}/api/chat`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...conexion.headers },
@@ -17136,10 +17035,10 @@ Califica ahora:`;
   };
 
   const fetchServicioChat = async (ruta, opciones = {}) => {
-    if (ES_APP_ANDROID && modeloChatLocal !== "pc") {
+    if (ES_APP_ANDROID) {
       return solicitarChatLocal(ruta, opciones);
     }
-    const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+    const conexion = conexionIAPCConCuenta(ES_APP_ANDROID, API_URL, servidorIAPC, cuentaToken);
     const headers = new Headers(opciones.headers);
     Object.entries(conexion.headers).forEach(([nombre, valor]) => headers.set(nombre, valor));
     const respuesta = await fetch(`${conexion.url}${ruta}`, { ...opciones, headers });
@@ -19679,6 +19578,8 @@ JSON:`;
         !calificacionLocal && ES_APP_ANDROID && todasPreguntasConCalificacionLocal(preguntasExamen);
       const calificacionModeloLocal =
         !calificacionLocal && !calificacionClavesLocales && ES_APP_ANDROID && modeloChatLocal !== "pc";
+      const calificacionModeloPC =
+        !calificacionLocal && !calificacionClavesLocales && ES_APP_ANDROID && modeloChatLocal === "pc";
       let data;
       if (calificacionLocal) {
         data = calificarPracticaMCQ(preguntasExamen, respuestasUsuario);
@@ -19694,8 +19595,14 @@ JSON:`;
         data = await calificarExamenLocal(preguntasExamen, respuestasUsuario, (mensajes) =>
           ejecutarModelo(modeloChatLocal, "generar", { mensajes }),
         );
+      } else if (calificacionModeloPC) {
+        if (!window.confirm(
+          "La IA de la PC puede dar notas incorrectas. El resultado se guardará para tus repasos. ¿Quieres continuar y revisarlo?",
+        )) return;
+        const conexion = conexionIAPCConCuenta(true, API_URL, servidorIAPC, cuentaToken);
+        data = await calificarExamenConPC(conexion, preguntasExamen, respuestasUsuario);
       } else {
-        const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+        const conexion = conexionIAPCConCuenta(ES_APP_ANDROID, API_URL, servidorIAPC, cuentaToken);
         const response = await fetch(`${conexion.url}/api/evaluar-examen`, {
           method: "POST",
           headers: { "Content-Type": "application/json", ...conexion.headers },
@@ -19711,7 +19618,7 @@ JSON:`;
           throw new Error(data.detail || data.message || "Error al evaluar");
         }
       }
-      if (!calificacionLocal && !calificacionClavesLocales && !calificacionModeloLocal && Array.isArray(data.resultados)) {
+      if (!calificacionLocal && !calificacionClavesLocales && !calificacionModeloLocal && !calificacionModeloPC && Array.isArray(data.resultados)) {
         data.resultados = data.resultados.map((resultado, idx) => {
           const preguntaOriginal = preguntasExamen[idx] || {};
           const respuestaCorrecta =
@@ -20404,7 +20311,7 @@ JSON:`;
             throw error;
           }
         } else {
-          if (calificacionLocal) {
+          if (calificacionLocal || ES_APP_ANDROID) {
             throw new Error("No se encontró la práctica para guardar su calificación.");
           }
           console.log("⚠️ No se encontró práctica activa para actualizar");
@@ -20952,6 +20859,7 @@ JSON:`;
   const [modalPracticaLatexAbierto, setModalPracticaLatexAbierto] =
     useState(false);
   const [preguntasPropiasJSON, setPreguntasPropiasJSON] = useState("");
+  const [nombrePracticaPropia, setNombrePracticaPropia] = useState("");
   const [imagenGeneralPropia, setImagenGeneralPropia] = useState(null);
   const [cargandoPreguntasPropias, setCargandoPreguntasPropias] = useState(false);
   const cargaPreguntasPropiasEnCurso = useRef(false);
@@ -21355,6 +21263,7 @@ JSON:`;
       idioma_lang: "ingles",
     });
     setPreguntasPropiasJSON("");
+    setNombrePracticaPropia("");
     setImagenGeneralPropia(null);
     setGraficasDesdeImagen(false);
     setMostrarInstruccionesChatGPT(false);
@@ -23988,6 +23897,7 @@ Si el texto pegado no tiene contenido claro, usa el tema más relacionado al niv
 
 Ahora convierte SOLO el contenido de arriba a JSON:`;
 
+    instrucciones += '\nIncluye en el primer objeto del array el campo "nombre_practica" con un título breve y específico para toda la práctica.';
     if (graficasDesdeImagen) instrucciones += `\n\n${instruccionesGraficaImagen()}`;
     return instrucciones;
   };
@@ -24278,13 +24188,16 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
     });
   };
 
-  const cargarPreguntasPropias = async () => {
+  const cargarPreguntasPropias = async (entrada) => {
     if (cargaPreguntasPropiasEnCurso.current) return;
     cargaPreguntasPropiasEnCurso.current = true;
     setCargandoPreguntasPropias(true);
     try {
       // Limpiar el JSON (quitar posibles bloques de código)
-      let jsonLimpio = preguntasPropiasJSON.trim();
+      // Como onClick recibe un evento; solo un texto sustituye al cuadro de JSON.
+      let jsonLimpio = (
+        typeof entrada === "string" ? entrada : preguntasPropiasJSON
+      ).trim();
       if (jsonLimpio.startsWith("```json")) {
         jsonLimpio = jsonLimpio
           .replace(/^```json\n?/, "")
@@ -25139,7 +25052,7 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
       const practicaId = `practica_custom_${Date.now()}`;
       let nuevaPractica = {
         id: practicaId,
-        nombre: "Práctica Personalizada",
+        titulo: nombrePracticaPropia.trim() || nombreGeneradoPractica(preguntas) || "Práctica Personalizada",
         ruta: carpetaDestino,
         carpeta: carpetaNombre,
         carpeta_ruta: carpetaNombre,
@@ -25199,6 +25112,7 @@ Ahora convierte SOLO el contenido de arriba a JSON:`;
       // Cerrar modales de configuración
       setModalPreguntasPropiasAbierto(false);
       setPreguntasPropiasJSON("");
+      setNombrePracticaPropia("");
       setImagenGeneralPropia(null);
       setGraficasDesdeImagen(false);
       setMostrarInstruccionesChatGPT(false);
@@ -65419,7 +65333,7 @@ Devuelve SOLO este JSON:
                                       }));
                                       data = { preguntas };
                                     } else {
-                                      const conexion = conexionIAPC(ES_APP_ANDROID, API_URL, servidorIAPC);
+                                      const conexion = conexionIAPCConCuenta(ES_APP_ANDROID, API_URL, servidorIAPC, cuentaToken);
                                       let response;
                                       try {
                                         response = await fetch(
@@ -65514,6 +65428,16 @@ Devuelve SOLO este JSON:
                               gap: "1rem",
                             }}
                           >
+                            <label>
+                              Nombre de la práctica (opcional; la IA puede proponerlo)
+                              <input
+                                type="text"
+                                value={nombrePracticaPropia}
+                                onChange={(event) => setNombrePracticaPropia(event.target.value)}
+                                placeholder="Ej. Anatomía del corazón"
+                                style={{ display: "block", width: "100%", marginTop: "0.5rem" }}
+                              />
+                            </label>
                             <p
                               style={{
                                 color: "#94a3b8",
@@ -69406,6 +69330,22 @@ Devuelve SOLO este JSON:
                                 </div>
                               </details>
 
+                              <OpcionesExtraSesion
+                                config={preguntasPropiasConfig}
+                                setConfig={setPreguntasPropiasConfig}
+                                graficas={graficasDesdeImagen}
+                                setGraficas={setGraficasDesdeImagen}
+                              />
+                              <ImagenesPorTipo
+                                tipos={obtenerTiposPracticaImagenConfigurables(
+                                  preguntasPropiasConfig,
+                                )}
+                                preferencias={preguntasPropiasConfig.imagenes_por_tipo}
+                                onPreferencia={actualizarPreferenciaImagenTipo}
+                                imagenGeneral={imagenGeneralPropia}
+                                setImagenGeneral={setImagenGeneralPropia}
+                              />
+
                               {/* Total de preguntas */}
                               <p
                                 style={{
@@ -69422,121 +69362,14 @@ Devuelve SOLO este JSON:
                                     fontSize: "1.1rem",
                                   }}
                                 >
-                                  {(preguntasPropiasConfig.mcq || 0) +
-                                    (preguntasPropiasConfig.true_false || 0) +
-                                    (preguntasPropiasConfig.cloze || 0) +
-                                    (preguntasPropiasConfig.short_answer || 0) +
-                                    (preguntasPropiasConfig.open_question ||
-                                      0) +
-                                    (preguntasPropiasConfig.case_study || 0) +
-                                    (preguntasPropiasConfig.reading_comprehension ||
-                                      0) +
-                                    (preguntasPropiasConfig.reading_true_false ||
-                                      0) +
-                                    (preguntasPropiasConfig.reading_cloze ||
-                                      0) +
-                                    (preguntasPropiasConfig.reading_skill ||
-                                      0) +
-                                    (preguntasPropiasConfig.reading_matching ||
-                                      0) +
-                                    (preguntasPropiasConfig.reading_sequence ||
-                                      0) +
-                                    (preguntasPropiasConfig.writing_short ||
-                                      0) +
-                                    (preguntasPropiasConfig.writing_paraphrase ||
-                                      0) +
-                                    (preguntasPropiasConfig.writing_correction ||
-                                      0) +
-                                    (preguntasPropiasConfig.writing_transformation ||
-                                      0) +
-                                    (preguntasPropiasConfig.writing_essay ||
-                                      0) +
-                                    (preguntasPropiasConfig.sentence_builder ||
-                                      0) +
-                                    (preguntasPropiasConfig.formal_email || 0) +
-                                    (preguntasPropiasConfig.picture_description ||
-                                      0) +
-                                    (preguntasPropiasConfig.writing_short_libre ||
-                                      0) +
-                                    (preguntasPropiasConfig.writing_paraphrase_libre ||
-                                      0) +
-                                    (preguntasPropiasConfig.writing_correction_libre ||
-                                      0) +
-                                    (preguntasPropiasConfig.writing_transformation_libre ||
-                                      0) +
-                                    (preguntasPropiasConfig.sentence_builder_libre ||
-                                      0) +
-                                    (preguntasPropiasConfig.picture_description_libre ||
-                                      0) +
-                                    (preguntasPropiasConfig.oraciones_propias ||
-                                      0) +
-                                    (preguntasPropiasConfig.constructor_oraciones ||
-                                      0) +
-                                    (preguntasPropiasConfig.codigo_mcq || 0) +
-                                    (preguntasPropiasConfig.codigo_encontrar_error ||
-                                      0) +
-                                    (preguntasPropiasConfig.codigo_como_ejemplo ||
-                                      0) +
-                                    (preguntasPropiasConfig.codigo_que_pasa_si ||
-                                      0) +
-                                    (preguntasPropiasConfig.codigo_industria ||
-                                      0) +
-                                    (preguntasPropiasConfig.codigo_error_industria ||
-                                      0)}
+                                  {contarPreguntas(preguntasPropiasConfig)}
                                 </strong>{" "}
                                 preguntas
                               </p>
                             </div>
 
                             {/* PASO 2: Generar y Copiar Prompt */}
-                            {(preguntasPropiasConfig.mcq || 0) +
-                              (preguntasPropiasConfig.true_false || 0) +
-                              (preguntasPropiasConfig.cloze || 0) +
-                              (preguntasPropiasConfig.short_answer || 0) +
-                              (preguntasPropiasConfig.open_question || 0) +
-                              (preguntasPropiasConfig.case_study || 0) +
-                              (preguntasPropiasConfig.reading_comprehension ||
-                                0) +
-                              (preguntasPropiasConfig.reading_true_false || 0) +
-                              (preguntasPropiasConfig.reading_cloze || 0) +
-                              (preguntasPropiasConfig.reading_skill || 0) +
-                              (preguntasPropiasConfig.reading_matching || 0) +
-                              (preguntasPropiasConfig.reading_sequence || 0) +
-                              (preguntasPropiasConfig.writing_short || 0) +
-                              (preguntasPropiasConfig.writing_paraphrase || 0) +
-                              (preguntasPropiasConfig.writing_correction || 0) +
-                              (preguntasPropiasConfig.writing_transformation ||
-                                0) +
-                              (preguntasPropiasConfig.writing_essay || 0) +
-                              (preguntasPropiasConfig.sentence_builder || 0) +
-                              (preguntasPropiasConfig.formal_email || 0) +
-                              (preguntasPropiasConfig.picture_description ||
-                                0) +
-                              (preguntasPropiasConfig.writing_short_libre ||
-                                0) +
-                              (preguntasPropiasConfig.writing_paraphrase_libre ||
-                                0) +
-                              (preguntasPropiasConfig.writing_correction_libre ||
-                                0) +
-                              (preguntasPropiasConfig.writing_transformation_libre ||
-                                0) +
-                              (preguntasPropiasConfig.sentence_builder_libre ||
-                                0) +
-                              (preguntasPropiasConfig.picture_description_libre ||
-                                0) +
-                              (preguntasPropiasConfig.oraciones_propias || 0) +
-                              (preguntasPropiasConfig.constructor_oraciones ||
-                                0) +
-                              (preguntasPropiasConfig.codigo_mcq || 0) +
-                              (preguntasPropiasConfig.codigo_encontrar_error ||
-                                0) +
-                              (preguntasPropiasConfig.codigo_como_ejemplo ||
-                                0) +
-                              (preguntasPropiasConfig.codigo_que_pasa_si || 0) +
-                              (preguntasPropiasConfig.codigo_industria || 0) +
-                              (preguntasPropiasConfig.codigo_error_industria ||
-                                0) >
-                              0 && (
+                            {contarPreguntas(preguntasPropiasConfig) > 0 && (
                               <div
                                 style={{
                                   background: "rgba(30, 41, 59, 0.5)",
@@ -69683,50 +69516,9 @@ Devuelve SOLO este JSON:
                                           prompt = `MATERIAL DE ESTUDIO (usa este contenido para generar las preguntas):\n"""\n${contenidoMaterialChatGPT.slice(0, 8000)}\n"""\n\n${prompt}`;
                                         }
 
-                                        // Calcular total de preguntas
-                                        const totalPreguntas =
-                                          (preguntasPropiasConfig.mcq || 0) +
-                                          (preguntasPropiasConfig.true_false ||
-                                            0) +
-                                          (preguntasPropiasConfig.cloze || 0) +
-                                          (preguntasPropiasConfig.short_answer ||
-                                            0) +
-                                          (preguntasPropiasConfig.open_question ||
-                                            0) +
-                                          (preguntasPropiasConfig.case_study ||
-                                            0) +
-                                          (preguntasPropiasConfig.reading_comprehension ||
-                                            0) +
-                                          (preguntasPropiasConfig.reading_true_false ||
-                                            0) +
-                                          (preguntasPropiasConfig.reading_cloze ||
-                                            0) +
-                                          (preguntasPropiasConfig.reading_skill ||
-                                            0) +
-                                          (preguntasPropiasConfig.reading_matching ||
-                                            0) +
-                                          (preguntasPropiasConfig.reading_sequence ||
-                                            0) +
-                                          (preguntasPropiasConfig.writing_short ||
-                                            0) +
-                                          (preguntasPropiasConfig.writing_paraphrase ||
-                                            0) +
-                                          (preguntasPropiasConfig.writing_correction ||
-                                            0) +
-                                          (preguntasPropiasConfig.writing_transformation ||
-                                            0) +
-                                          (preguntasPropiasConfig.writing_essay ||
-                                            0) +
-                                          (preguntasPropiasConfig.sentence_builder ||
-                                            0) +
-                                          (preguntasPropiasConfig.formal_email ||
-                                            0) +
-                                          (preguntasPropiasConfig.picture_description ||
-                                            0) +
-                                          (preguntasPropiasConfig.codigo_mcq ||
-                                            0) +
-                                          (preguntasPropiasConfig.codigo_encontrar_error ||
-                                            0);
+                                        const totalPreguntas = contarPreguntas(
+                                          preguntasPropiasConfig,
+                                        );
 
                                         // ⚠️ Validar que se haya seleccionado al menos un tipo
                                         if (totalPreguntas === 0) {
@@ -69743,23 +69535,10 @@ Devuelve SOLO este JSON:
                                         );
 
                                         // 🎯 Enviar cantidades específicas por tipo para que el backend las respete
-                                        const cantidadesPorTipo = {
-                                          mcq: preguntasPropiasConfig.mcq || 0,
-                                          true_false:
-                                            preguntasPropiasConfig.true_false ||
-                                            0,
-                                          cloze:
-                                            preguntasPropiasConfig.cloze || 0,
-                                          short_answer:
-                                            preguntasPropiasConfig.short_answer ||
-                                            0,
-                                          open_question:
-                                            preguntasPropiasConfig.open_question ||
-                                            0,
-                                          case_study:
-                                            preguntasPropiasConfig.case_study ||
-                                            0,
-                                        };
+                                        const cantidadesPorTipo =
+                                          cantidadesParaFiltrar(
+                                            preguntasPropiasConfig,
+                                          );
                                         console.log(
                                           "📊 Cantidades por tipo:",
                                           cantidadesPorTipo,
@@ -69823,8 +69602,8 @@ Devuelve SOLO este JSON:
                                                   preguntasGeneradas.length,
                                                   "preguntas generadas...",
                                                 );
-                                                // Llamar directamente a cargarPreguntasPropias que leerá el JSON del state
-                                                await cargarPreguntasPropias();
+                                                // El estado aún no refleja el JSON nuevo: se pasa directamente.
+                                                await cargarPreguntasPropias(jsonStr);
                                                 console.log(
                                                   "✅ Preguntas cargadas automáticamente",
                                                 );
@@ -69957,6 +69736,9 @@ Devuelve SOLO este JSON:
                                   resize: "vertical",
                                 }}
                               />
+                              {graficasDesdeImagen && (
+                                <VistaGraficasPractica json={preguntasPropiasJSON} />
+                              )}
                               <div
                                 style={{
                                   display: "flex",
@@ -74573,6 +74355,12 @@ Devuelve SOLO este JSON:
                               {menuAbierto ===
                                 `practica-progreso-${practica.id}` && (
                                 <div className="menu-dropdown">
+                                  <button onClick={() => {
+                                    setMenuAbierto(null);
+                                    void renombrarPractica(practica);
+                                  }}>
+                                    ✏️ Cambiar nombre
+                                  </button>
                                   <button
                                     onClick={(e) => {
                                       e.stopPropagation();
@@ -74600,11 +74388,7 @@ Devuelve SOLO este JSON:
                               </div>
                               <div className="practica-info">
                                 <h3>
-                                  {practica.ruta
-                                    ? practica.ruta.split("/").pop()
-                                    : practica.carpeta_nombre ||
-                                      practica.titulo ||
-                                      "Práctica"}
+                                  {nombreVisiblePractica(practica)}
                                 </h3>
                                 <p className="practica-fecha">
                                   {practica.fecha
@@ -74936,6 +74720,12 @@ Devuelve SOLO este JSON:
                               </button>
                               {menuAbierto === `practica-${practica.id}` && (
                                 <div className="menu-dropdown">
+                                  <button onClick={() => {
+                                    setMenuAbierto(null);
+                                    void renombrarPractica(practica);
+                                  }}>
+                                    ✏️ Cambiar nombre
+                                  </button>
                                   <button
                                     onClick={(e) => {
                                       e.stopPropagation();
@@ -74963,11 +74753,7 @@ Devuelve SOLO este JSON:
                               </div>
                               <div className="practica-info">
                                 <h3>
-                                  {practica.ruta
-                                    ? practica.ruta.split("/").pop()
-                                    : practica.carpeta_nombre ||
-                                      practica.titulo ||
-                                      "Práctica"}
+                                  {nombreVisiblePractica(practica)}
                                 </h3>
                                 <p className="practica-fecha">
                                   {new Date(practica.fecha).toLocaleDateString(
@@ -76783,10 +76569,18 @@ Devuelve SOLO este JSON:
         )}
 
         {selectedMenu === "chat" && (
-          <div className="chat-section">
+          <div className={`chat-section${chatPantallaCompleta ? " chat-pantalla-completa" : ""}`}>
+            <button
+              type="button"
+              className="btn-chat-pantalla-completa"
+              onClick={() => setChatPantallaCompleta((actual) => !actual)}
+              aria-pressed={chatPantallaCompleta}
+            >
+              {chatPantallaCompleta ? "Salir del modo completo" : "⛶ Modo completo"}
+            </button>
             <div className="chat-header">
               <div className="chat-header-actions">
-                {(!ES_APP_ANDROID || modeloChatLocal === "pc") && <>
+                {!ES_APP_ANDROID && <>
                 {/* Botón de diagnóstico Ollama */}
                 <button
                   className={`btn-chat-action btn-diagnostico ${diagnosticoOllama?.corriendo ? "ok" : "error"}`}
@@ -77416,7 +77210,7 @@ Devuelve SOLO este JSON:
               </div>
             )}
 
-            {(!ES_APP_ANDROID || modeloChatLocal === "pc") &&
+            {!ES_APP_ANDROID &&
             (!configuracion?.modelo_path || !configuracion?.modelo_activo) ? (
               <div className="no-data">
                 {!configuracion?.modelo_path ? (
@@ -77531,7 +77325,11 @@ Devuelve SOLO este JSON:
                                       🌐 Búsqueda web
                                     </div>
                                   )}
-                                  {msg.texto}
+                                  {msg.tipo === "asistente" ? (
+                                    <div className="message-markdown">
+                                      <MensajeChat texto={msg.texto} />
+                                    </div>
+                                  ) : msg.texto}
                                 </div>
                                 <div className="message-footer">
                                   <div className="message-time">{msg.hora}</div>
@@ -78115,9 +77913,9 @@ Devuelve SOLO este JSON:
               <section className="config-section">
                 <h2>🤖 IA de la PC</h2>
                 <p className="subtitle">
-                  Puedes elegir un modelo del teléfono para el chat y la
-                  calificación. La IA de la PC permanece bloqueada mientras se
-                  completa el aislamiento por cuenta. La sincronización requiere
+                  Puedes elegir la PC autorizada o un modelo del teléfono para el chat y la
+                  calificación. La PC también puede generar prácticas desde
+                  «Haz tus propias preguntas», con tu cuenta iniciada. La sincronización requiere
                   HTTPS configurado en la PC. Las preguntas MCQ, verdadero/falso y Cloze
                   compatibles se pueden calificar en el teléfono sin IA.
                 </p>
@@ -78132,10 +77930,13 @@ Devuelve SOLO este JSON:
                   disabled={!servidorIAPC}
                   onClick={async () => {
                     try {
-                      const conexion = conexionIAPC(true, API_URL, servidorIAPC);
+                      const conexion = conexionIAPCConCuenta(true, API_URL, servidorIAPC, cuentaToken);
                       const response = await fetch(`${conexion.url}/api/config`, {
                         headers: conexion.headers,
                       });
+                      if (response.status === 401) {
+                        throw new Error("La sesión de la cuenta expiró o no es válida. Cierra sesión y vuelve a iniciarla.");
+                      }
                       if (!response.ok) throw new Error(`HTTP ${response.status}`);
                       const config = await response.json();
                       setEstadoIAPC(
@@ -78746,11 +78547,15 @@ Devuelve SOLO este JSON:
             </section>}
 
             <section className="config-section" id="config-avisos">
-              <h2>🔔 Avisos diarios de repaso</h2>
+              <h2>🔔 Avisos de repaso</h2>
               <p className="subtitle">
+                Cada práctica, examen, nota y flashcard envía su propio aviso,
+                con su nombre y si toca repaso de fallos o de aciertos, el día
+                programado a la hora elegida. Lo que ya está atrasado no avisa
+                hasta que vuelvas a practicarlo.{" "}
                 {ES_APP_ANDROID
-                  ? "Android programa un aviso diario a la hora elegida, incluso si Examinator está cerrado. Si aún no hay repasos vencidos, te recuerda abrir la app para actualizar los pendientes."
-                  : "Recibe una notificación del navegador con un resumen de las flashcards, notas, aciertos y errores pendientes a la hora elegida. Examinator debe permanecer abierto."}{" "}
+                  ? "Android entrega los avisos ya programados aunque Examinator esté cerrado."
+                  : "En el navegador, Examinator debe permanecer abierto."}{" "}
                 No se envía contenido de estudio a servicios externos.
               </p>
               <label
@@ -78769,7 +78574,7 @@ Devuelve SOLO este JSON:
                     cambiarPermisoNotificaciones(event.target.checked)
                   }
                 />
-                <span>Activar notificaciones diarias</span>
+                <span>Activar notificaciones de repaso</span>
               </label>
 
               {permisoNotificaciones === "unsupported" && (
@@ -101123,6 +100928,16 @@ Devuelve SOLO este JSON:
                 className="modal-body"
                 style={{ maxHeight: "70vh", overflowY: "auto" }}
               >
+                <label style={{ display: "block", marginBottom: "1rem" }}>
+                  Nombre de la práctica (opcional; la IA puede proponerlo)
+                  <input
+                    type="text"
+                    value={nombrePracticaPropia}
+                    onChange={(event) => setNombrePracticaPropia(event.target.value)}
+                    placeholder="Ej. Anatomía del corazón"
+                    style={{ display: "block", width: "100%", marginTop: "0.5rem" }}
+                  />
+                </label>
                 {!mostrarInstruccionesChatGPT ? (
                   <>
                     {/* Paso 1: Configurar cantidades */}
@@ -106774,6 +106589,32 @@ Devuelve SOLO este JSON:
                         : "🚀 Cargar Preguntas y Comenzar"}
                     </button>
                   </>
+                )}
+                {!mostrarInstruccionesChatGPT && (
+                  <GeneradorConIA
+                    apiUrl={API_URL}
+                    esAndroid={ES_APP_ANDROID}
+                    servidorIAPC={servidorIAPC}
+                    tokenCuenta={cuentaToken}
+                    config={preguntasPropiasConfig}
+                    nombre={nombrePracticaPropia}
+                    notas={notasGuardadas}
+                    listarDocumentos={async () => {
+                      if (USAR_DATOS_OFFLINE) {
+                        return leerDatoOffline("archivos:locales", []);
+                      }
+                      const respuesta = await fetch(`${API_URL}/api/archivos/listar_documentos?recursivo=true`);
+                      const datos = await respuesta.json();
+                      if (!respuesta.ok) throw new Error(datos.detail || `Error HTTP ${respuesta.status}`);
+                      return datos.documentos;
+                    }}
+                    leerMaterial={(rutas) => cargarContenidoParaChatGPT(notasGuardadas, rutas)}
+                    onGenerado={cargarPreguntasPropias}
+                    onConfigurar={() => {
+                      setModalPreguntasPropiasAbierto(false);
+                      setSelectedMenu("configuracion");
+                    }}
+                  />
                 )}
               </div>
             </div>

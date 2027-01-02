@@ -3482,6 +3482,7 @@
 
 .message-content {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 0.5rem;
@@ -3499,6 +3500,50 @@
 
 .chat-message.usuario .message-text {
   background: linear-gradient(135deg, #646cff 0%, #535bf2 100%);
+}
+
+.message-markdown {
+  white-space: normal;
+  overflow-x: auto;
+  overflow-wrap: anywhere;
+}
+
+.message-markdown > :first-child {
+  margin-top: 0;
+}
+
+.message-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.message-markdown p {
+  white-space: pre-line;
+}
+
+.message-markdown pre,
+.message-markdown .katex-display {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.message-markdown pre {
+  padding: 0.75rem;
+  background: rgba(0, 0, 0, 0.25);
+  border-radius: 6px;
+}
+
+.message-markdown table {
+  border-collapse: collapse;
+}
+
+.message-markdown th,
+.message-markdown td {
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  padding: 0.3rem 0.5rem;
+}
+
+.message-markdown a {
+  color: #aab4ff;
 }
 
 .message-time {
@@ -13820,4 +13865,87 @@
 #config-modelos > summary {
   cursor: pointer;
   font-size: 1.15rem;
+}
+
+.btn-chat-pantalla-completa {
+  align-self: flex-end;
+  margin-bottom: 0.5rem;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid #646cff;
+  border-radius: 8px;
+  background: #222548;
+  color: #fff;
+  cursor: pointer;
+}
+
+.chat-section.chat-pantalla-completa {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  min-height: 0;
+  padding: max(0.5rem, env(safe-area-inset-top)) max(0.5rem, env(safe-area-inset-right)) max(0.5rem, env(safe-area-inset-bottom)) max(0.5rem, env(safe-area-inset-left));
+  background: #101018;
+}
+
+.chat-pantalla-completa .chat-header,
+.chat-pantalla-completa .chat-nombre-actual,
+.chat-pantalla-completa .chat-carpeta-actual,
+.chat-pantalla-completa .message-footer,
+.chat-pantalla-completa .chat-suggestions,
+.chat-pantalla-completa .chat-input-actions > .btn-adjuntar,
+.chat-pantalla-completa .chat-input-actions > .btn-busqueda-web {
+  display: none;
+}
+
+.chat-pantalla-completa .chat-container,
+.chat-pantalla-completa .chat-messages {
+  min-height: 0;
+}
+
+@media (max-width: 768px) {
+  .chat-section {
+    min-height: 75vh;
+    min-height: 75dvh;
+  }
+
+  .chat-header {
+    padding: 0.75rem 0;
+    margin-bottom: 0.75rem;
+  }
+
+  .chat-container {
+    min-height: 18rem;
+  }
+
+  .chat-messages {
+    padding: 0.75rem;
+  }
+
+  .chat-message {
+    max-width: 100%;
+    gap: 0.5rem;
+  }
+
+  .message-icon {
+    width: 32px;
+    height: 32px;
+    font-size: 1.4rem;
+  }
+
+  .message-text,
+  .chat-input {
+    font-size: 1.075rem;
+  }
+
+  .message-text {
+    padding: 0.8rem;
+  }
+
+  .chat-input-container {
+    padding: 0.65rem;
+  }
 }

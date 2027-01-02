@@ -8,6 +8,10 @@ En Android, cada ejercicio tiene su cronómetro y temporizador independientes; p
 
 Para incluir cambios de interfaz en el proyecto Android y generar un APK actualizado, ejecuta `npm run android:sync` y luego compílalo desde Android Studio.
 
+## Chat y respuestas abiertas
+
+En el chat, **Modo completo** ocupa la pantalla y oculta los controles secundarios; conserva el envío, la detención y la salida del modo. La calificación de respuestas abiertas es una estimación de la IA: debe seguir los requisitos de la pregunta y puede equivocarse, por lo que conviene revisar su retroalimentación.
+
 ## Orden durante el repaso
 
 En las sesiones de errores, aciertos, flashcards y notas puedes ordenar los siguientes elementos por el orden original de carga, por la fecha del próximo repaso (más antiguo o más reciente primero) o por los más fallados. Los elementos sin fecha de repaso válida quedan al final. El elemento actual y su respuesta se conservan. Se muestran los fallos registrados; las notas y tarjetas cuentan las revisiones guardadas como «Lo olvidé», cuyo historial está limitado a las últimas 200.
@@ -24,13 +28,23 @@ En Android, en Mis Cursos, Exámenes, Prácticas, Notas y Flashcards puedes busc
 
 Al mover una nota en Android, usa **Ir a la raíz** o **Carpeta anterior** y selecciona las subcarpetas para navegar hasta el destino. También puedes escribir una ruta nueva.
 
-## Usar la IA de la PC desde Android
+## Generar prácticas con la IA de la PC
 
-Durante la transición de cuentas, la IA de la PC está bloqueada, tanto para el chat como para la calificación desde Android. El chat local de Android sigue disponible después de descargar y seleccionar un modelo.
+En **Haz tus propias preguntas** puedes generar la práctica con un modelo de Ollama, que usa la GPU de la PC. Indica cuántas preguntas quieres de cada tipo y elige archivos o notas de Examinator, adjunta PDF, TXT o MD, o pega el texto. El material largo se divide en bloques, las preguntas se reparten entre ellos y se descartan las repetidas. La IA propone el nombre de la práctica si no escribes uno.
+
+En Android el teléfono debe estar en la misma red que la PC, sincronizado con ella y con la cuenta iniciada. En **Motor para el chat y la calificación** selecciona **PC autorizada** para usar su modelo. Los chats se guardan en el teléfono separados por cuenta; los resultados se guardan allí y se sincronizan con la PC. Para evaluar respuestas abiertas se necesita un modelo de Ollama cargado en la PC. Las preguntas con claves compatibles se califican sin IA; la evaluación por IA en Android admite texto breve, no respuestas estructuradas ni multimedia, y debe revisarse.
+
+En **Configuración > IA de la PC**, la comprobación del modelo requiere la sesión de la cuenta además del emparejamiento. Si indica que la sesión no es válida, cierra sesión y vuelve a iniciarla. Para evaluar respuestas textuales, el Python que ejecuta el servidor necesita la dependencia `httpx` indicada en `requirements.txt`.
+
+## Avisos de repaso
+
+Actívalos en **Configuración > Avisos de repaso**. Cada práctica, examen, nota y flashcard avisa por separado, con su nombre y si toca repaso de fallos o de aciertos, el día programado a la hora elegida. Lo que ya está atrasado no avisa hasta que vuelvas a practicarlo. Android entrega los avisos programados con la app cerrada; en el navegador la pestaña debe seguir abierta.
 
 ## Modelos y búsqueda local en Android
 
 En **Configuración > Modelos en el teléfono**, confirma la descarga del modelo que desees. Se recomienda usar Wi-Fi; la aplicación no comprueba ni bloquea el uso de datos móviles. Los tamaños son aproximados y la descarga y ejecución requieren memoria y espacio adicionales. Los modelos ONNX se almacenan en la caché de la aplicación, que Android puede borrar si necesita espacio.
+
+Selecciona el modelo descargado en **Motor para el chat y la calificación**. Las versiones NPU y GPU son descargas independientes, aunque ambas se llamen Gemma 4 E2B; el selector indica el modelo de NPU del chip y si falta descargar una opción.
 
 En la variante **moderno**, Configuración también consulta la disponibilidad de Gemini Nano mediante ML Kit y AICore. Si el dispositivo lo permite, puedes autorizar su descarga y seleccionarlo como motor para el chat y la evaluación estimada de respuestas textuales breves. Android gestiona el modelo y el acelerador disponible: la versión de Android o la presencia de una NPU no garantizan compatibilidad ni que se use la NPU. La variante **legacy** no incluye este motor. Los modelos externos ONNX actuales, incluido el de búsqueda, funcionan mediante WebAssembly en la CPU con un solo hilo; todavía no se admite su ejecución en la NPU.
 
@@ -45,11 +59,13 @@ La variante **moderno** de 64 bits ofrece además cuatro opciones nativas median
 
 La app recomienda **Potente** con unos 12 GB de RAM, **GPU** con 6–8 GB y **Ligero** por debajo. El catálogo está en `android/app/src/moderno/assets/modelos.json`.
 
-La opción NPU está disponible en Exynos 2500/2600, Snapdragon SM8650/8750/8850, Dimensity MT69xx y Google Tensor. Cada chip necesita un modelo compilado específicamente; la aplicación descarga los disponibles sin pedir una importación manual. Si no hay descarga compatible, usa un modelo de GPU o la IA del sistema. Los modelos para Exynos son conversiones de terceros, no oficiales. Solo se ha verificado la NPU en Exynos 2600 (Galaxy S26); si falla en otro chip, la app pasa a la GPU. En Snapdragon 8 Gen 2 (SM8550, Galaxy Tab S9) no se ofrece modelo de NPU: el probado (LFM3 2B) carga pero falla al generar con LiteRT-LM 0.19.1, así que se usa la GPU. Los teléfonos sin NPU compatible (por ejemplo, Galaxy A54) también usan las opciones de GPU.
+La opción NPU está disponible en Exynos 2500/2600, Snapdragon SM8550/8650/8750/8850, Dimensity MT69xx y Google Tensor. Cada chip necesita un modelo compilado específicamente; la aplicación descarga los disponibles sin pedir una importación manual. Si no hay descarga compatible, usa un modelo de GPU o la IA del sistema. Los modelos para Exynos son conversiones de terceros, no oficiales. Se ha verificado la NPU en Exynos 2600 (Galaxy S26) y en Snapdragon 8 Gen 2 (SM8550, Galaxy Tab S9, con Gemma 4 E2B); si falla en otro chip, la app pasa a la GPU. En Qualcomm el manifiesto debe declarar `libcdsprpc.so`. Los teléfonos sin NPU compatible (por ejemplo, Galaxy A54) también usan las opciones de GPU.
 
 En la primera apertura, la app descarga sola el modelo recomendado y el de NPU si la red no es de uso medido; con datos móviles pregunta antes. Los modelos ya instalados se pueden usar mientras se descarga otro.
 
 Las descargas siguen al salir de la app, con una notificación de progreso, y se ponen en cola si hay varias. Dentro de la app, el panel de descargas muestra una barra por modelo y se puede minimizar. Si Android termina el proceso, la descarga se reanuda al volver a pedirla. En **Modelos en el teléfono**, los modelos se agrupan (instalados, disponibles y no compatibles) y se pueden ordenar por recomendación, tamaño o nombre. En Exynos 2600 no hace falta importar un `.litertlm`: **Descargar** trae el modelo de NPU.
+
+El panel de descargas muestra la velocidad y el tiempo restante estimado, y permite **Pausar** y **Reanudar**. Los modelos nativos continúan desde donde quedaron; en los modelos web se repite el archivo que estaba a medias.
 
 Las descargas usan revisiones fijas, se reanudan si se corta la conexión, se verifican con SHA-256 y se guardan en el almacenamiento privado, fuera del respaldo automático. **Probar** indica qué procesador respondió y cuánto tardó. El contexto en GPU/CPU es de 4096 tokens (2048 con menos de 5 GB de RAM) y cada respuesta llega hasta 1536.
 
@@ -89,6 +105,8 @@ En los repasos de errores y aciertos, la evaluación textual usa el modelo selec
 
 En Android, **Chat > Archivos** muestra notas, exámenes, prácticas, flashcards y documentos guardados en la cuenta del teléfono. Para incluir archivos de la PC, sincronízalos primero; los documentos binarios sin texto legible no se pueden adjuntar como contexto. El contexto del modelo local está limitado a 6000 caracteres.
 
+Las respuestas del chat muestran Markdown y fórmulas LaTeX delimitadas por `$...$` o `$$...$$`. El historial y los archivos TXT conservan el texto original.
+
 En una prueba con Android 17, Qwen 0.5B respondió al chat y la búsqueda semántica encontró una nota, pero no calificó de forma fiable una respuesta sencilla. Qwen 1.5B no pudo cargarse por falta de memoria. No se ha comprobado la compatibilidad en Android 16.
 
 ## Calificación individual de ejercicios Cloze
@@ -112,6 +130,8 @@ El editor de ejercicios incluye un editor de funciones que inserta PGFPlots en e
 Las gráficas TikZ compatibles incluidas en el enunciado también se muestran en las sesiones de repaso de errores y aciertos, incluso si la pregunta no está marcada como ejercicio LaTeX.
 
 En **Prácticas > Crear Práctica**, marca **Incluir una gráfica de funciones a partir de una imagen** y selecciona los tipos de pregunta. Copia las instrucciones, adjunta la imagen al chat que elijas y pega el JSON devuelto. La vista previa muestra los bloques PGFPlots de los enunciados antes de cargar la práctica. Al crearla desde la raíz, se guarda en **Sin carpeta**; si estás dentro de una carpeta, se guarda en ella. En el JSON deben duplicarse las barras invertidas de LaTeX; si hay barras mal escapadas, corrige el JSON antes de importarlo. Compara la gráfica aproximada con la imagen: la IA puede interpretar mal puntos o curvas. Este flujo también está limitado a una función explícita por gráfica, con puntos y asíntotas manuales; no admite regiones sombreadas ni todo TikZ.
+
+En **Crear Práctica**, puedes escribir un nombre o dejar que la IA proponga uno en el JSON. Para cambiar el nombre de una práctica existente, abre el menú **⋮** de su tarjeta y selecciona **Cambiar nombre**.
 
 En **Crear Práctica**, puedes seleccionar una imagen general para todas las preguntas, además de las imágenes individuales por tipo. La imagen se guarda con la práctica y aparece en sus resultados y en los repasos de aciertos y errores. Si la IA necesita analizarla para crear las preguntas, adjúntala también al chat.
 
@@ -141,7 +161,7 @@ Al solicitar la primera sincronización en Android, elige una cuenta existente o
 
 Para Javier, **Copiar datos compartidos a Javier** copia además los datos antiguos de `extracciones`, excluyendo las carpetas de otras cuentas. La copia no sobrescribe archivos diferentes y se puede repetir. Si hay un conflicto, revísalo antes de continuar. En el primer inicio de sesión de Javier en Android también se copian sus datos locales anteriores sin borrar los originales.
 
-La vista de PC permite consultar las cuatro categorías sincronizadas y próximas revisiones, y editar el título y contenido de notas existentes. El contenido con formato se muestra como HTML; conserva el formato al editarlo. Si la nota cambia en otro dispositivo durante la edición, se avisa sin sobrescribirla. Todavía no permite editar otras categorías, practicar ni abrir documentos. Se bloquean las rutas antiguas de PC y la IA de la PC para evitar mezclas mientras se adaptan. Algunos resultados antiguos en carpetas internas tampoco se transfieren todavía. Conserva una copia de seguridad de los originales y no uses esta función como aislamiento frente a otras personas con acceso a los archivos de Windows.
+La vista de PC permite consultar las cuatro categorías sincronizadas y próximas revisiones, y editar el título y contenido de notas existentes. El contenido con formato se muestra como HTML; conserva el formato al editarlo. Si la nota cambia en otro dispositivo durante la edición, se avisa sin sobrescribirla. Todavía no permite editar otras categorías, practicar ni abrir documentos. En esa vista se bloquean las rutas antiguas y la IA para evitar mezclas mientras se adaptan; Android sí puede usar la IA de la PC como se describe arriba. Algunos resultados antiguos en carpetas internas tampoco se transfieren todavía. Conserva una copia de seguridad de los originales y no uses esta función como aislamiento frente a otras personas con acceso a los archivos de Windows.
 
 El modo local no requiere conexión. Para sincronizar, conecta ambos dispositivos a la misma red Wi-Fi privada e inicia Examinator en la PC:
 
@@ -153,6 +173,8 @@ El modo local no requiere conexión. Para sincronizar, conecta ambos dispositivo
 6. Después del emparejamiento, la app sincroniza al encontrar la PC, al abrirse y cada minuto mientras esté disponible. **Sincronizar ahora** y la dirección manual siguen disponibles en Configuración.
 
 Una barra muestra el avance de la sincronización o el motivo del error, y se puede minimizar. Si hay varias PC con Examinator en la red, la app pide elegir una y no cambia a otra sin preguntar. El APK solo confía en el certificado de la PC en la que se generó (y en los públicos del sistema): para sincronizar con otra PC hay que generar el APK en ella o usar un certificado válido públicamente. Cada PC tiene su propio historial de sincronización; la primera vez con una PC nueva se combinan los datos y las diferencias aparecen como conflictos.
+
+Si una solicitud de sincronización no responde en tres minutos, aparece un error y puedes intentarlo de nuevo. Los cambios enviados podrían haberse aplicado en la PC antes del error; revisa los conflictos que aparezcan al reintentar.
 
 Si el lanzador indica que el puerto 8000 está ocupado, cierra manualmente la ventana del servidor anterior y vuelve a iniciarlo. No se detienen otros procesos automáticamente. Para crear una cuenta en la PC, elige tu propio usuario (3–40 caracteres, sin espacios) y contraseña (al menos 8 caracteres), pulsa **Crear cuenta** y luego inicia sesión con esos mismos datos. No hay credenciales predeterminadas.
 

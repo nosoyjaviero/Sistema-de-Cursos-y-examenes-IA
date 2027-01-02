@@ -64,6 +64,8 @@ async function procesar({ id, accion, datos, modelo, cache: nombreCache }) {
           self.postMessage({ id, progreso: {
             archivo: progreso.file,
             porcentaje: progreso.progress,
+            bytes: progreso.loaded,
+            total: progreso.total,
           } });
         }
       },

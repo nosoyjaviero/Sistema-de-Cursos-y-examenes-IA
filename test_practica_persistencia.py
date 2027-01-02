@@ -228,6 +228,34 @@ class PersistenciaPracticasTests(unittest.TestCase):
             list((api_server.EXTRACCIONES_PATH / "CursoB").glob("practica_progreso_*.json"))
         )
 
+    @patch.object(api_server, "_account_store")
+    @patch.object(api_server, "_account_workspace")
+    def test_rename_practice_preserves_questions_and_persists(self, workspace, store):
+        store.return_value.username_from_token.return_value = "test"
+        workspace.return_value.root.return_value = api_server.EXTRACCIONES_PATH
+        self.cliente.headers["Authorization"] = "Bearer test"
+        archivo = self.crear_practica()
+        response = self.cliente.post(
+            "/datos/practicas/actualizar_archivo",
+            json={"practica": {
+                "id": "practica-1",
+                "archivo": archivo,
+                "carpeta": "CursoA",
+                "carpeta_ruta": "CursoA",
+                "titulo": "Nuevo nombre",
+                "nombre": "Nuevo nombre",
+                "preguntas": [{"pregunta": "1 + 1"}],
+                "completada": False,
+            }},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        practica = next(
+            item for item in self.cliente.get("/datos/practicas").json()
+            if item["id"] == "practica-1"
+        )
+        self.assertEqual(practica["titulo"], "Nuevo nombre")
+        self.assertEqual(practica["preguntas"][0]["pregunta"], "1 + 1")
+
     def test_save_to_new_folder_moves_legacy_container_record(self):
         self.cliente.post(
             "/datos/practicas/carpeta",

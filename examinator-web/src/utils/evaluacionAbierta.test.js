@@ -3,12 +3,22 @@ import test from "node:test";
 import { resultadoEsAciertoRepaso, resultadoEsErrorRepaso } from "./carpetasRepaso.js";
 import {
   evaluarConModeloLocal,
+  crearMensajesEvaluacionAbierta,
   formatearRetroalimentacion,
   interpretarSalidaModelo,
   normalizarEvaluacion,
   resultadoEvaluacionRespuesta,
 } from "./evaluacionAbierta.js";
 import { contarFallosPorHuecoCloze } from "./evaluacionCloze.js";
+
+test("local grading instructions accept brief and specific valid answers", () => {
+  const [sistema] = crearMensajesEvaluacionAbierta(
+    { pregunta: "Forma una oración negativa en plural." },
+    "There aren't any cars",
+  );
+  assert.match(sistema.content, /una respuesta breve puede estar completa/);
+  assert.match(sistema.content, /un ejemplo específico es válido/);
+});
 
 test("approval depends on the score, not on the model's verdict", () => {
   const baja = interpretarSalidaModelo(

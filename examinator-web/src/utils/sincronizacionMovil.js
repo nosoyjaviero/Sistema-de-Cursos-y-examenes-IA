@@ -6,6 +6,7 @@ const CLAVE_BASELINE = "sincronizacion:baseline";
 const CLAVE_ORIGEN_BASELINE = "sincronizacion:baseline:origen";
 const CLAVE_CONFLICTOS = "sincronizacion:conflictos";
 const CLAVE_DECISIONES = "sincronizacion:decisiones";
+const TIMEOUT_SOLICITUD_MS = 180000;
 
 function estable(value) {
   if (Array.isArray(value)) return `[${value.map(estable).join(",")}]`;
@@ -280,12 +281,13 @@ async function solicitarSnapshot(
   baseline,
   token,
   accountToken = "",
+  fase = "descargar los datos de la PC",
 ) {
   const knownFileVersions = Object.fromEntries(
     (baseline?.files || []).map((file) => [file.path, file.version]),
   );
   const authorizationToken = accountToken || token;
-  const response = await fetch(`${baseUrl}/api/mobile-sync/snapshot`, {
+  return solicitarJson(`${baseUrl}/api/mobile-sync/snapshot`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -295,16 +297,41 @@ async function solicitarSnapshot(
     },
     cache: "no-store",
     body: JSON.stringify({ knownFileVersions }),
-  });
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    const error = new Error(
-      data.detail || `El servidor respondió HTTP ${response.status}.`,
-    );
-    error.status = response.status;
+  }, fase);
+}
+
+async function solicitarJson(url, options, fase) {
+  const controller = new AbortController();
+  let agotado = false;
+  const timeout = setTimeout(() => {
+    agotado = true;
+    controller.abort();
+  }, TIMEOUT_SOLICITUD_MS);
+  try {
+    const response = await fetch(url, { ...options, signal: controller.signal });
+    if (!response.ok) {
+      let data;
+      try {
+        data = await response.json();
+      } catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        data = {};
+      }
+      const error = new Error(
+        data?.detail || `El servidor respondió HTTP ${response.status}.`,
+      );
+      error.status = response.status;
+      throw error;
+    }
+    return await response.json();
+  } catch (error) {
+    if (agotado) {
+      throw new Error(`La PC tardó demasiado al ${fase}. Comprueba la conexión e intenta sincronizar de nuevo. Si se estaban enviando cambios, podrían haberse aplicado en la PC.`);
+    }
     throw error;
+  } finally {
+    clearTimeout(timeout);
   }
-  return response.json();
 }
 
 /**
@@ -356,6 +383,7 @@ export async function sincronizarDatosMoviles(
   const baseFiles = new Map(
     (baseline?.files || []).map((file) => [file.path, file]),
   );
+  const oldBaseline = baseline || { categories: {}, files: [], folders: [] };
   const remoteFiles = new Map(remote.files.map((file) => [file.path, file]));
   const localFileRecords = await Promise.all(localFiles.map(archivoParaSync));
   const localFilesByPath = new Map(
@@ -741,7 +769,7 @@ export async function sincronizarDatosMoviles(
     changes.folders.length
   ) {
     avanzar(55, "Enviando cambios a la PC");
-    const applyResponse = await fetch(`${baseUrl}/api/mobile-sync/apply`, {
+    const applyResult = await solicitarJson(`${baseUrl}/api/mobile-sync/apply`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -750,42 +778,25 @@ export async function sincronizarDatosMoviles(
           : {}),
       },
       body: JSON.stringify({ changes }),
-    });
-    const applyResult = await applyResponse.json().catch(() => ({}));
-    if (!applyResponse.ok) {
-      const error = new Error(
-        applyResult.detail || `No se pudieron subir cambios (HTTP ${applyResponse.status}).`,
-      );
-      error.status = applyResponse.status;
-      throw error;
-    }
+    }, "enviar los cambios");
     raceConflicts = applyResult.conflicts || [];
   }
 
   avanzar(70, "Descargando y confirmando");
-  const latestResponse = await fetch(`${baseUrl}/api/mobile-sync/snapshot`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      ...(authorizationToken
-        ? { Authorization: `Bearer ${authorizationToken}` }
-        : {}),
-    },
-    cache: "no-store",
-    body: JSON.stringify({
-      knownFileVersions: Object.fromEntries(
-        (baseline?.files || []).map((file) => [file.path, file.version]),
-      ),
-    }),
+  const archivosConContenido = remote.files.filter(
+    (file) => typeof file.contentBase64 === "string",
+  );
+  const latest = await solicitarSnapshot(baseUrl, {
+    files: [...(baseline?.files || []), ...archivosConContenido],
+  }, token, accountToken, "confirmar la sincronización");
+  latest.files = latest.files.map((file) => {
+    const anterior = remoteFiles.get(file.path);
+    return typeof file.contentBase64 !== "string" &&
+      anterior?.version === file.version &&
+      typeof anterior.contentBase64 === "string"
+      ? { ...file, contentBase64: anterior.contentBase64 }
+      : file;
   });
-  if (!latestResponse.ok) {
-    const error = new Error(
-      `No se pudo confirmar la sincronización (HTTP ${latestResponse.status}).`,
-    );
-    error.status = latestResponse.status;
-    throw error;
-  }
-  const latest = await latestResponse.json();
   for (const conflict of raceConflicts) {
     const key =
       conflict.kind === "file"
@@ -852,7 +863,7 @@ export async function sincronizarDatosMoviles(
     const base = baseFiles.get(file.path);
     if (
       !archivosConflicto.has(file.path) &&
-      file.contentBase64 &&
+      typeof file.contentBase64 === "string" &&
       (!current || current.version === base?.version)
     ) {
       nextFiles.set(file.path, file);
@@ -861,7 +872,7 @@ export async function sincronizarDatosMoviles(
     }
   }
   const mergedFiles = [...nextFiles.values()].map((file) =>
-    file.contentBase64
+    typeof file.contentBase64 === "string"
       ? archivoDesdeSync(file)
       : localFiles.find((item) => item.ruta === file.path || item.path === file.path),
   ).filter(Boolean);
@@ -879,7 +890,6 @@ export async function sincronizarDatosMoviles(
     folders: latest.folders,
     folderVersions: latest.folderVersions,
   };
-  const oldBaseline = baseline || { categories: {}, files: [], folders: [] };
   for (const conflict of baselineConflicts) {
     if (conflict.kind === "file") {
       const previous = oldBaseline.files.find(

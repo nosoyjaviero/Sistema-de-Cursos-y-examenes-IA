@@ -46,7 +46,7 @@ export function todasPreguntasConCalificacionLocal(preguntas) {
     preguntas.every((pregunta) => tipos.has(pregunta.tipo));
 }
 
-export async function calificarExamenLocal(preguntas, respuestas, generar) {
+export async function calificarExamenLocal(preguntas, respuestas, generar, opciones = {}) {
   if (!Array.isArray(preguntas) || !preguntas.length) throw new Error("El examen no contiene preguntas.");
   const resultados = [];
   for (const [indice, pregunta] of preguntas.entries()) {
@@ -89,12 +89,15 @@ export async function calificarExamenLocal(preguntas, respuestas, generar) {
         ];
         let evaluacion;
         try {
-          evaluacion = leerEvaluacion(await generar(mensajes), puntosMaximos);
+          const salida = opciones.evaluarRespuesta
+            ? JSON.stringify(await opciones.evaluarRespuesta(pregunta, respuesta, puntosMaximos))
+            : await generar(mensajes);
+          evaluacion = leerEvaluacion(salida, puntosMaximos);
         } catch (error) {
           throw new Error(`Pregunta ${indice + 1}: ${error.message}`, { cause: error });
         }
         puntos = evaluacion.puntos;
-        feedback = `Evaluación estimada por IA local: ${evaluacion.feedback.trim()}`;
+        feedback = `Evaluación estimada por IA ${opciones.origenIA || "local"}: ${evaluacion.feedback.trim()}`;
       }
     }
     const resultado = {

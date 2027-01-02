@@ -7,6 +7,7 @@ import json
 import requests
 from datetime import datetime
 from generador_examenes import PreguntaExamen
+from generacion_bloques import OLLAMA_NUM_CTX
 
 
 class GeneradorUnificado:
@@ -314,6 +315,7 @@ Puedes razonar primero, pero al final SIEMPRE incluye el JSON completo."""
             opciones = {
                 "temperature": temperature,
                 "num_predict": max_tokens,
+                "num_ctx": OLLAMA_NUM_CTX,
                 "stop": ["<|eot_id|>", "<|end_of_text|>", "\n\n\n"]
             }
             
@@ -328,6 +330,7 @@ Puedes razonar primero, pero al final SIEMPRE incluye el JSON completo."""
                     "model": self.modelo_ollama,
                     "prompt": prompt_final,
                     "stream": False,
+                    "think": es_deepseek,
                     "options": opciones
                 },
                 timeout=timeout_segundos
@@ -392,25 +395,19 @@ Puedes razonar primero, pero al final SIEMPRE incluye el JSON completo."""
             print()
             
             # Timeout más largo para modelos grandes
-            timeout_segundos = 120  # 2 minutos (reducido para evitar cuelgues largos)
+            timeout_segundos = 600
             print(f"⏱️  Timeout configurado: {timeout_segundos} segundos")
             print(f"🚀 Enviando request a Ollama API de chat...\n")
             
-            # Mantener un contexto moderado y evitar reservar toda la VRAM en GPU pequeñas.
             opciones = {
                 "temperature": temperature,
                 "num_predict": max_tokens,
-                "num_ctx": 2048,
+                "num_ctx": OLLAMA_NUM_CTX,
                 "stop": ["<|eot_id|>", "<|end_of_text|>"]
             }
             
-            if usar_gpu:
-                opciones["num_gpu"] = min(self.n_gpu_layers, 20)
-                print(
-                    f"🔷 GPU parcial: hasta {opciones['num_gpu']} capas; "
-                    "contexto de 2048 tokens\n"
-                )
-            else:
+            # En modo GPU Ollama decide cuántas capas caben; forzarlas lo ralentiza.
+            if not usar_gpu:
                 opciones["num_gpu"] = 0
                 print(f"🔷 Modo CPU forzado (num_gpu=0)\n")
             
@@ -431,7 +428,7 @@ Puedes razonar primero, pero al final SIEMPRE incluye el JSON completo."""
                             if mensaje.get("role") != "system"
                         ][-4:]
                         messages_a_enviar = mensajes_sistema + mensajes_recientes
-                        opciones["num_ctx"] = 1024
+                        opciones["num_ctx"] = OLLAMA_NUM_CTX // 2
                     
                     response = requests.post(
                         "http://localhost:11434/api/chat",
@@ -439,6 +436,7 @@ Puedes razonar primero, pero al final SIEMPRE incluye el JSON completo."""
                             "model": self.modelo_ollama,
                             "messages": messages_a_enviar,
                             "stream": False,
+                            "think": False,
                             "options": opciones
                         },
                         timeout=timeout_segundos
@@ -2585,12 +2583,14 @@ JSON:"""
                         "model": self.modelo_ollama,
                         "prompt": prompt,
                         "stream": False,
+                        "think": False,
                         "options": {
                             "temperature": 0.3,  # Más determinístico
-                            "num_predict": 400   # Más tokens para retroalimentación detallada
+                            "num_predict": 400,  # Más tokens para retroalimentación detallada
+                            "num_ctx": OLLAMA_NUM_CTX
                         }
                     },
-                    timeout=60
+                    timeout=120
                 )
                 
                 if response.status_code == 200:

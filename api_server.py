@@ -54,6 +54,8 @@ from cursos_db import CursosDatabase
 from busqueda_web import buscar_y_resumir
 from fastapi.staticfiles import StaticFiles
 from zeroconf import EventLoopBlocked
+from starlette.concurrency import run_in_threadpool
+from generacion_bloques import OLLAMA_NUM_CTX, generar_por_bloques
 
 # ============================================================
 # CONFIGURACIÓN DE TIMEOUTS PARA GENERACIÓN CON IA
@@ -4296,8 +4298,9 @@ async def generar_con_prompt_chatgpt(datos: dict):
         prompt = datos.get("prompt", "")
         total_preguntas = datos.get("total_preguntas", 5)
         cantidades_por_tipo = datos.get("cantidades_por_tipo", {})
+        material = str(datos.get("material") or "").strip()
         
-        if not prompt:
+        if not prompt and not material:
             raise HTTPException(status_code=400, detail="Se requiere un prompt")
         
         print(f"\n{'='*60}")
@@ -4309,7 +4312,7 @@ async def generar_con_prompt_chatgpt(datos: dict):
         
         # Configuración
         config = cargar_config()
-        modelo_ollama = obtener_modelo_ollama_activo()  # Dinámico
+        modelo_ollama = datos.get("modelo") or obtener_modelo_ollama_activo()  # Dinámico
         ajustes = config.get("ajustes_avanzados", {})
         temperature = ajustes.get("temperature", 0.5)  # Más bajo para JSON más estable
         
@@ -4317,6 +4320,46 @@ async def generar_con_prompt_chatgpt(datos: dict):
             raise HTTPException(status_code=500, detail="No hay modelos de Ollama disponibles")
         
         print(f"🎯 Modelo: {modelo_ollama}")
+        
+        if material and cantidades_por_tipo:
+            def llamar(prompt_bloque, num_predict):
+                respuesta = requests.post(
+                    "http://localhost:11434/api/generate",
+                    json={
+                        "model": modelo_ollama,
+                        "prompt": prompt_bloque,
+                        "stream": False,
+                        "think": False,
+                        "options": {
+                            "temperature": temperature,
+                            "num_predict": num_predict,
+                            "num_ctx": OLLAMA_NUM_CTX,
+                        },
+                    },
+                    timeout=TIMEOUT_GENERACION_OLLAMA,
+                )
+                if respuesta.status_code != 200:
+                    raise HTTPException(status_code=500, detail=f"Error Ollama: {respuesta.text[:300]}")
+                return respuesta.json().get("response", "")
+
+            resultado = await run_in_threadpool(
+                generar_por_bloques,
+                material,
+                cantidades_por_tipo,
+                llamar,
+                _extraer_json_robusto,
+                datos.get("dificultad") or "media",
+            )
+            if not resultado["preguntas"]:
+                raise HTTPException(status_code=500, detail="No se pudo generar JSON válido. Prueba otro modelo.")
+            preguntas = [normalizar_pregunta_spaced_repetition(p) for p in resultado["preguntas"]]
+            return {
+                "success": True,
+                "preguntas": preguntas,
+                "total_preguntas": len(preguntas),
+                "nombre_practica": resultado["nombre_practica"],
+                "bloques": resultado["bloques"],
+            }
         
         # Prompt simplificado para mejor generación de JSON
         prompt_sistema = f"""Eres un generador de ejercicios educativos.
@@ -4347,17 +4390,17 @@ FORMATOS DE EJEMPLO SEGÚN TIPO:
 GENERA EL JSON SEGÚN LOS TIPOS SOLICITADOS EN EL PROMPT ANTERIOR.
 RESPONDE ÚNICAMENTE EL JSON (un array que empieza con [ y termina con ]):"""
 
-        import requests
-        
         response = requests.post(
             "http://localhost:11434/api/generate",
             json={
                 "model": modelo_ollama,
                 "prompt": prompt_sistema,
                 "stream": False,
+                "think": False,
                 "options": {
                     "temperature": temperature,
-                    "num_predict": 8192,
+                    "num_predict": 4096,
+                    "num_ctx": OLLAMA_NUM_CTX,
                     "stop": ["```", "Explicación:", "Nota:"]
                 }
             },
@@ -4594,9 +4637,11 @@ IMPORTANTE: Tu respuesta debe ser SOLO el array JSON, sin texto adicional."""
                 "model": modelo,
                 "prompt": prompt_final,
                 "stream": False,
+                "think": False,
                 "options": {
                     "temperature": temperature,
-                    "num_predict": 4096
+                    "num_predict": 4096,
+                    "num_ctx": OLLAMA_NUM_CTX
                 }
             },
             timeout=TIMEOUT_GENERACION_RAPIDA  # 10 min para PCs lentas
@@ -4998,13 +5043,13 @@ RESPUESTA DEL ESTUDIANTE:
 HISTORIAL DE INTENTOS PREVIOS:
 {historial_intentos}
 
-Evalúa la respuesta con los siguientes criterios:
-1. Precisión conceptual (¿es correcta?). Compara el significado: acepta sinónimos, paráfrasis y diferencias de acentos o mayúsculas.
-2. Completitud (¿incluye todos los puntos clave?){' Verifica las ideas de las palabras clave indicadas, aunque use otras palabras.' if palabras_clave else ''}
-3. Claridad (¿está bien explicada?)
-4. Mejora respecto a intentos anteriores (si aplica)
+Evalúa la respuesta actual según las instrucciones y criterios explícitos de la pregunta:
+1. Compara el significado y acepta sinónimos, paráfrasis y diferencias de acentos o mayúsculas que no cambien el sentido.
+2. Exige solo los puntos necesarios para cumplir la pregunta. Una respuesta breve puede ser completa; no inventes requisitos de longitud, contexto o generalidad. Un ejemplo específico es válido si cumple la instrucción y esta no exige generalidad.
+3. La respuesta esperada es una referencia, no la única respuesta válida cuando la pregunta admite alternativas.{' Verifica las ideas de las palabras clave indicadas, aunque use otras palabras.' if palabras_clave else ''}
+4. Juzga el intento actual por sí mismo: los fallos o comentarios anteriores no justifican reducir su puntuación.
 
-Puntúa 9 o 10 solo si la respuesta es correcta y completa. Si es menor que 10, "sugerencias" debe indicar las deficiencias concretas.
+Puntúa 10 si cumple todos los requisitos, aunque sea breve o distinta del ejemplo. Si es menor que 10, "sugerencias" debe identificar el requisito concreto incumplido.
 
 IMPORTANTE: Responde ÚNICAMENTE con un JSON válido en este formato exacto:
 {{
@@ -5026,10 +5071,12 @@ NO incluyas texto adicional fuera del JSON. NO uses markdown. Solo el JSON puro.
                         'model': modelo,
                         'prompt': prompt,
                         'stream': False,
+                        'think': False,
                         'options': {
                             'temperature': 0.3,
                             'top_p': 0.9,
-                            'num_predict': 500
+                            'num_predict': 500,
+                            'num_ctx': OLLAMA_NUM_CTX
                         }
                     }
                 )
@@ -5208,10 +5255,12 @@ Respond ONLY with the JSON, no additional text."""
                     'model': modelo,
                     'prompt': prompt,
                     'stream': False,
+                    'think': False,
                     'options': {
                         'temperature': 0.7,
                         'top_p': 0.9,
-                        'num_predict': 2000
+                        'num_predict': 2000,
+                        'num_ctx': OLLAMA_NUM_CTX
                     }
                 }
             )
@@ -5430,9 +5479,11 @@ Respond ONLY with valid JSON:
                     'model': modelo,
                     'prompt': prompt_analisis,
                     'stream': False,
+                    'think': False,
                     'options': {
                         'temperature': 0.5,
-                        'num_predict': 500
+                        'num_predict': 500,
+                        'num_ctx': OLLAMA_NUM_CTX
                     }
                 }
             )
